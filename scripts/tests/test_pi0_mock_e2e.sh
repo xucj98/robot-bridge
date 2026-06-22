@@ -4,8 +4,8 @@
 # 需要真实 Pi0 模型和 GPU，但不需要真实机器人。
 #
 # 用法:
-#   OPENPI_PY="uv run python" \
-#   SDK_PY="/path/to/sdk_robot/.venv/bin/python3" \
+#   OPENPI_PY=/path/to/openpi/.venv/bin/python \
+#   SDK_PY=/path/to/sdk_robot/.venv/bin/python3 \
 #   POLICY_DIR=/path/to/checkpoints/pick_0620_sm2sm_h3f2oro_a30_dm10dh50df50po20 \
 #   bash scripts/tests/test_pi0_mock_e2e.sh
 #
@@ -13,8 +13,8 @@
 #   POLICY_DIR — checkpoint 目录路径
 #
 # 可选环境变量:
-#   OPENPI_PY     — openpi 环境的 python (默认: python3)
-#   SDK_PY        — sdk_robot 环境的 python (默认: python3)
+#   OPENPI_PY     — openpi venv 的 python (默认: python3)
+#   SDK_PY        — sdk_robot venv 的 python (默认: python3)
 #   POLICY_CONFIG — openpi config 名 (默认: pick_sm2sm)
 #   PORT_POLICY   — policy server 端口 (默认: 8000)
 #   PORT_ROBOT    — robot server 端口 (默认: 9000)

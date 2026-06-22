@@ -7,8 +7,8 @@
 #   bash scripts/tests/test_mock_e2e.sh
 #
 # 可选环境变量:
-#   OPENPI_PY  — openpi 环境的 python (默认: python3)
-#   SDK_PY     — sdk_robot 环境的 python (默认: python3)
+#   OPENPI_PY  — openpi venv 的 python (默认: python3)
+#   SDK_PY     — sdk_robot venv 的 python (默认: python3)
 #   PORT_POLICY — policy server 端口 (默认: 8000)
 #   PORT_ROBOT  — robot server 端口 (默认: 9000)
 
