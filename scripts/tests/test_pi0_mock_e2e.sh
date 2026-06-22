@@ -6,11 +6,13 @@
 # 用法:
 #   OPENPI_PY=/path/to/openpi/.venv/bin/python \
 #   X2ROBOT_SDK_PY=/path/to/sdk_robot/.venv/bin/python3 \
+#   POLICY_CONFIG=pick_sm2sm \
 #   POLICY_DIR=/path/to/checkpoints/pick_0620_sm2sm_h3f2oro_a30_dm10dh50df50po20 \
 #   bash scripts/tests/test_pi0_mock_e2e.sh
 #
 # 必填环境变量:
-#   POLICY_DIR — checkpoint 目录路径
+#   POLICY_CONFIG — openpi config 名 (e.g. pick_sm2sm)
+#   POLICY_DIR    — checkpoint 目录路径
 #
 # 可选环境变量:
 #   OPENPI_PY       — openpi venv 的 python (默认: python3)
@@ -20,9 +22,9 @@
 
 set -uo pipefail
 
-if [ -z "${POLICY_DIR:-}" ]; then
-    echo "Error: POLICY_DIR is required"
-    echo "Usage: POLICY_DIR=/path/to/checkpoint bash $0"
+if [ -z "${POLICY_CONFIG:-}" ] || [ -z "${POLICY_DIR:-}" ]; then
+    echo "Error: POLICY_CONFIG and POLICY_DIR are required"
+    echo "Usage: POLICY_CONFIG=pick_sm2sm POLICY_DIR=/path/to/checkpoint bash $0"
     exit 1
 fi
 
@@ -39,11 +41,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "=== Pi0 Policy Server ==="
+echo "=== Pi0 Policy Server (config=$POLICY_CONFIG, dir=$POLICY_DIR) ==="
 $OPENPI_PY "$SCRIPT_DIR/scripts/run_policy_server.py" \
     --config "$SCRIPT_DIR/configs/policy_backends/openpi.yaml" \
     --port $PORT_POLICY \
-    --overrides params.policy_config=pick_sm2sm params.policy_dir=$POLICY_DIR &
+    --overrides params.policy_config=$POLICY_CONFIG params.policy_dir=$POLICY_DIR &
 PID1=$!
 
 echo "=== Mock Robot Server ==="
@@ -71,6 +73,7 @@ $OPENPI_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
     --policy-url ws://localhost:$PORT_POLICY \
     --robot-url ws://localhost:$PORT_ROBOT \
     --overrides \
+      params.policy_config=$POLICY_CONFIG \
       params.policy_dir=$POLICY_DIR \
       params.num_iterations=3
 
