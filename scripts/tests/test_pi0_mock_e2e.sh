@@ -54,7 +54,17 @@ $SDK_PY "$SCRIPT_DIR/scripts/run_robot_server.py" --controller mock --port $PORT
 PID2=$!
 
 echo "Waiting for servers to start (model loading may take 10-30s)..."
-sleep 5
+for i in $(seq 1 60); do
+    if $OPENPI_PY -c "
+from robot_bridge.transport.websocket import WebSocketClient
+c = WebSocketClient(url='ws://localhost:$PORT_POLICY', timeout=2)
+c.close()
+" 2>/dev/null; then
+        echo "Policy server ready after ${i}s"
+        break
+    fi
+    sleep 1
+done
 
 echo "=== Scheduler (3 iterations) ==="
 $OPENPI_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
