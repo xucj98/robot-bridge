@@ -1,13 +1,10 @@
 scheduler: openpi_sm2sm_sync
 params:
-  policy_config: pick_sm2sm
-  policy_dir: /path/to/checkpoints/pick_0620_sm2sm_h3f2oro_a30_dm10dh50df50po20
-  state_history_size: null
-  state_future_size: null
+  state_history_size: 3
+  state_future_size: 2
   state_step: 1
   move_steps: 15
   latency_step: null
-  only_right_obs: true
   policy_hz: 20.0
   control_hz: 200.0
   num_iterations: 0

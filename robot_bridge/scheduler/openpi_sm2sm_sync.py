@@ -4,13 +4,11 @@ Business logic:
   - state sequence construction (history + current + future)
   - master_queue management (virtual leader)
   - move_steps / latency_step control
-  - only_right_obs masking
   - action interpolation (control_hz / policy_hz)
 """
 
 import logging
 from collections import deque
-from pathlib import Path
 from typing import Any, Dict, Optional
 
 import numpy as np
@@ -62,19 +60,15 @@ def interpolate_actions(actions: np.ndarray, factor: int) -> np.ndarray:
 class OpenPiSm2SmSyncScheduler(SchedulerBase):
     """Synchronous scheduler for openpi Pi0 sm2sm mode on X1 Pro.
 
-    Args:
-        policy_url: WebSocket URL of the policy server.
-        robot_url: WebSocket URL of the robot server.
-        policy_config: openpi training config name.
-        policy_dir: checkpoint directory (for norm_stats).
+    All params are provided via config — no openpi dependency at runtime.
+
+    Config params:
         state_history_size: number of history frames in state sequence.
         state_future_size: number of future frames in state sequence.
         state_step: sampling step size for state sequence.
         move_steps: how many predicted steps to execute per inference.
         latency_step: skip first N predictions (latency compensation).
-        only_right_obs: zero-out left arm state using norm_stats mean.
-        policy_hz: frequency of policy output (Hz). Used with control_hz
-            to compute interpolation factor.
+        policy_hz: frequency of policy output (Hz).
         control_hz: robot control frequency (Hz).
         num_iterations: number of iterations (0 = infinite).
     """
@@ -83,26 +77,20 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         self,
         policy_url: str,
         robot_url: str,
-        policy_config: str = "pick_sm2sm",
-        policy_dir: str = "",
-        state_history_size: Optional[int] = None,
-        state_future_size: Optional[int] = None,
+        state_history_size: int = 0,
+        state_future_size: int = 0,
         state_step: int = 1,
         move_steps: int = 15,
         latency_step: Optional[int] = None,
-        only_right_obs: bool = True,
         policy_hz: float = 20.0,
         control_hz: float = 200.0,
         num_iterations: int = 0,
     ):
-        self._policy_config = policy_config
-        self._policy_dir = policy_dir
         self._state_history_size = state_history_size
         self._state_future_size = state_future_size
         self._state_step = state_step
         self._move_steps = move_steps
-        self._latency_step = latency_step
-        self._only_right_obs = only_right_obs
+        self._latency_step = latency_step if latency_step is not None else state_future_size
         self._policy_hz = policy_hz
         self._control_hz = control_hz
 
@@ -113,68 +101,17 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         )
 
     def init_state(self):
-        """Load config params, norm_stats, and initialise queues."""
-        self._load_config()
-
         self._state_seq_len = self._state_history_size + 1 + self._state_future_size
         self._latency_len = self._state_history_size + 1 + self._latency_step
 
         self._interpolate_factor = int(self._control_hz / self._policy_hz)
         logger.info(
-            "interpolate_factor=%d (control_hz=%.0f / policy_hz=%.0f)",
-            self._interpolate_factor, self._control_hz, self._policy_hz,
+            "state_history_size=%d, state_future_size=%d, latency_step=%d, interpolate_factor=%d",
+            self._state_history_size, self._state_future_size, self._latency_step, self._interpolate_factor,
         )
 
         self._master_queue: deque = deque(maxlen=200)
         self._slave_history: deque = deque(maxlen=200)
-
-    def _load_config(self):
-        """Load state params and norm_stats from openpi training config."""
-        try:
-            from openpi.training import config as _config
-            from openpi.training import checkpoints as _checkpoints
-
-            cfg = _config.get_config(self._policy_config)
-
-            self._state_history_size = (
-                self._state_history_size
-                if self._state_history_size is not None
-                else getattr(cfg.data, "state_history_size", 0)
-            )
-            self._state_future_size = (
-                self._state_future_size
-                if self._state_future_size is not None
-                else getattr(cfg.data, "state_future_size", 0)
-            )
-            self._latency_step = (
-                self._latency_step
-                if self._latency_step is not None
-                else self._state_future_size
-            )
-
-            logger.info(
-                "state_history_size=%d, state_future_size=%d, latency_step=%d",
-                self._state_history_size,
-                self._state_future_size,
-                self._latency_step,
-            )
-
-            if self._only_right_obs and self._policy_dir:
-                data_config = cfg.data.create(cfg.assets_dirs, cfg.model)
-                stats = _checkpoints.load_norm_stats(
-                    Path(self._policy_dir) / "assets", data_config.asset_id
-                )
-                self._norm_stats_mean = np.asarray(stats["state"].mean)
-                logger.info("Loaded norm_stats mean (shape=%s)", self._norm_stats_mean.shape)
-            else:
-                self._norm_stats_mean = None
-
-        except ImportError:
-            logger.warning("openpi not available; using args directly")
-            self._state_history_size = self._state_history_size or 0
-            self._state_future_size = self._state_future_size or 0
-            self._latency_step = self._latency_step or self._state_future_size
-            self._norm_stats_mean = None
 
     def build_policy_obs(self, robot_obs: Dict[str, Any]) -> Dict[str, Any]:
         """Build (state_seq_len, 32) state input from robot observation."""
@@ -215,12 +152,6 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         state = np.zeros((self._state_seq_len, 32), dtype=np.float32)
         state[:, :14] = slave_seq
         state[:, 14:28] = master_seq
-
-        # only_right_obs masking
-        if self._only_right_obs and self._norm_stats_mean is not None:
-            mean = self._norm_stats_mean
-            state[:, 0:7] = mean[0:7]
-            state[:, 14:21] = mean[14:21]
 
         return {
             "images": {
