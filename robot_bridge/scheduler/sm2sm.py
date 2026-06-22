@@ -75,7 +75,6 @@ class Sm2SmScheduler(SchedulerBase):
         latency_step: skip first N predictions (latency compensation).
         only_right_obs: zero-out left arm state using norm_stats mean.
         interpolate_multiplier: action interpolation factor.
-        target_hz: target loop frequency.
         num_iterations: number of iterations (0 = infinite).
     """
 
@@ -92,7 +91,6 @@ class Sm2SmScheduler(SchedulerBase):
         latency_step: Optional[int] = None,
         only_right_obs: bool = True,
         interpolate_multiplier: int = 3,
-        target_hz: float = 10.0,
         num_iterations: int = 0,
     ):
         self._policy_config = policy_config
@@ -108,7 +106,6 @@ class Sm2SmScheduler(SchedulerBase):
         super().__init__(
             policy_url=policy_url,
             robot_url=robot_url,
-            target_hz=target_hz,
             num_iterations=num_iterations,
         )
 

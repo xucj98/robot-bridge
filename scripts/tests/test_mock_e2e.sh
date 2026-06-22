@@ -44,7 +44,6 @@ $OPENPI_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
     --robot-url ws://localhost:$PORT_ROBOT \
     --state-history-size 3 \
     --state-future-size 2 \
-    --num-iterations 3 \
-    --target-hz 5
+    --num-iterations 3
 
 echo "=== Done ==="

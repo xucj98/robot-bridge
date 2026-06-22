@@ -8,11 +8,13 @@ robot server.  It runs a synchronous loop:
   3. infer    → policy_server
   4. process policy output into executable actions
   5. execute  → robot_server
+  6. wait for robot to finish executing
+  7. repeat
 
-The base class handles the transport connections, the main loop, rate
-limiting, and logging.  Subclasses implement the policy-specific logic:
-how to build the policy input from the robot observation, and how to
-extract executable actions from the policy output.
+The base class handles the transport connections, the main loop, and
+logging.  Subclasses implement the policy-specific logic: how to build
+the policy input from the robot observation, and how to extract
+executable actions from the policy output.
 
 Subclass interface::
 
@@ -40,12 +42,11 @@ logger = logging.getLogger(__name__)
 
 
 class SchedulerBase:
-    """Abstract scheduler.
+    """Abstract synchronous scheduler.
 
     Args:
         policy_url: WebSocket URL of the policy server.
         robot_url: WebSocket URL of the robot server.
-        target_hz: Target loop frequency in Hz.
         num_iterations: Number of iterations (0 = infinite).
     """
 
@@ -53,10 +54,8 @@ class SchedulerBase:
         self,
         policy_url: str,
         robot_url: str,
-        target_hz: float = 10.0,
         num_iterations: int = 0,
     ):
-        self._target_hz = target_hz
         self._num_iterations = num_iterations
 
         self._policy_client = WebSocketClient(url=policy_url)
@@ -88,12 +87,9 @@ class SchedulerBase:
     # Main loop
     # ------------------------------------------------------------------
     def run(self):
-        dt = 1.0 / self._target_hz
         iteration = 0
 
-        logger.info(
-            "Starting scheduler loop (target_hz=%.1f)", self._target_hz,
-        )
+        logger.info("Starting scheduler loop")
 
         try:
             while True:
@@ -127,6 +123,13 @@ class SchedulerBase:
                 # 5. Execute
                 self._robot_client.call({"cmd": "execute", "actions": exec_actions})
 
+                # 6. Wait for robot to finish executing
+                while True:
+                    idle_resp = self._robot_client.call({"cmd": "is_idle"})
+                    if idle_resp.get("status") == "ok" and idle_resp.get("idle"):
+                        break
+                    time.sleep(0.001)
+
                 iteration += 1
                 elapsed = time.time() - t0
                 logger.info(
@@ -140,10 +143,6 @@ class SchedulerBase:
                 if self._num_iterations > 0 and iteration >= self._num_iterations:
                     logger.info("Reached %d iterations, stopping.", self._num_iterations)
                     break
-
-                sleep_time = dt - elapsed
-                if sleep_time > 0:
-                    time.sleep(sleep_time)
 
         except KeyboardInterrupt:
             logger.info("Interrupted by user.")

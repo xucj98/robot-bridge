@@ -72,7 +72,6 @@ $OPENPI_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
     --robot-url ws://localhost:$PORT_ROBOT \
     --policy-config $POLICY_CONFIG \
     --policy-dir $POLICY_DIR \
-    --num-iterations 3 \
-    --target-hz 5
+    --num-iterations 3
 
 echo "=== Done ==="
