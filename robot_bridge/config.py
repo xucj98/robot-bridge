@@ -16,7 +16,7 @@ CLI override syntax::
 Values are parsed as YAML, so dicts, lists, ints, floats, bools, null
 all work naturally::
 
-    --overrides params.num_iterations=3 params.tags="[a, b]"
+    --overrides params.debug_iterations=3 params.tags="[a, b]"
 """
 
 import yaml
@@ -33,7 +33,7 @@ def apply_overrides(config: dict, overrides: list[str]) -> dict:
 
     Args:
         config: Config dict loaded from YAML.
-        overrides: List of "key=value" strings (e.g. ["params.num_iterations=3"]).
+        overrides: List of "key=value" strings (e.g. ["params.debug_iterations=3"]).
 
     Returns:
         Updated config dict (modified in place).

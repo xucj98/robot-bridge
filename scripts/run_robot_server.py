@@ -3,10 +3,11 @@
 
 Usage:
     python scripts/run_robot_server.py \
-        --config configs/robot_x2robot.yaml \
+        --config configs/robot_controllers/x2robot.yaml \
         --host 0.0.0.0 \
         --port 9000 \
-        --params.sdk_url=x2://192.168.31.174:50051
+        --overrides \
+            params.sdk_url=x2://192.168.31.174:50051
 """
 
 import argparse

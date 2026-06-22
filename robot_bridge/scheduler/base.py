@@ -47,16 +47,16 @@ class SchedulerBase:
     Args:
         policy_url: WebSocket URL of the policy server.
         robot_url: WebSocket URL of the robot server.
-        num_iterations: Number of iterations (0 = infinite).
+        debug_iterations: Number of iterations before stopping (0 = run forever).
     """
 
     def __init__(
         self,
         policy_url: str,
         robot_url: str,
-        num_iterations: int = 0,
+        debug_iterations: int = 0,
     ):
-        self._num_iterations = num_iterations
+        self._debug_iterations = debug_iterations
 
         self._policy_client = WebSocketClient(url=policy_url)
         self._robot_client = WebSocketClient(url=robot_url)
@@ -133,8 +133,8 @@ class SchedulerBase:
                     exec_actions.shape,
                 )
 
-                if self._num_iterations > 0 and iteration >= self._num_iterations:
-                    logger.info("Reached %d iterations, stopping.", self._num_iterations)
+                if self._debug_iterations > 0 and iteration >= self._debug_iterations:
+                    logger.info("Reached %d iterations, stopping.", self._debug_iterations)
                     break
 
         except KeyboardInterrupt:

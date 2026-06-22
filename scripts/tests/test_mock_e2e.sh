@@ -47,6 +47,6 @@ $OPENPI_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
     --config "$SCRIPT_DIR/configs/scheduler/openpi_sm2sm_sync.yaml" \
     --policy-url ws://localhost:$PORT_POLICY \
     --robot-url ws://localhost:$PORT_ROBOT \
-    --overrides params.num_iterations=3
+    --overrides params.debug_iterations=3
 
 echo "=== Done ==="

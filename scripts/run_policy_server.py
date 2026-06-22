@@ -8,7 +8,7 @@ Usage:
         --port 8000 \
         --overrides \
             params.policy_config=config_name \
-            params.policy_dir=/path/to/checkpoints/
+            params.policy_dir=/path/to/checkpoint/
 """
 
 import argparse

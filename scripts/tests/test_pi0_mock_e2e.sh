@@ -6,8 +6,8 @@
 # 用法:
 #   OPENPI_PY=/path/to/openpi/.venv/bin/python \
 #   X2ROBOT_SDK_PY=/path/to/sdk_robot/.venv/bin/python3 \
-#   POLICY_CONFIG=pick_sm2sm \
-#   POLICY_DIR=/path/to/checkpoints/pick_0620_sm2sm_h3f2oro_a30_dm10dh50df50po20 \
+#   POLICY_CONFIG=config_name \
+#   POLICY_DIR=/path/to/checkpoint/ \
 #   bash scripts/tests/test_pi0_mock_e2e.sh
 #
 # 必填环境变量:
@@ -72,6 +72,6 @@ $OPENPI_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
     --config "$SCRIPT_DIR/configs/scheduler/openpi_sm2sm_sync.yaml" \
     --policy-url ws://localhost:$PORT_POLICY \
     --robot-url ws://localhost:$PORT_ROBOT \
-    --overrides params.num_iterations=3
+    --overrides params.debug_iterations=3
 
 echo "=== Done ==="

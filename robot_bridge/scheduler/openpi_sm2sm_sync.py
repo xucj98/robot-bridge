@@ -70,7 +70,7 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         latency_step: skip first N predictions (latency compensation).
         policy_hz: frequency of policy output (Hz).
         control_hz: robot control frequency (Hz).
-        num_iterations: number of iterations (0 = infinite).
+        debug_iterations: Number of iterations before stopping (0 = run forever).
     """
 
     def __init__(
@@ -84,7 +84,7 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         latency_step: Optional[int] = None,
         policy_hz: float = 20.0,
         control_hz: float = 200.0,
-        num_iterations: int = 0,
+        debug_iterations: int = 0,
     ):
         self._state_history_size = state_history_size
         self._state_future_size = state_future_size
@@ -97,7 +97,7 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         super().__init__(
             policy_url=policy_url,
             robot_url=robot_url,
-            num_iterations=num_iterations,
+            debug_iterations=debug_iterations,
         )
 
     def init_state(self):

@@ -3,10 +3,9 @@
 
 Usage:
     python scripts/run_scheduler.py \
-        --config configs/scheduler_openpi_sm2sm_sync.yaml \
+        --config configs/scheduler/openpi_sm2sm_sync.yaml \
         --policy-url ws://localhost:8000 \
-        --robot-url ws://localhost:9000 \
-        --params.policy_dir=/actual/path/to/checkpoint
+        --robot-url ws://localhost:9000
 """
 
 import argparse

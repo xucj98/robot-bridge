@@ -7,4 +7,4 @@ params:
   latency_step: null
   policy_hz: 20.0
   control_hz: 200.0
-  num_iterations: 0
+  debug_iterations: 0

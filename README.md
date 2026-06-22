@@ -1,130 +1,126 @@
 # robot-bridge
 
-Deployment framework connecting trained policies to physical robots.
+连接训练好的 VLA 策略与物理机器人的部署框架。
 
-## Architecture
+## 架构
 
-Three independent services communicate over a shared transport layer:
+三个独立服务通过共享的传输层通信：
 
 ```
-┌──────────────────────┐       ┌─────────────┐       ┌──────────────────────┐
-│   Policy Server      │       │  Scheduler  │       │   Robot Server       │
-│   (cloud / GPU)      │       │  (edge)     │       │   (robot / device)   │
-│                      │ infer │             │  obs  │                      │
-│   policy backend     │◄──────┤             ├──────►│   robot controller   │
-│   (e.g. openpi Pi0)  │──────►│  state seq  │◄──────│   (e.g. x2robot)     │
+┌──────────────────────┐       ┌─────────────┐        ┌──────────────────────┐
+│   Policy Server      │       │  Scheduler  │        │   Robot Server       │
+│   (云端 / GPU)        │       │  (边缘)     │        │   (机器人 / 设备)      │
+│                      │ infer │             │  obs   │                      │
+│   policy backend     │◄──────┤             ├───────►│   robot controller   │
+│   (e.g. openpi Pi0)  │──────►│  state seq  │◄───────│   (e.g. x2robot)     │
 │                      │ action│  master_q   │ execute│                      │
-│   port 8000          │       │  interp     │       │   200Hz local loop   │
-│                      │       │             │       │   port 9000          │
-└──────────────────────┘       └─────────────┘       └──────────────────────┘
+│   port 8000          │       │  interp     │        │   200Hz 本地循环      │
+│                      │       │             │        │   port 9000          │
+└──────────────────────┘       └─────────────┘        └──────────────────────┘
          ▼                                                       ▼
          └────────── robot_bridge.transport (WebSocket) ────────┘
 ```
 
-## Deployment
+## 部署
 
-| Location | Prerequisite | Install | Run |
-|----------|-------------|---------|-----|
-| **Cloud** (GPU server) | openpi (JAX+CUDA) | `pip install -e .` | `python scripts/run_policy_server.py` |
-| **Device** (robot) | x2robot SDK | `pip install -e .` | `python scripts/run_robot_server.py` |
-| **Edge** (any) | none | `pip install .` | `python scripts/run_scheduler.py` |
+| 位置 | 前置条件 | 安装 | 启动 |
+|------|---------|------|------|
+| **云端** (GPU 服务器) | openpi (JAX+CUDA) | `pip install -e .` | `python scripts/run_policy_server.py` |
+| **设备** (机器人) | x2robot SDK | `pip install -e .` | `python scripts/run_robot_server.py` |
+| **边缘** (任意) | 无 | `pip install -e .` | `python scripts/run_scheduler.py` |
 
-## Quick Start
+## 快速开始
 
-### 1. Policy Server (on GPU machine, openpi env)
+### 1. Policy Server（GPU 机器，openpi 环境）
 
 ```bash
 cd ~/Projects/robot-bridge
 pip install -e .
 python scripts/run_policy_server.py \
-  --backend openpi \
-  --policy-config pick_sm2sm \
-  --policy-dir /path/to/checkpoints/pick_0620_sm2sm_h3f2oro_a30_dm10dh50df50po20 \
-  --port 8000
+    --config configs/policy_backends/openpi.yaml \
+    --host 0.0.0.0 \
+    --port 8000 \
+    --overrides \
+        params.policy_config=config-name \
+        params.policy_dir=/path/to/checkpoint/
 ```
 
-### 2. Robot Server (on robot, sdk_robot env)
+### 2. Robot Server（机器人，sdk_robot 环境）
 
 ```bash
 cd ~/Projects/robot-bridge
 pip install -e .
 python scripts/run_robot_server.py \
-  --controller x2robot \
-  --sdk-url x2://192.168.31.174:50051 \
-  --port 9000
+    --config configs/robot_controllers/x2robot.yaml \
+    --host 0.0.0.0 \
+    --port 9000 \
+    --overrides \
+        params.sdk_url=x2://<x2robot-sdk-ip>:50051
 ```
 
-### 3. Scheduler (anywhere)
-
-```bash
-cd ~/Projects/robot-bridge
-pip install .
-python scripts/run_scheduler.py \
-  --policy-url ws://<gpu_ip>:8000 \
-  --robot-url ws://<robot_ip>:9000 \
-  --policy-config pick_sm2sm \
-  --policy-dir /path/to/checkpoints/pick_0620_sm2sm_h3f2oro_a30_dm10dh50df50po20
-```
-
-### Local Testing (no robot, no GPU)
+### 3. Scheduler（任意位置）
 
 ```bash
 cd ~/Projects/robot-bridge
 pip install -e .
-
-# Terminal 1: Mock Robot Server
-python scripts/run_robot_server.py --controller mock --port 9000
-
-# Terminal 2: Mock Policy Server
-python scripts/run_policy_server.py --backend mock --port 8000
-
-# Terminal 3: Scheduler (3 iterations)
 python scripts/run_scheduler.py \
-  --robot-url ws://localhost:9000 \
-  --policy-url ws://localhost:8000 \
-  --state-history-size 3 \
-  --state-future-size 2 \
-  --num-iterations 3
+    --config configs/scheduler/openpi_sm2sm_sync.yaml \
+    --policy-url ws://<policy-ip>:8000 \
+    --robot-url ws://<robot-ip>:9000
 ```
 
-## Repository Structure
+### 本地测试（无需机器人和 GPU）
+
+```bash
+OPENPI_PY=/path/to/openpi/.venv/bin/python \
+X2ROBOT_SDK_PY=/path/to/sdk_robot/.venv/bin/python3 \
+bash scripts/tests/test_mock_e2e.sh
+```
+
+## 仓库结构
 
 ```
 robot-bridge/
 ├── pyproject.toml
 ├── robot_bridge/
 │   ├── transport/
-│   │   ├── base.py              # TransportServer, TransportClient (abstract)
-│   │   └── websocket.py         # WebSocket implementation
+│   │   ├── base.py              # TransportServer, TransportClient (抽象)
+│   │   └── websocket.py         # WebSocket 实现
 │   ├── policy/
-│   │   ├── server.py            # Generic policy server
+│   │   ├── server.py            # 通用 policy server
 │   │   └── backends/
-│   │       ├── base.py          # PolicyBackend (abstract)
-│   │       ├── openpi.py        # OpenPI backend (direct model loading)
-│   │       └── mock.py          # Mock backend (testing)
+│   │       ├── base.py          # PolicyBackend (抽象)
+│   │       ├── openpi.py        # OpenPI 后端（直接加载模型）
+│   │       └── mock.py          # Mock 后端（测试用）
 │   ├── robot/
-│   │   ├── server.py            # Generic robot server + ActionExecutor
+│   │   ├── server.py            # 通用 robot server + ActionExecutor
 │   │   └── controllers/
-│   │       ├── base.py          # RobotControllerBase (abstract)
-│   │       ├── mock.py          # Mock controller (testing)
-│   │       └── x2robot.py       # X2Robot controller (X1 Pro)
-│   └── scheduler.py             # Scheduler (business logic)
-├── scripts/                     # Entry points and test scripts
+│   │       ├── base.py          # RobotControllerBase (抽象)
+│   │       ├── mock.py          # Mock 控制器（测试用）
+│   │       └── x2robot.py       # X2Robot 控制器（X1 Pro）
+│   ├── scheduler/
+│   │   ├── base.py              # SchedulerBase（同步循环）
+│   │   └── openpi_sm2sm_sync.py # sm2sm 调度器（状态序列、插值）
+│   ├── schema.py                # schema 校验 / 生成
+│   └── config.py                # YAML 配置加载 + CLI 覆盖
+├── configs/
+│   ├── policy_backends/         # mock.yaml, openpi.yaml
+│   ├── robot_controllers/       # mock.yaml, x2robot.yaml
+│   └── scheduler/               # openpi_sm2sm_sync.yaml
+├── scripts/                     # 入口脚本和测试脚本
 │   ├── run_policy_server.py
 │   ├── run_robot_server.py
 │   ├── run_scheduler.py
 │   └── tests/
-│       ├── test_mock_e2e.sh     # Mock + mock (any env)
-│       └── test_pi0_mock_e2e.sh # Pi0 + mock (needs openpi env)
+│       ├── test_mock_e2e.sh     # mock + mock（任意环境）
+│       └── test_pi0_mock_e2e.sh # Pi0 + mock（需要 openpi 环境）
 └── docs/
+    └── architecture.md
 ```
 
-## Design
+## 设计要点
 
-- **Base + implementation**: Each module has an abstract base class and concrete implementations. Adding a new policy framework or robot only requires implementing the base interface.
-- **Lazy imports**: Heavy dependencies (openpi, x2robot) are imported lazily. The package itself only needs `numpy`, `scipy`, `opencv`, `websockets`, `msgpack`.
-- **Symmetric transport**: Both scheduler↔policy and scheduler↔robot use the same transport layer.
-
-## Documentation
-
-- [Architecture Design](docs/architecture.md) — detailed component and interface design
+- **基类 + 实现**：每个模块有抽象基类和具体实现。新增策略框架或机器人只需实现基类接口。
+- **延迟导入**：重依赖（openpi, x2robot）延迟导入，包本身只需 `numpy`, `scipy`, `opencv`, `websockets`, `msgpack`。
+- **对称传输层**：scheduler↔policy 和 scheduler↔robot 使用同一传输层。
+- **配置驱动**：所有服务从 YAML 配置文件启动，支持 `--overrides key=value` CLI 覆盖（值按 YAML 解析）。
