@@ -6,6 +6,27 @@ dataset replay) implement this interface.
 
 The server (``robot_bridge.robot.server``) is generic and works with
 any controller that implements ``RobotControllerBase``.
+
+The observation and action formats are not fixed by this interface —
+they are a contract between the scheduler and the controller.  See the
+mock config for an example.
+
+Example (X1 Pro)::
+
+    Observation::
+
+        {
+            "images": {
+                "face_view":        np.ndarray,  # (H, W, 3) uint8, RGB
+                "left_wrist_view":  np.ndarray,  # (H, W, 3) uint8, RGB
+                "right_wrist_view": np.ndarray,  # (H, W, 3) uint8, RGB
+            },
+            "slave_state": np.ndarray,  # (14,) float32
+        }
+
+    Action (single step)::
+
+        np.ndarray  # (14,) float32 — [left(7), right(7)]
 """
 
 
@@ -15,38 +36,17 @@ import numpy as np
 
 
 class RobotControllerBase:
-    """Interface that all robot controllers must implement.
-
-    Observation format (returned by ``get_obs``)::
-
-        {
-            "images": {
-                "face_view":        np.ndarray,  # (H, W, 3) uint8, RGB
-                "left_wrist_view":  np.ndarray,  # (H, W, 3) uint8, RGB
-                "right_wrist_view": np.ndarray,  # (H, W, 3) uint8, RGB
-            },
-            "slave_state": np.ndarray,  # (14,) float32
-            "grippers":    np.ndarray,  # (2,) float32
-        }
-
-    ``slave_state`` 14-dim layout::
-
-        [0:7]   left arm  [x, y, z, roll, pitch, yaw, gripper]
-        [7:14]  right arm [x, y, z, roll, pitch, yaw, gripper]
-
-    Action format (argument to ``execute_one_step``)::
-
-        left_action:  np.ndarray (7,) — [x, y, z, roll, pitch, yaw, gripper]
-        right_action: np.ndarray (7,) — same layout
-
-    These are absolute end-effector poses.  Gripper range depends on
-    the robot (e.g. 0.0 ~ 4.5 for X1 Pro).
-    """
+    """Interface that all robot controllers must implement."""
 
     def get_obs(self) -> Dict[str, Any]:
         raise NotImplementedError
 
-    def execute_one_step(self, left_action: np.ndarray, right_action: np.ndarray):
+    def execute_one_step(self, action: np.ndarray):
+        """Execute a single action step.
+
+        Args:
+            action: 1D array, format depends on the controller.
+        """
         raise NotImplementedError
 
     def homing(self):

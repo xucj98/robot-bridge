@@ -1,0 +1,5 @@
+backend: openpi
+params:
+  policy_config: config_name
+  policy_dir: /path/to/checkpoint/
+  default_prompt: ""

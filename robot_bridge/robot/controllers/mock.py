@@ -1,52 +1,58 @@
-"""Mock robot controller for local testing without a physical robot."""
+"""Mock robot controller for local testing without a physical robot.
 
+Validates received actions against a schema and generates observations
+matching a schema, both defined in config.
+
+Config example::
+
+    controller: mock
+    params:
+      obs:
+        images:
+          face_view:
+            __type__: np.ndarray
+            shape: [224, 224, 3]
+            dtype: uint8
+        slave_state:
+          __type__: np.ndarray
+          shape: [14]
+          dtype: float32
+      action:
+        __type__: np.ndarray
+        shape: [14]
+        dtype: float32
+"""
 
 import logging
-import threading
 from typing import Any, Dict
 
 import numpy as np
 
 from robot_bridge.robot.controllers.base import RobotControllerBase
+from robot_bridge.schema import check_schema, generate_dict
 
 logger = logging.getLogger(__name__)
 
 
 class MockRobotController(RobotControllerBase):
-    """Simulates the robot interface for local development.
+    """Validates actions and generates observations based on config schema.
 
-    Maintains an in-memory state that gets updated by ``execute_one_step``
-    and returned by ``get_obs``.  Images are all zeros.
-
-    Config params: none.
+    Config params:
+        obs: schema dict defining output observation format.
+        action: schema defining expected action format for execute_one_step.
     """
 
     def __init__(self, config: Dict[str, Any] = None):
-        self._state = np.zeros(14, dtype=np.float32)
-        self._lock = threading.Lock()
-        self._step_count = 0
-        logger.info("MockRobotController initialised (no physical robot)")
+        config = config or {}
+        self._obs_schema = config.get("obs", {})
+        self._action_schema = config.get("action", {"__type__": "np.ndarray", "shape": [14], "dtype": "float32"})
+        logger.info("MockRobotController initialised (obs_keys=%s)", list(self._obs_schema.keys()))
 
     def get_obs(self) -> Dict[str, Any]:
-        with self._lock:
-            state = self._state.copy()
+        return generate_dict(self._obs_schema)
 
-        h, w = 224, 224
-        return {
-            "images": {
-                "face_view": np.zeros((h, w, 3), dtype=np.uint8),
-                "left_wrist_view": np.zeros((h, w, 3), dtype=np.uint8),
-                "right_wrist_view": np.zeros((h, w, 3), dtype=np.uint8),
-            },
-            "slave_state": state,
-            "grippers": np.array([state[6], state[13]], dtype=np.float32),
-        }
-
-    def execute_one_step(self, left_action: np.ndarray, right_action: np.ndarray):
-        with self._lock:
-            self._state[:7] = left_action
-            self._state[7:14] = right_action
-            self._step_count += 1
+    def execute_one_step(self, action: np.ndarray):
+        check_schema(action, self._action_schema, "action")
 
     def homing(self):
         pass

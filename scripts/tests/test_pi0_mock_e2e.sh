@@ -41,9 +41,9 @@ trap cleanup EXIT
 
 echo "=== Pi0 Policy Server ==="
 $OPENPI_PY "$SCRIPT_DIR/scripts/run_policy_server.py" \
-    --config "$SCRIPT_DIR/configs/policy_backends/openpi_pick_sm2sm.yaml" \
+    --config "$SCRIPT_DIR/configs/policy_backends/openpi.yaml" \
     --port $PORT_POLICY \
-    --overrides params.policy_dir=$POLICY_DIR &
+    --overrides params.policy_config=pick_sm2sm params.policy_dir=$POLICY_DIR &
 PID1=$!
 
 echo "=== Mock Robot Server ==="

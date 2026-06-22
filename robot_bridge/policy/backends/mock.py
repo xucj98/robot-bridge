@@ -1,35 +1,56 @@
 """Mock policy backend for testing without a real model.
 
-Returns random actions of the correct shape.
-"""
+Validates input obs against a schema and generates output actions matching
+a schema, both defined in config.
 
+Config example::
+
+    backend: mock
+    params:
+      obs:
+        images:
+          face_view:
+            __type__: np.ndarray
+            shape: [224, 224, 3]
+            dtype: uint8
+        state:
+          __type__: np.ndarray
+          shape: [null, 32]
+          dtype: float32
+        prompt:
+          __type__: str
+      act:
+        actions:
+          __type__: np.ndarray
+          shape: [30, 28]
+          dtype: float32
+"""
 
 import logging
 from typing import Any, Dict
 
-import numpy as np
-
 from robot_bridge.policy.backends.base import PolicyBackend
+from robot_bridge.schema import check_dict, generate_dict
 
 logger = logging.getLogger(__name__)
 
 
 class MockPolicyBackend(PolicyBackend):
-    """Returns random actions for testing.
+    """Validates obs and generates actions based on config schema.
 
     Config params:
-        action_horizon: Number of action steps to predict (default: 30).
-        action_dim: Dimension of each action step (default: 28).
+        obs: schema dict defining expected input format.
+        act: schema dict defining output format.
     """
 
     def __init__(self, config: Dict[str, Any]):
-        self._action_horizon = config.get("action_horizon", 30)
-        self._action_dim = config.get("action_dim", 28)
+        self._obs_schema = config.get("obs", {})
+        self._act_schema = config.get("act", {})
         logger.info(
-            "MockPolicyBackend initialised (action_horizon=%d, action_dim=%d)",
-            self._action_horizon, self._action_dim,
+            "MockPolicyBackend initialised (obs_keys=%s, act_keys=%s)",
+            list(self._obs_schema.keys()), list(self._act_schema.keys()),
         )
 
     def infer(self, obs: Dict[str, Any]) -> Dict[str, Any]:
-        actions = np.random.randn(self._action_horizon, self._action_dim).astype(np.float32) * 0.01
-        return {"actions": actions}
+        check_dict(obs, self._obs_schema, "obs")
+        return generate_dict(self._act_schema)

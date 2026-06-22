@@ -75,11 +75,9 @@ class ActionExecutor(threading.Thread):
                 continue
 
             row = actions[idx]
-            left = row[:7]
-            right = row[7:14]
 
             try:
-                self._controller.execute_one_step(left, right)
+                self._controller.execute_one_step(row)
             except Exception as e:
                 logger.warning("Execute step %d failed: %s", idx, e)
 

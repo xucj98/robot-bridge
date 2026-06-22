@@ -116,17 +116,20 @@ class X2RobotController(RobotControllerBase):
             "grippers": np.array([l_gripper, r_gripper], dtype=np.float32),
         }
 
-    def execute_one_step(self, left_action: np.ndarray, right_action: np.ndarray):
-        """Send one control step (left [7], right [7])."""
+    def execute_one_step(self, action: np.ndarray):
+        """Execute one control step. Action is (14,) [left(7), right(7)]."""
         from x2robot.sdk import GripperPosition
 
-        self._robot.left_arm.set_end_pose(_array_to_pose_msg(left_action[:6]))
-        self._robot.right_arm.set_end_pose(_array_to_pose_msg(right_action[:6]))
+        left = action[:7]
+        right = action[7:14]
+
+        self._robot.left_arm.set_end_pose(_array_to_pose_msg(left[:6]))
+        self._robot.right_arm.set_end_pose(_array_to_pose_msg(right[:6]))
         self._robot.left_gripper.set_position(
-            GripperPosition(position=_clip_gripper(left_action[6]))
+            GripperPosition(position=_clip_gripper(left[6]))
         )
         self._robot.right_gripper.set_position(
-            GripperPosition(position=_clip_gripper(right_action[6]))
+            GripperPosition(position=_clip_gripper(right[6]))
         )
 
     def homing(self):

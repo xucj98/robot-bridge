@@ -1,4 +1,27 @@
 backend: mock
 params:
-  action_horizon: 30
-  action_dim: 28
+  obs:
+    images:
+      face_view:
+        __type__: np.ndarray
+        shape: [224, 224, 3]
+        dtype: uint8
+      left_wrist_view:
+        __type__: np.ndarray
+        shape: [224, 224, 3]
+        dtype: uint8
+      right_wrist_view:
+        __type__: np.ndarray
+        shape: [224, 224, 3]
+        dtype: uint8
+    state:
+      __type__: np.ndarray
+      shape: [null, 32]
+      dtype: float32
+    prompt:
+      __type__: str
+  act:
+    actions:
+      __type__: np.ndarray
+      shape: [30, 28]
+      dtype: float32

@@ -3,10 +3,12 @@
 
 Usage:
     python scripts/run_policy_server.py \
-        --config configs/policy_openpi_pick_sm2sm.yaml \
+        --config configs/policy_backends/openpi.yaml \
         --host 0.0.0.0 \
         --port 8000 \
-        --params.policy_dir=/actual/path/to/checkpoint
+        --overrides \
+            params.policy_config=config_name \
+            params.policy_dir=/path/to/checkpoints/
 """
 
 import argparse
