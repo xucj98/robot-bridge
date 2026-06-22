@@ -109,11 +109,13 @@ robot-bridge/
 │   │       ├── mock.py          # Mock controller (testing)
 │   │       └── x2robot.py       # X2Robot controller (X1 Pro)
 │   └── scheduler.py             # Scheduler (business logic)
-├── scripts/                     # Thin entry points
+├── scripts/                     # Entry points and test scripts
 │   ├── run_policy_server.py
 │   ├── run_robot_server.py
-│   └── run_scheduler.py
-├── tests/
+│   ├── run_scheduler.py
+│   └── tests/
+│       ├── test_mock_e2e.sh     # Mock + mock (any env)
+│       └── test_pi0_mock_e2e.sh # Pi0 + mock (needs openpi env)
 └── docs/
 ```
 
