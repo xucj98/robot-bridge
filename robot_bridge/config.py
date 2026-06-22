@@ -11,9 +11,12 @@ Config file format::
 
 CLI override syntax::
 
-    --params.key1=value1 --params.key2=value2
+    --overrides params.key1=value1 params.key2=value2
 
-Nested keys use dot notation.
+Values are parsed as YAML, so dicts, lists, ints, floats, bools, null
+all work naturally::
+
+    --overrides params.num_iterations=3 params.tags="[a, b]"
 """
 
 import yaml
@@ -30,41 +33,21 @@ def apply_overrides(config: dict, overrides: list[str]) -> dict:
 
     Args:
         config: Config dict loaded from YAML.
-        overrides: List of "key=value" strings (e.g. ["params.policy_dir=/foo"]).
+        overrides: List of "key=value" strings (e.g. ["params.num_iterations=3"]).
 
     Returns:
         Updated config dict (modified in place).
     """
     for override in overrides:
-        # Strip leading -- or ---
-        override = override.lstrip("-")
         if "=" not in override:
             raise ValueError(f"Invalid override (expected key=value): {override}")
         key, value = override.split("=", 1)
+        value = yaml.safe_load(value)
         keys = key.split(".")
         d = config
         for k in keys[:-1]:
             if k not in d:
                 d[k] = {}
             d = d[k]
-        d[keys[-1]] = _parse_value(value)
+        d[keys[-1]] = value
     return config
-
-
-def _parse_value(value: str):
-    """Parse a string value into the appropriate Python type."""
-    if value.lower() in ("true", "yes"):
-        return True
-    if value.lower() in ("false", "no"):
-        return False
-    if value.lower() in ("null", "none", ""):
-        return None
-    try:
-        return int(value)
-    except ValueError:
-        pass
-    try:
-        return float(value)
-    except ValueError:
-        pass
-    return value

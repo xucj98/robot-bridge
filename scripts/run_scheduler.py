@@ -21,7 +21,8 @@ def main():
     p.add_argument("--config", required=True, help="Path to scheduler config YAML")
     p.add_argument("--policy-url", default="ws://localhost:8000")
     p.add_argument("--robot-url", default="ws://localhost:9000")
-    known, unknown = p.parse_known_args()
+    p.add_argument("--overrides", nargs="*", default=[], help="Config overrides: key=value (YAML-parsed)")
+    args = p.parse_args()
 
     logging.basicConfig(
         level=logging.INFO,
@@ -29,8 +30,8 @@ def main():
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
     )
 
-    config = load_config(known.config)
-    config = apply_overrides(config, unknown)
+    config = load_config(args.config)
+    config = apply_overrides(config, args.overrides)
 
     scheduler_name = config["scheduler"]
     params = config.get("params", {})
@@ -38,8 +39,8 @@ def main():
     if scheduler_name == "openpi_sm2sm_sync":
         from robot_bridge.scheduler.openpi_sm2sm_sync import OpenPiSm2SmSyncScheduler
         scheduler = OpenPiSm2SmSyncScheduler(
-            policy_url=known.policy_url,
-            robot_url=known.robot_url,
+            policy_url=args.policy_url,
+            robot_url=args.robot_url,
             **params,
         )
     else:

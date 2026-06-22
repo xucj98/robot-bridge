@@ -22,7 +22,8 @@ def main():
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=9000)
     p.add_argument("--control-hz", type=float, default=200.0)
-    known, unknown = p.parse_known_args()
+    p.add_argument("--overrides", nargs="*", default=[], help="Config overrides: key=value (YAML-parsed)")
+    args = p.parse_args()
 
     logging.basicConfig(
         level=logging.INFO,
@@ -30,8 +31,8 @@ def main():
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
     )
 
-    config = load_config(known.config)
-    config = apply_overrides(config, unknown)
+    config = load_config(args.config)
+    config = apply_overrides(config, args.overrides)
 
     controller_name = config["controller"]
     params = config.get("params", {})
@@ -50,11 +51,11 @@ def main():
 
     server = create_robot_server(
         controller,
-        RobotServerArgs(host=known.host, port=known.port, control_hz=known.control_hz),
+        RobotServerArgs(host=args.host, port=args.port, control_hz=args.control_hz),
     )
 
     logging.getLogger(__name__).info(
-        "Robot server starting (controller=%s, port=%d)", controller_name, known.port
+        "Robot server starting (controller=%s, port=%d)", controller_name, args.port
     )
 
     try:

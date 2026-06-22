@@ -12,7 +12,7 @@
 #   PORT_POLICY     — policy server 端口 (默认: 8000)
 #   PORT_ROBOT      — robot server 端口 (默认: 9000)
 
-set -euo pipefail
+set -uo pipefail
 
 OPENPI_PY=${OPENPI_PY:-python3}
 X2ROBOT_SDK_PY=${X2ROBOT_SDK_PY:-python3}
@@ -47,8 +47,9 @@ $OPENPI_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
     --config "$SCRIPT_DIR/configs/scheduler/openpi_sm2sm_sync.yaml" \
     --policy-url ws://localhost:$PORT_POLICY \
     --robot-url ws://localhost:$PORT_ROBOT \
-    --params.num_iterations=3 \
-    --params.policy_dir="" \
-    --params.only_right_obs=false
+    --overrides \
+      params.num_iterations=3 \
+      params.policy_dir="" \
+      params.only_right_obs=false
 
 echo "=== Done ==="

@@ -18,7 +18,7 @@
 #   PORT_POLICY     — policy server 端口 (默认: 8000)
 #   PORT_ROBOT      — robot server 端口 (默认: 9000)
 
-set -euo pipefail
+set -uo pipefail
 
 if [ -z "${POLICY_DIR:-}" ]; then
     echo "Error: POLICY_DIR is required"
@@ -43,7 +43,7 @@ echo "=== Pi0 Policy Server ==="
 $OPENPI_PY "$SCRIPT_DIR/scripts/run_policy_server.py" \
     --config "$SCRIPT_DIR/configs/policy_backends/openpi_pick_sm2sm.yaml" \
     --port $PORT_POLICY \
-    --params.policy_dir=$POLICY_DIR &
+    --overrides params.policy_dir=$POLICY_DIR &
 PID1=$!
 
 echo "=== Mock Robot Server ==="
@@ -70,7 +70,8 @@ $OPENPI_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
     --config "$SCRIPT_DIR/configs/scheduler/openpi_sm2sm_sync.yaml" \
     --policy-url ws://localhost:$PORT_POLICY \
     --robot-url ws://localhost:$PORT_ROBOT \
-    --params.policy_dir=$POLICY_DIR \
-    --params.num_iterations=3
+    --overrides \
+      params.policy_dir=$POLICY_DIR \
+      params.num_iterations=3
 
 echo "=== Done ==="

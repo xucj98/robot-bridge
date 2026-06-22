@@ -21,8 +21,8 @@ def main():
     p.add_argument("--config", required=True, help="Path to backend config YAML")
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=8000)
-    # Capture all remaining args as overrides
-    known, unknown = p.parse_known_args()
+    p.add_argument("--overrides", nargs="*", default=[], help="Config overrides: key=value (YAML-parsed)")
+    args = p.parse_args()
 
     logging.basicConfig(
         level=logging.INFO,
@@ -30,8 +30,8 @@ def main():
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
     )
 
-    config = load_config(known.config)
-    config = apply_overrides(config, unknown)
+    config = load_config(args.config)
+    config = apply_overrides(config, args.overrides)
 
     backend_name = config["backend"]
     params = config.get("params", {})
@@ -50,11 +50,11 @@ def main():
 
     server = create_policy_server(
         backend,
-        PolicyServerArgs(host=known.host, port=known.port),
+        PolicyServerArgs(host=args.host, port=args.port),
     )
 
     logging.getLogger(__name__).info(
-        "Policy server starting (backend=%s, port=%d)", backend_name, known.port
+        "Policy server starting (backend=%s, port=%d)", backend_name, args.port
     )
 
     try:
