@@ -39,7 +39,26 @@ import numpy as np
 
 
 class RobotControllerBase:
-    """Interface that all robot controllers must implement."""
+    """Interface that all robot controllers must implement.
+
+    Args:
+        config: controller-specific params dict.  ``control_hz`` is
+            read from it if present, otherwise the class attribute
+            default is used.
+
+    Attributes:
+        control_hz: Execution frequency of the ActionExecutor loop.
+            Real robots use the physical control rate (e.g. 200 Hz).
+            Offline controllers may set a very high value to
+            avoid artificial delays.
+    """
+
+    control_hz: float = 200.0
+
+    def __init__(self, config: Dict[str, Any] = None):
+        config = config or {}
+        if "control_hz" in config:
+            self.control_hz = config["control_hz"]
 
     def get_obs(self) -> Dict[str, Any]:
         raise NotImplementedError

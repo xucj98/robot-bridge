@@ -48,12 +48,9 @@ def main():
         print(f"Unknown backend: {backend_name}", file=sys.stderr)
         sys.exit(1)
 
-    from robot_bridge.policy.server import create_policy_server, PolicyServerArgs
+    from robot_bridge.policy.server import create_policy_server
 
-    server = create_policy_server(
-        backend,
-        PolicyServerArgs(host=args.host, port=args.port),
-    )
+    server = create_policy_server(backend, host=args.host, port=args.port)
 
     logging.getLogger(__name__).info(
         "Policy server starting (backend=%s, port=%d)", backend_name, args.port

@@ -65,6 +65,7 @@ class X2RobotController(RobotControllerBase):
     """
 
     def __init__(self, config: Dict[str, Any]):
+        super().__init__(config)
         sdk_url = config.get("sdk_url", "x2://192.168.31.174:50051")
 
         from x2robot import connect

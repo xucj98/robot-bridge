@@ -31,5 +31,6 @@ htmlcov/
 
 # Logs
 *.log
+logs/
 /tmp/
 uv.lock

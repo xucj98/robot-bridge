@@ -102,6 +102,9 @@ class SchedulerBase:
 
                 # 1. Get observation from robot
                 resp = self._robot_client.call({"cmd": "get_obs"})
+                if resp.get("status") == "done":
+                    logger.info("Robot server reports done, stopping.")
+                    break
                 if resp.get("status") != "ok":
                     logger.error("get_obs failed: %s", resp)
                     time.sleep(0.1)

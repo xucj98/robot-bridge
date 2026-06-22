@@ -1,5 +1,6 @@
 controller: mock
 params:
+  control_hz: 200.0
   obs:
     images:
       face_view:

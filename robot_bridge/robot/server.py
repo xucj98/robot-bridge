@@ -21,7 +21,6 @@ Robot-specific logic lives in the controller, not in the server.
 """
 
 
-import dataclasses
 import logging
 import threading
 import time
@@ -44,10 +43,10 @@ class ActionExecutor(threading.Thread):
     single-frame dict where each value is the i-th row.
     """
 
-    def __init__(self, controller: RobotControllerBase, control_hz: float = 200.0):
+    def __init__(self, controller: RobotControllerBase):
         super().__init__(daemon=True)
         self._controller = controller
-        self._dt = 1.0 / control_hz
+        self._dt = 1.0 / controller.control_hz
         self._lock = threading.Lock()
         self._current_actions: Optional[Dict[str, np.ndarray]] = None
         self._step_idx = 0
@@ -100,24 +99,21 @@ class ActionExecutor(threading.Thread):
             time.sleep(self._dt)
 
 
-@dataclasses.dataclass
-class RobotServerArgs:
-    host: str = "0.0.0.0"
-    port: int = 9000
-    control_hz: float = 200.0
-
-
 def create_robot_server(
     controller: RobotControllerBase,
-    args: RobotServerArgs,
+    host: str = "0.0.0.0",
+    port: int = 9000,
 ) -> TransportServer:
     """Create a robot server with the given controller.
 
     Args:
         controller: Any implementation of ``RobotControllerBase``.
-        args: Server configuration (host, port, control rate, etc.).
+            The controller's ``control_hz`` attribute determines the
+            ActionExecutor execution rate.
+        host: Listen address.
+        port: Listen port.
     """
-    executor = ActionExecutor(controller, control_hz=args.control_hz)
+    executor = ActionExecutor(controller)
     executor.start()
 
     def handler(request: Dict[str, Any]) -> Dict[str, Any]:
@@ -125,7 +121,10 @@ def create_robot_server(
             cmd = request.get("cmd")
 
             if cmd == "get_obs":
-                obs = controller.get_obs()
+                try:
+                    obs = controller.get_obs()
+                except StopIteration:
+                    return {"status": "done"}
                 return {"status": "ok", "obs": obs}
 
             if cmd == "execute":
@@ -153,4 +152,4 @@ def create_robot_server(
             logger.exception("Handler error")
             return {"status": "error", "message": str(e)}
 
-    return WebSocketServer(handler, host=args.host, port=args.port)
+    return WebSocketServer(handler, host=host, port=port)

@@ -22,7 +22,6 @@ def main():
     p.add_argument("--config", required=True, help="Path to controller config YAML")
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=9000)
-    p.add_argument("--control-hz", type=float, default=200.0)
     p.add_argument("--overrides", nargs="*", default=[], help="Config overrides: key=value (YAML-parsed)")
     args = p.parse_args()
 
@@ -41,6 +40,9 @@ def main():
     if controller_name == "x2robot":
         from robot_bridge.robot.controllers.x2robot import X2RobotController
         controller = X2RobotController(params)
+    elif controller_name == "x2robot_offline":
+        from robot_bridge.robot.controllers.x2robot_offline import X2RobotOfflineController
+        controller = X2RobotOfflineController(params)
     elif controller_name == "mock":
         from robot_bridge.robot.controllers.mock import MockRobotController
         controller = MockRobotController(params)
@@ -48,15 +50,13 @@ def main():
         print(f"Unknown controller: {controller_name}", file=sys.stderr)
         sys.exit(1)
 
-    from robot_bridge.robot.server import create_robot_server, RobotServerArgs
+    from robot_bridge.robot.server import create_robot_server
 
-    server = create_robot_server(
-        controller,
-        RobotServerArgs(host=args.host, port=args.port, control_hz=args.control_hz),
-    )
+    server = create_robot_server(controller, host=args.host, port=args.port)
 
     logging.getLogger(__name__).info(
-        "Robot server starting (controller=%s, port=%d)", controller_name, args.port
+        "Robot server starting (controller=%s, port=%d, control_hz=%s)",
+        controller_name, args.port, controller.control_hz,
     )
 
     try:

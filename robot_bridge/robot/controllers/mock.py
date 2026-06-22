@@ -48,6 +48,7 @@ class MockRobotController(RobotControllerBase):
     """
 
     def __init__(self, config: Dict[str, Any] = None):
+        super().__init__(config)
         config = config or {}
         self._obs_schema = config.get("obs", {})
         self._action_schema = config.get("action", {
