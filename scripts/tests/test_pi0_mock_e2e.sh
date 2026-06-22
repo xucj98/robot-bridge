@@ -5,7 +5,7 @@
 #
 # 用法:
 #   OPENPI_PY=/path/to/openpi/.venv/bin/python \
-#   SDK_PY=/path/to/sdk_robot/.venv/bin/python3 \
+#   X2ROBOT_SDK_PY=/path/to/sdk_robot/.venv/bin/python3 \
 #   POLICY_DIR=/path/to/checkpoints/pick_0620_sm2sm_h3f2oro_a30_dm10dh50df50po20 \
 #   bash scripts/tests/test_pi0_mock_e2e.sh
 #
@@ -14,7 +14,7 @@
 #
 # 可选环境变量:
 #   OPENPI_PY     — openpi venv 的 python (默认: python3)
-#   SDK_PY        — sdk_robot venv 的 python (默认: python3)
+#   X2ROBOT_SDK_PY        — x2robot sdk venv 的 python (默认: python3)
 #   POLICY_CONFIG — openpi config 名 (默认: pick_sm2sm)
 #   PORT_POLICY   — policy server 端口 (默认: 8000)
 #   PORT_ROBOT    — robot server 端口 (默认: 9000)
@@ -28,7 +28,7 @@ if [ -z "${POLICY_DIR:-}" ]; then
 fi
 
 OPENPI_PY=${OPENPI_PY:-python3}
-SDK_PY=${SDK_PY:-python3}
+X2ROBOT_SDK_PY=${X2ROBOT_SDK_PY:-python3}
 POLICY_CONFIG=${POLICY_CONFIG:-pick_sm2sm}
 PORT_POLICY=${PORT_POLICY:-8000}
 PORT_ROBOT=${PORT_ROBOT:-9000}
@@ -50,7 +50,7 @@ $OPENPI_PY "$SCRIPT_DIR/scripts/run_policy_server.py" \
 PID1=$!
 
 echo "=== Mock Robot Server ==="
-$SDK_PY "$SCRIPT_DIR/scripts/run_robot_server.py" --controller mock --port $PORT_ROBOT &
+$X2ROBOT_SDK_PY "$SCRIPT_DIR/scripts/run_robot_server.py" --controller mock --port $PORT_ROBOT &
 PID2=$!
 
 echo "Waiting for servers to start (model loading may take 10-30s)..."

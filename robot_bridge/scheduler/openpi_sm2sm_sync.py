@@ -1,15 +1,14 @@
-"""Scheduler for openpi sm2sm mode (slave+master → slave+master).
+"""Synchronous scheduler for openpi sm2sm mode (slave+master → slave+master).
 
 Business logic:
   - state sequence construction (history + current + future)
   - master_queue management (virtual leader)
   - move_steps / latency_step control
   - only_right_obs masking
-  - action interpolation
+  - action interpolation (control_hz / policy_hz)
 """
 
 import logging
-import time
 from collections import deque
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -61,7 +60,7 @@ def interpolate_actions(actions: np.ndarray, factor: int) -> np.ndarray:
 
 
 class OpenPiSm2SmSyncScheduler(SchedulerBase):
-    """Scheduler for openpi Pi0 sm2sm mode on X1 Pro.
+    """Synchronous scheduler for openpi Pi0 sm2sm mode on X1 Pro.
 
     Args:
         policy_url: WebSocket URL of the policy server.
@@ -74,7 +73,9 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         move_steps: how many predicted steps to execute per inference.
         latency_step: skip first N predictions (latency compensation).
         only_right_obs: zero-out left arm state using norm_stats mean.
-        interpolate_multiplier: action interpolation factor.
+        policy_hz: frequency of policy output (Hz). Used with control_hz
+            to compute interpolation factor.
+        control_hz: robot control frequency (Hz).
         num_iterations: number of iterations (0 = infinite).
     """
 
@@ -90,7 +91,8 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         move_steps: int = 15,
         latency_step: Optional[int] = None,
         only_right_obs: bool = True,
-        interpolate_multiplier: int = 3,
+        policy_hz: float = 20.0,
+        control_hz: float = 200.0,
         num_iterations: int = 0,
     ):
         self._policy_config = policy_config
@@ -101,7 +103,8 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         self._move_steps = move_steps
         self._latency_step = latency_step
         self._only_right_obs = only_right_obs
-        self._interpolate_multiplier = interpolate_multiplier
+        self._policy_hz = policy_hz
+        self._control_hz = control_hz
 
         super().__init__(
             policy_url=policy_url,
@@ -115,6 +118,12 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
 
         self._state_seq_len = self._state_history_size + 1 + self._state_future_size
         self._latency_len = self._state_history_size + 1 + self._latency_step
+
+        self._interpolate_factor = int(self._control_hz / self._policy_hz)
+        logger.info(
+            "interpolate_factor=%d (control_hz=%.0f / policy_hz=%.0f)",
+            self._interpolate_factor, self._control_hz, self._policy_hz,
+        )
 
         self._master_queue: deque = deque(maxlen=200)
         self._slave_history: deque = deque(maxlen=200)
@@ -235,18 +244,12 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         master_actions = master_actions[: self._move_steps]
 
         # Update master queue
-        last_master = (
-            self._master_queue[-1]
-            if self._master_queue
-            else np.asarray(robot_obs["slave_state"], dtype=np.float32)
-        )
-        full = np.concatenate([[last_master], master_actions])
-        for a in full[1:]:
+        for a in master_actions:
             self._master_queue.append(a.copy())
 
-        # Prepend last master for smooth transition, then interpolate
-        exec_actions = full
-        if self._interpolate_multiplier > 1:
-            exec_actions = interpolate_actions(exec_actions, self._interpolate_multiplier)
+        # Interpolate to control frequency
+        exec_actions = master_actions
+        if self._interpolate_factor > 1:
+            exec_actions = interpolate_actions(exec_actions, self._interpolate_factor)
 
         return exec_actions

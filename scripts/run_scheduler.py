@@ -18,7 +18,8 @@ def main():
     p.add_argument("--move-steps", type=int, default=15)
     p.add_argument("--latency-step", type=int, default=None)
     p.add_argument("--only-right-obs", action="store_true", default=True)
-    p.add_argument("--interpolate-multiplier", type=int, default=3)
+    p.add_argument("--policy-hz", type=float, default=20.0)
+    p.add_argument("--control-hz", type=float, default=200.0)
     p.add_argument("--num-iterations", type=int, default=0)
     args = p.parse_args()
 
@@ -42,7 +43,8 @@ def main():
             move_steps=args.move_steps,
             latency_step=args.latency_step,
             only_right_obs=args.only_right_obs,
-            interpolate_multiplier=args.interpolate_multiplier,
+            policy_hz=args.policy_hz,
+            control_hz=args.control_hz,
             num_iterations=args.num_iterations,
         )
     else:

@@ -8,14 +8,14 @@
 #
 # 可选环境变量:
 #   OPENPI_PY  — openpi venv 的 python (默认: python3)
-#   SDK_PY     — sdk_robot venv 的 python (默认: python3)
+#   X2ROBOT_SDK_PY     — x2robot sdk venv 的 python (默认: python3)
 #   PORT_POLICY — policy server 端口 (默认: 8000)
 #   PORT_ROBOT  — robot server 端口 (默认: 9000)
 
 set -euo pipefail
 
 OPENPI_PY=${OPENPI_PY:-python3}
-SDK_PY=${SDK_PY:-python3}
+X2ROBOT_SDK_PY=${X2ROBOT_SDK_PY:-python3}
 PORT_POLICY=${PORT_POLICY:-8000}
 PORT_ROBOT=${PORT_ROBOT:-9000}
 
@@ -28,11 +28,11 @@ cleanup() {
 trap cleanup EXIT
 
 echo "=== Mock Policy Server ==="
-$SDK_PY "$SCRIPT_DIR/scripts/run_policy_server.py" --backend mock --port $PORT_POLICY &
+$OPENPI_PY "$SCRIPT_DIR/scripts/run_policy_server.py" --backend mock --port $PORT_POLICY &
 PID1=$!
 
 echo "=== Mock Robot Server ==="
-$SDK_PY "$SCRIPT_DIR/scripts/run_robot_server.py" --controller mock --port $PORT_ROBOT &
+$X2ROBOT_SDK_PY "$SCRIPT_DIR/scripts/run_robot_server.py" --controller mock --port $PORT_ROBOT &
 PID2=$!
 
 echo "Waiting for servers to start..."
