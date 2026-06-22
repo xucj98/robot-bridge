@@ -7,10 +7,10 @@
 #   bash scripts/tests/test_mock_e2e.sh
 #
 # 可选环境变量:
-#   OPENPI_PY  — openpi venv 的 python (默认: python3)
-#   X2ROBOT_SDK_PY     — x2robot sdk venv 的 python (默认: python3)
-#   PORT_POLICY — policy server 端口 (默认: 8000)
-#   PORT_ROBOT  — robot server 端口 (默认: 9000)
+#   OPENPI_PY       — openpi venv 的 python (默认: python3)
+#   X2ROBOT_SDK_PY  — x2robot sdk venv 的 python (默认: python3)
+#   PORT_POLICY     — policy server 端口 (默认: 8000)
+#   PORT_ROBOT      — robot server 端口 (默认: 9000)
 
 set -euo pipefail
 
@@ -28,11 +28,15 @@ cleanup() {
 trap cleanup EXIT
 
 echo "=== Mock Policy Server ==="
-$OPENPI_PY "$SCRIPT_DIR/scripts/run_policy_server.py" --backend mock --port $PORT_POLICY &
+$OPENPI_PY "$SCRIPT_DIR/scripts/run_policy_server.py" \
+    --config "$SCRIPT_DIR/configs/policy_backends/mock.yaml" \
+    --port $PORT_POLICY &
 PID1=$!
 
 echo "=== Mock Robot Server ==="
-$X2ROBOT_SDK_PY "$SCRIPT_DIR/scripts/run_robot_server.py" --controller mock --port $PORT_ROBOT &
+$X2ROBOT_SDK_PY "$SCRIPT_DIR/scripts/run_robot_server.py" \
+    --config "$SCRIPT_DIR/configs/robot_controllers/mock.yaml" \
+    --port $PORT_ROBOT &
 PID2=$!
 
 echo "Waiting for servers to start..."
@@ -40,10 +44,11 @@ sleep 2
 
 echo "=== Scheduler (3 iterations) ==="
 $OPENPI_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
+    --config "$SCRIPT_DIR/configs/scheduler/openpi_sm2sm_sync.yaml" \
     --policy-url ws://localhost:$PORT_POLICY \
     --robot-url ws://localhost:$PORT_ROBOT \
-    --state-history-size 3 \
-    --state-future-size 2 \
-    --num-iterations 3
+    --params.num_iterations=3 \
+    --params.policy_dir="" \
+    --params.only_right_obs=false
 
 echo "=== Done ==="

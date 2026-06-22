@@ -1,47 +1,60 @@
 #!/usr/bin/env python3
-"""Thin entry point for the robot server."""
+"""Thin entry point for the robot server.
+
+Usage:
+    python scripts/run_robot_server.py \
+        --config configs/robot_x2robot.yaml \
+        --host 0.0.0.0 \
+        --port 9000 \
+        --params.sdk_url=x2://192.168.31.174:50051
+"""
 
 import argparse
 import logging
+import sys
+
+from robot_bridge.config import load_config, apply_overrides
 
 
 def main():
+    p = argparse.ArgumentParser(description="Robot server")
+    p.add_argument("--config", required=True, help="Path to controller config YAML")
+    p.add_argument("--host", default="0.0.0.0")
+    p.add_argument("--port", type=int, default=9000)
+    p.add_argument("--control-hz", type=float, default=200.0)
+    known, unknown = p.parse_known_args()
+
     logging.basicConfig(
         level=logging.INFO,
         force=True,
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
     )
 
-    p = argparse.ArgumentParser(description="Robot server")
-    p.add_argument("--controller", default="x2robot", choices=["x2robot", "mock"])
-    p.add_argument("--sdk-url", default="x2://192.168.31.174:50051")
-    p.add_argument("--host", default="0.0.0.0")
-    p.add_argument("--port", type=int, default=9000)
-    p.add_argument("--control-hz", type=float, default=200.0)
-    args = p.parse_args()
+    config = load_config(known.config)
+    config = apply_overrides(config, unknown)
 
-    if args.controller == "x2robot":
+    controller_name = config["controller"]
+    params = config.get("params", {})
+
+    if controller_name == "x2robot":
         from robot_bridge.robot.controllers.x2robot import X2RobotController
-        controller = X2RobotController(sdk_url=args.sdk_url)
-    elif args.controller == "mock":
+        controller = X2RobotController(params)
+    elif controller_name == "mock":
         from robot_bridge.robot.controllers.mock import MockRobotController
-        controller = MockRobotController()
+        controller = MockRobotController(params)
     else:
-        raise ValueError(f"Unknown controller: {args.controller}")
+        print(f"Unknown controller: {controller_name}", file=sys.stderr)
+        sys.exit(1)
 
     from robot_bridge.robot.server import create_robot_server, RobotServerArgs
 
     server = create_robot_server(
         controller,
-        RobotServerArgs(
-            host=args.host,
-            port=args.port,
-            control_hz=args.control_hz,
-        ),
+        RobotServerArgs(host=known.host, port=known.port, control_hz=known.control_hz),
     )
 
     logging.getLogger(__name__).info(
-        "Robot server starting (controller=%s, port=%d)", args.controller, args.port
+        "Robot server starting (controller=%s, port=%d)", controller_name, known.port
     )
 
     try:

@@ -1,56 +1,60 @@
 #!/usr/bin/env python3
-"""Thin entry point for the policy server."""
+"""Thin entry point for the policy server.
+
+Usage:
+    python scripts/run_policy_server.py \
+        --config configs/policy_openpi_pick_sm2sm.yaml \
+        --host 0.0.0.0 \
+        --port 8000 \
+        --params.policy_dir=/actual/path/to/checkpoint
+"""
 
 import argparse
 import logging
+import sys
+
+from robot_bridge.config import load_config, apply_overrides
 
 
 def main():
+    p = argparse.ArgumentParser(description="Policy server")
+    p.add_argument("--config", required=True, help="Path to backend config YAML")
+    p.add_argument("--host", default="0.0.0.0")
+    p.add_argument("--port", type=int, default=8000)
+    # Capture all remaining args as overrides
+    known, unknown = p.parse_known_args()
+
     logging.basicConfig(
         level=logging.INFO,
         force=True,
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
     )
 
-    p = argparse.ArgumentParser(description="Policy server")
-    p.add_argument("--backend", default="openpi", choices=["openpi", "mock"])
-    p.add_argument("--policy-config", default="pick_sm2sm")
-    p.add_argument("--policy-dir", default="")
-    p.add_argument("--default-prompt", default=None)
-    p.add_argument("--host", default="0.0.0.0")
-    p.add_argument("--port", type=int, default=8000)
-    p.add_argument("--action-horizon", type=int, default=30)
-    p.add_argument("--action-dim", type=int, default=28)
-    args = p.parse_args()
+    config = load_config(known.config)
+    config = apply_overrides(config, unknown)
 
-    if args.backend == "openpi":
-        if not args.policy_dir:
-            p.error("--policy-dir is required for openpi backend")
+    backend_name = config["backend"]
+    params = config.get("params", {})
+
+    if backend_name == "openpi":
         from robot_bridge.policy.backends.openpi import OpenPiBackend
-        backend = OpenPiBackend(
-            policy_config=args.policy_config,
-            policy_dir=args.policy_dir,
-            default_prompt=args.default_prompt,
-        )
-    elif args.backend == "mock":
+        backend = OpenPiBackend(params)
+    elif backend_name == "mock":
         from robot_bridge.policy.backends.mock import MockPolicyBackend
-        backend = MockPolicyBackend(
-            action_horizon=args.action_horizon,
-            action_dim=args.action_dim,
-        )
+        backend = MockPolicyBackend(params)
     else:
-        raise ValueError(f"Unknown backend: {args.backend}")
+        print(f"Unknown backend: {backend_name}", file=sys.stderr)
+        sys.exit(1)
 
     from robot_bridge.policy.server import create_policy_server, PolicyServerArgs
 
     server = create_policy_server(
         backend,
-        PolicyServerArgs(host=args.host, port=args.port),
+        PolicyServerArgs(host=known.host, port=known.port),
     )
 
-    import logging as _log
-    _log.getLogger(__name__).info(
-        "Policy server starting (backend=%s, port=%d)", args.backend, args.port
+    logging.getLogger(__name__).info(
+        "Policy server starting (backend=%s, port=%d)", backend_name, known.port
     )
 
     try:

@@ -17,9 +17,11 @@ class MockRobotController(RobotControllerBase):
 
     Maintains an in-memory state that gets updated by ``execute_one_step``
     and returned by ``get_obs``.  Images are all zeros.
+
+    Config params: none.
     """
 
-    def __init__(self):
+    def __init__(self, config: Dict[str, Any] = None):
         self._state = np.zeros(14, dtype=np.float32)
         self._lock = threading.Lock()
         self._step_count = 0

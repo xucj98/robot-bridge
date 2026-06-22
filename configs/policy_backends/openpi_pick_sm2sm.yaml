@@ -1,0 +1,5 @@
+backend: openpi
+params:
+  policy_config: pick_sm2sm
+  policy_dir: /path/to/checkpoints/pick_0620_sm2sm_h3f2oro_a30_dm10dh50df50po20
+  default_prompt: ""

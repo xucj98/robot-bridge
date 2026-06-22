@@ -17,17 +17,17 @@ logger = logging.getLogger(__name__)
 class MockPolicyBackend(PolicyBackend):
     """Returns random actions for testing.
 
-    Args:
-        action_horizon: Number of action steps to predict.
-        action_dim: Dimension of each action step.
+    Config params:
+        action_horizon: Number of action steps to predict (default: 30).
+        action_dim: Dimension of each action step (default: 28).
     """
 
-    def __init__(self, action_horizon: int = 30, action_dim: int = 28):
-        self._action_horizon = action_horizon
-        self._action_dim = action_dim
+    def __init__(self, config: Dict[str, Any]):
+        self._action_horizon = config.get("action_horizon", 30)
+        self._action_dim = config.get("action_dim", 28)
         logger.info(
             "MockPolicyBackend initialised (action_horizon=%d, action_dim=%d)",
-            action_horizon, action_dim,
+            self._action_horizon, self._action_dim,
         )
 
     def infer(self, obs: Dict[str, Any]) -> Dict[str, Any]:

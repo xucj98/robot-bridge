@@ -9,6 +9,7 @@ dependencies = [
     "opencv-python",
     "websockets",
     "msgpack",
+    "pyyaml",
 ]
 
 [project.optional-dependencies]

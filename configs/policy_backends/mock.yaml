@@ -1,0 +1,4 @@
+backend: mock
+params:
+  action_horizon: 30
+  action_dim: 28

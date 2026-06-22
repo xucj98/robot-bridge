@@ -7,7 +7,7 @@ module can be imported without openpi installed.
 
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 import numpy as np
 
@@ -19,21 +19,17 @@ logger = logging.getLogger(__name__)
 class OpenPiBackend(PolicyBackend):
     """Loads an openpi policy checkpoint and calls ``policy.infer()`` directly.
 
-    This avoids the need for openpi's ``serve_policy.py`` — the model
-    is loaded once at startup and inference is an in-process call.
-
-    Args:
+    Config params:
         policy_config: Training config name (e.g. ``"pick_sm2sm"``).
         policy_dir: Checkpoint directory path.
         default_prompt: Optional default prompt string.
     """
 
-    def __init__(
-        self,
-        policy_config: str,
-        policy_dir: str,
-        default_prompt: Optional[str] = None,
-    ):
+    def __init__(self, config: Dict[str, Any]):
+        policy_config = config["policy_config"]
+        policy_dir = config["policy_dir"]
+        default_prompt = config.get("default_prompt")
+
         from openpi.policies import policy_config as _policy_config
         from openpi.training import config as _config
 

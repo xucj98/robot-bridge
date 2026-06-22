@@ -60,11 +60,13 @@ def _clip_gripper(value: float, lo: float = 0.0, hi: float = 4.5) -> float:
 class X2RobotController(RobotControllerBase):
     """Controller for the X1 Pro robot via x2robot SDK.
 
-    Args:
+    Config params:
         sdk_url: x2robot connection URL, e.g. ``x2://192.168.31.174:50051``.
     """
 
-    def __init__(self, sdk_url: str = "x2://192.168.31.174:50051"):
+    def __init__(self, config: Dict[str, Any]):
+        sdk_url = config.get("sdk_url", "x2://192.168.31.174:50051")
+
         from x2robot import connect
         from x2robot.sdk import (
             RobotModeParam,

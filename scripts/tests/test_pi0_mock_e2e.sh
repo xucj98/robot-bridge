@@ -13,11 +13,10 @@
 #   POLICY_DIR — checkpoint 目录路径
 #
 # 可选环境变量:
-#   OPENPI_PY     — openpi venv 的 python (默认: python3)
-#   X2ROBOT_SDK_PY        — x2robot sdk venv 的 python (默认: python3)
-#   POLICY_CONFIG — openpi config 名 (默认: pick_sm2sm)
-#   PORT_POLICY   — policy server 端口 (默认: 8000)
-#   PORT_ROBOT    — robot server 端口 (默认: 9000)
+#   OPENPI_PY       — openpi venv 的 python (默认: python3)
+#   X2ROBOT_SDK_PY  — x2robot sdk venv 的 python (默认: python3)
+#   PORT_POLICY     — policy server 端口 (默认: 8000)
+#   PORT_ROBOT      — robot server 端口 (默认: 9000)
 
 set -euo pipefail
 
@@ -29,7 +28,6 @@ fi
 
 OPENPI_PY=${OPENPI_PY:-python3}
 X2ROBOT_SDK_PY=${X2ROBOT_SDK_PY:-python3}
-POLICY_CONFIG=${POLICY_CONFIG:-pick_sm2sm}
 PORT_POLICY=${PORT_POLICY:-8000}
 PORT_ROBOT=${PORT_ROBOT:-9000}
 
@@ -41,16 +39,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "=== Pi0 Policy Server (config=$POLICY_CONFIG, dir=$POLICY_DIR) ==="
+echo "=== Pi0 Policy Server ==="
 $OPENPI_PY "$SCRIPT_DIR/scripts/run_policy_server.py" \
-    --backend openpi \
-    --policy-config $POLICY_CONFIG \
-    --policy-dir $POLICY_DIR \
-    --port $PORT_POLICY &
+    --config "$SCRIPT_DIR/configs/policy_backends/openpi_pick_sm2sm.yaml" \
+    --port $PORT_POLICY \
+    --params.policy_dir=$POLICY_DIR &
 PID1=$!
 
 echo "=== Mock Robot Server ==="
-$X2ROBOT_SDK_PY "$SCRIPT_DIR/scripts/run_robot_server.py" --controller mock --port $PORT_ROBOT &
+$X2ROBOT_SDK_PY "$SCRIPT_DIR/scripts/run_robot_server.py" \
+    --config "$SCRIPT_DIR/configs/robot_controllers/mock.yaml" \
+    --port $PORT_ROBOT &
 PID2=$!
 
 echo "Waiting for servers to start (model loading may take 10-30s)..."
@@ -68,10 +67,10 @@ done
 
 echo "=== Scheduler (3 iterations) ==="
 $OPENPI_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
+    --config "$SCRIPT_DIR/configs/scheduler/openpi_sm2sm_sync.yaml" \
     --policy-url ws://localhost:$PORT_POLICY \
     --robot-url ws://localhost:$PORT_ROBOT \
-    --policy-config $POLICY_CONFIG \
-    --policy-dir $POLICY_DIR \
-    --num-iterations 3
+    --params.policy_dir=$POLICY_DIR \
+    --params.num_iterations=3
 
 echo "=== Done ==="
