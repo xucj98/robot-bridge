@@ -3,8 +3,18 @@
 Exposes the following commands over the transport layer:
 
 * ``{"cmd": "get_obs"}`` → returns the latest observation.
-* ``{"cmd": "execute", "actions": np.ndarray}`` → execute action sequence.
+* ``{"cmd": "execute", "actions": dict}`` → execute action sequence.
 * ``{"cmd": "is_idle"}`` → query execution progress.
+
+Actions is a dict of named array sequences, e.g.::
+
+    {
+        "arms": np.ndarray,  # (N, 14)
+        "head": np.ndarray,  # (N, 2)
+    }
+
+The server iterates frame-by-frame and calls ``execute_one_step`` with
+a single-frame dict, e.g. ``{"arms": (14,), "head": (2,)}``.
 
 The server is generic: it works with any ``RobotControllerBase``.
 Robot-specific logic lives in the controller, not in the server.
@@ -29,8 +39,9 @@ logger = logging.getLogger(__name__)
 class ActionExecutor(threading.Thread):
     """Background thread that executes an action sequence at a fixed rate.
 
-    Actions are (N, 14) arrays where columns 0-6 are the left arm
-    [x,y,z,r,p,y,gripper] and columns 7-13 are the right arm.
+    Actions is a dict of named arrays, each with shape (N, ...).  The
+    executor iterates row-by-row and calls ``execute_one_step`` with a
+    single-frame dict where each value is the i-th row.
     """
 
     def __init__(self, controller: RobotControllerBase, control_hz: float = 200.0):
@@ -38,16 +49,18 @@ class ActionExecutor(threading.Thread):
         self._controller = controller
         self._dt = 1.0 / control_hz
         self._lock = threading.Lock()
-        self._current_actions: Optional[np.ndarray] = None
+        self._current_actions: Optional[Dict[str, np.ndarray]] = None
         self._step_idx = 0
+        self._total_steps = 0
         self._running = True
         self._idle = True
 
-    def submit(self, actions: np.ndarray):
+    def submit(self, actions: Dict[str, np.ndarray]):
         """Replace the current action queue with a new sequence."""
         with self._lock:
             self._current_actions = actions
             self._step_idx = 0
+            self._total_steps = len(next(iter(actions.values())))
             self._idle = False
 
     def is_idle(self) -> bool:
@@ -58,7 +71,7 @@ class ActionExecutor(threading.Thread):
         with self._lock:
             if self._current_actions is None:
                 return 0, 0
-            return self._step_idx, len(self._current_actions)
+            return self._step_idx, self._total_steps
 
     def stop(self):
         self._running = False
@@ -69,15 +82,15 @@ class ActionExecutor(threading.Thread):
                 actions = self._current_actions
                 idx = self._step_idx
 
-            if actions is None or idx >= len(actions):
+            if actions is None or idx >= self._total_steps:
                 self._idle = True
                 time.sleep(0.001)
                 continue
 
-            row = actions[idx]
+            frame = {key: arr[idx] for key, arr in actions.items()}
 
             try:
-                self._controller.execute_one_step(row)
+                self._controller.execute_one_step(frame)
             except Exception as e:
                 logger.warning("Execute step %d failed: %s", idx, e)
 
@@ -116,16 +129,19 @@ def create_robot_server(
                 return {"status": "ok", "obs": obs}
 
             if cmd == "execute":
-                actions = np.asarray(request["actions"], dtype=np.float32)
+                actions = request["actions"]
+                if not isinstance(actions, dict):
+                    return {"status": "error", "message": "actions must be a dict"}
+                actions = {k: np.asarray(v, dtype=np.float32) for k, v in actions.items()}
                 blocking = request.get("blocking", True)
                 executor.submit(actions)
 
                 if blocking:
                     while not executor.is_idle():
                         time.sleep(0.001)
-                    return {"status": "ok", "executed": len(actions)}
+                    return {"status": "ok", "executed": executor._total_steps}
                 else:
-                    return {"status": "ok", "queued": len(actions)}
+                    return {"status": "ok", "queued": executor._total_steps}
 
             if cmd == "is_idle":
                 cur, tot = executor.get_progress()

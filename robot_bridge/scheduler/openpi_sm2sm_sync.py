@@ -163,8 +163,12 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
             "state": state,
         }
 
-    def process_actions(self, policy_result: Dict[str, Any], robot_obs: Dict[str, Any]) -> np.ndarray:
-        """Extract master actions, update queue, interpolate."""
+    def process_actions(self, policy_result: Dict[str, Any], robot_obs: Dict[str, Any]) -> Dict[str, np.ndarray]:
+        """Extract master actions, update queue, interpolate.
+
+        Returns:
+            ``{"arms": np.ndarray}`` with shape (M, 14).
+        """
         actions = np.asarray(policy_result["actions"], dtype=np.float32)
 
         # Extract master actions (sm2sm: columns 14:28)
@@ -183,4 +187,4 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         if self._interpolate_factor > 1:
             exec_actions = interpolate_actions(exec_actions, self._interpolate_factor)
 
-        return exec_actions
+        return {"arms": exec_actions}

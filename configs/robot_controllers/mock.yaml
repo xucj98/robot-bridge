@@ -23,6 +23,7 @@ params:
       shape: [2]
       dtype: float32
   action:
-    __type__: np.ndarray
-    shape: [14]
-    dtype: float32
+    arms:
+      __type__: np.ndarray
+      shape: [14]
+      dtype: float32

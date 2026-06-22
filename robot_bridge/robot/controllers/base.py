@@ -26,7 +26,10 @@ Example (X1 Pro)::
 
     Action (single step)::
 
-        np.ndarray  # (14,) float32 — [left(7), right(7)]
+        {
+            "arms": np.ndarray,  # (14,) float32 — [left(7), right(7)]
+            # "head": np.ndarray,  # (2,) float32 — [yaw, pitch]  (future)
+        }
 """
 
 
@@ -41,11 +44,11 @@ class RobotControllerBase:
     def get_obs(self) -> Dict[str, Any]:
         raise NotImplementedError
 
-    def execute_one_step(self, action: np.ndarray):
+    def execute_one_step(self, action: Dict[str, np.ndarray]):
         """Execute a single action step.
 
         Args:
-            action: 1D array, format depends on the controller.
+            action: dict of named arrays, e.g. {"arms": (14,), "head": (2,)}.
         """
         raise NotImplementedError
 

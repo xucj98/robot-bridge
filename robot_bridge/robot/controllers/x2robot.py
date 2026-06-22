@@ -116,12 +116,17 @@ class X2RobotController(RobotControllerBase):
             "grippers": np.array([l_gripper, r_gripper], dtype=np.float32),
         }
 
-    def execute_one_step(self, action: np.ndarray):
-        """Execute one control step. Action is (14,) [left(7), right(7)]."""
+    def execute_one_step(self, action: Dict[str, np.ndarray]):
+        """Execute one control step.
+
+        Args:
+            action: dict with key "arms" → (14,) [left(7), right(7)].
+        """
         from x2robot.sdk import GripperPosition
 
-        left = action[:7]
-        right = action[7:14]
+        arms = action["arms"]
+        left = arms[:7]
+        right = arms[7:14]
 
         self._robot.left_arm.set_end_pose(_array_to_pose_msg(left[:6]))
         self._robot.right_arm.set_end_pose(_array_to_pose_msg(right[:6]))

@@ -25,9 +25,9 @@ Subclass interface::
     def build_policy_obs(self, robot_obs: dict) -> dict
         Convert a robot observation into the policy input dict.
 
-    def process_actions(self, policy_result: dict, robot_obs: dict) -> np.ndarray
-        Extract an (N, 14) action array from the policy output for the
-        robot to execute.
+    def process_actions(self, policy_result: dict, robot_obs: dict) -> dict
+        Extract a dict of named action arrays from the policy output
+        for the robot to execute.
 """
 
 import logging
@@ -79,8 +79,13 @@ class SchedulerBase:
         """Convert robot observation into policy input dict."""
         raise NotImplementedError
 
-    def process_actions(self, policy_result: Dict[str, Any], robot_obs: Dict[str, Any]) -> np.ndarray:
-        """Extract executable actions (N, 14) from policy output."""
+    def process_actions(self, policy_result: Dict[str, Any], robot_obs: Dict[str, Any]) -> Dict[str, np.ndarray]:
+        """Extract executable actions from policy output.
+
+        Returns:
+            dict of named arrays, each with shape (N, ...), e.g.
+            ``{"arms": (N, 14), "head": (N, 2)}``.
+        """
         raise NotImplementedError
 
     # ------------------------------------------------------------------
@@ -130,7 +135,7 @@ class SchedulerBase:
                     iteration,
                     t_infer_end - t_infer,
                     elapsed,
-                    exec_actions.shape,
+                    {k: v.shape for k, v in exec_actions.items()},
                 )
 
                 if self._debug_iterations > 0 and iteration >= self._debug_iterations:
