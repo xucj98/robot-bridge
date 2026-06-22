@@ -60,7 +60,7 @@ def interpolate_actions(actions: np.ndarray, factor: int) -> np.ndarray:
     return result
 
 
-class Sm2SmScheduler(SchedulerBase):
+class OpenPiSm2SmSyncScheduler(SchedulerBase):
     """Scheduler for openpi Pi0 sm2sm mode on X1 Pro.
 
     Args:

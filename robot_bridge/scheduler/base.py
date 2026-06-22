@@ -120,15 +120,8 @@ class SchedulerBase:
                 # 4. Process actions
                 exec_actions = self.process_actions(policy_result, robot_obs)
 
-                # 5. Execute
-                self._robot_client.call({"cmd": "execute", "actions": exec_actions})
-
-                # 6. Wait for robot to finish executing
-                while True:
-                    idle_resp = self._robot_client.call({"cmd": "is_idle"})
-                    if idle_resp.get("status") == "ok" and idle_resp.get("idle"):
-                        break
-                    time.sleep(0.001)
+                # 5. Execute (blocking — waits for robot to finish)
+                self._robot_client.call({"cmd": "execute", "actions": exec_actions, "blocking": True})
 
                 iteration += 1
                 elapsed = time.time() - t0

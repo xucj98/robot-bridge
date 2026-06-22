@@ -94,7 +94,6 @@ class RobotServerArgs:
     host: str = "0.0.0.0"
     port: int = 9000
     control_hz: float = 200.0
-    blocking_execute: bool = False
 
 
 def create_robot_server(
@@ -120,13 +119,13 @@ def create_robot_server(
 
             if cmd == "execute":
                 actions = np.asarray(request["actions"], dtype=np.float32)
+                blocking = request.get("blocking", True)
                 executor.submit(actions)
 
-                if args.blocking_execute:
-                    total = len(actions)
+                if blocking:
                     while not executor.is_idle():
                         time.sleep(0.001)
-                    return {"status": "ok", "executed": total}
+                    return {"status": "ok", "executed": len(actions)}
                 else:
                     return {"status": "ok", "queued": len(actions)}
 

@@ -7,7 +7,7 @@ import logging
 
 def main():
     p = argparse.ArgumentParser(description="Scheduler")
-    p.add_argument("--scheduler", default="sm2sm", choices=["sm2sm"])
+    p.add_argument("--scheduler", default="openpi_sm2sm_sync", choices=["openpi_sm2sm_sync"])
     p.add_argument("--policy-url", default="ws://localhost:8000")
     p.add_argument("--robot-url", default="ws://localhost:9000")
     p.add_argument("--policy-config", default="pick_sm2sm")
@@ -28,10 +28,10 @@ def main():
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
     )
 
-    if args.scheduler == "sm2sm":
-        from robot_bridge.scheduler.sm2sm import Sm2SmScheduler
+    if args.scheduler == "openpi_sm2sm_sync":
+        from robot_bridge.scheduler.openpi_sm2sm_sync import OpenPiSm2SmSyncScheduler
 
-        scheduler = Sm2SmScheduler(
+        scheduler = OpenPiSm2SmSyncScheduler(
             policy_url=args.policy_url,
             robot_url=args.robot_url,
             policy_config=args.policy_config,

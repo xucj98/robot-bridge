@@ -18,7 +18,6 @@ def main():
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=9000)
     p.add_argument("--control-hz", type=float, default=200.0)
-    p.add_argument("--blocking-execute", action="store_true")
     args = p.parse_args()
 
     if args.controller == "x2robot":
@@ -38,7 +37,6 @@ def main():
             host=args.host,
             port=args.port,
             control_hz=args.control_hz,
-            blocking_execute=args.blocking_execute,
         ),
     )
 
