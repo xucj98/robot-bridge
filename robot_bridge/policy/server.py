@@ -18,6 +18,34 @@ from robot_bridge.transport.websocket import WebSocketServer
 logger = logging.getLogger(__name__)
 
 
+_BACKENDS = {
+    "openpi": "robot_bridge.policy.backends.openpi:OpenPiBackend",
+    "mock": "robot_bridge.policy.backends.mock:MockPolicyBackend",
+}
+
+
+def create_backend(config: Dict[str, Any]) -> PolicyBackend:
+    """Instantiate a policy backend from a config dict.
+
+    Args:
+        config: Config dict with ``backend`` (name) and ``params`` (dict).
+
+    Returns:
+        A ``PolicyBackend`` instance.
+    """
+    name = config["backend"]
+    params = config.get("params", {})
+
+    if name not in _BACKENDS:
+        raise ValueError(f"Unknown backend: {name}")
+
+    module_path, cls_name = _BACKENDS[name].split(":")
+    import importlib
+    module = importlib.import_module(module_path)
+    cls = getattr(module, cls_name)
+    return cls(params)
+
+
 def create_policy_server(
     backend: PolicyBackend,
     host: str = "0.0.0.0",
@@ -34,9 +62,26 @@ def create_policy_server(
     def handler(request: Dict[str, Any]) -> Dict[str, Any]:
         try:
             result = backend.infer(request)
+            result["status"] = "ok"
             return result
         except Exception as e:
             logger.exception("Inference failed")
-            return {"error": str(e)}
+            return {"status": "fail", "error": str(e)}
 
     return WebSocketServer(handler, host=host, port=port)
+
+
+def create_policy_server_from_config(
+    config: Dict[str, Any],
+    host: str = "0.0.0.0",
+    port: int = 8000,
+) -> TransportServer:
+    """Create a policy server from a config dict.
+
+    Args:
+        config: Config dict with ``backend`` (name) and ``params`` (dict).
+        host: Listen address.
+        port: Listen port.
+    """
+    backend = create_backend(config)
+    return create_policy_server(backend, host=host, port=port)

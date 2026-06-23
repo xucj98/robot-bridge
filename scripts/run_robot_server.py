@@ -12,9 +12,9 @@ Usage:
 
 import argparse
 import logging
-import sys
 
 from robot_bridge.config import load_config, apply_overrides
+from robot_bridge.robot.server import create_robot_server_from_config
 
 
 def main():
@@ -34,29 +34,10 @@ def main():
     config = load_config(args.config)
     config = apply_overrides(config, args.overrides)
 
-    controller_name = config["controller"]
-    params = config.get("params", {})
-
-    if controller_name == "x2robot":
-        from robot_bridge.robot.controllers.x2robot import X2RobotController
-        controller = X2RobotController(params)
-    elif controller_name == "x2robot_offline":
-        from robot_bridge.robot.controllers.x2robot_offline import X2RobotOfflineController
-        controller = X2RobotOfflineController(params)
-    elif controller_name == "mock":
-        from robot_bridge.robot.controllers.mock import MockRobotController
-        controller = MockRobotController(params)
-    else:
-        print(f"Unknown controller: {controller_name}", file=sys.stderr)
-        sys.exit(1)
-
-    from robot_bridge.robot.server import create_robot_server
-
-    server = create_robot_server(controller, host=args.host, port=args.port)
+    server = create_robot_server_from_config(config, host=args.host, port=args.port)
 
     logging.getLogger(__name__).info(
-        "Robot server starting (controller=%s, port=%d, control_hz=%s)",
-        controller_name, args.port, controller.control_hz,
+        "Robot server starting (controller=%s, port=%d)", config["controller"], args.port
     )
 
     try:

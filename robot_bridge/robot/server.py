@@ -35,6 +35,35 @@ from robot_bridge.transport.websocket import WebSocketServer
 logger = logging.getLogger(__name__)
 
 
+_CONTROLLERS = {
+    "x2robot": "robot_bridge.robot.controllers.x2robot:X2RobotController",
+    "x2robot_offline": "robot_bridge.robot.controllers.x2robot_offline:X2RobotOfflineController",
+    "mock": "robot_bridge.robot.controllers.mock:MockRobotController",
+}
+
+
+def create_controller(config: Dict[str, Any]) -> RobotControllerBase:
+    """Instantiate a robot controller from a config dict.
+
+    Args:
+        config: Config dict with ``controller`` (name) and ``params`` (dict).
+
+    Returns:
+        A ``RobotControllerBase`` instance.
+    """
+    name = config["controller"]
+    params = config.get("params", {})
+
+    if name not in _CONTROLLERS:
+        raise ValueError(f"Unknown controller: {name}")
+
+    module_path, cls_name = _CONTROLLERS[name].split(":")
+    import importlib
+    module = importlib.import_module(module_path)
+    cls = getattr(module, cls_name)
+    return cls(params)
+
+
 class ActionExecutor(threading.Thread):
     """Background thread that executes an action sequence at a fixed rate.
 
@@ -153,3 +182,19 @@ def create_robot_server(
             return {"status": "error", "message": str(e)}
 
     return WebSocketServer(handler, host=host, port=port)
+
+
+def create_robot_server_from_config(
+    config: Dict[str, Any],
+    host: str = "0.0.0.0",
+    port: int = 9000,
+) -> TransportServer:
+    """Create a robot server from a config dict.
+
+    Args:
+        config: Config dict with ``controller`` (name) and ``params`` (dict).
+        host: Listen address.
+        port: Listen port.
+    """
+    controller = create_controller(config)
+    return create_robot_server(controller, host=host, port=port)

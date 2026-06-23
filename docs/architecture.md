@@ -2,7 +2,7 @@
 
 ## 概述
 
-本系统使用**三服务架构**将训练好的 VLA 策略（如 Pi0）部署到物理机器人上：Policy Server、Robot Server、Scheduler。三者通过共享的传输层（WebSocket + msgpack-numpy）通信。
+本系统使用**三服务架构**将训练好的 VLA 策略（如 Pi0）部署到物理机器人上：Policy Server、Robot Server、Scheduler。三者通过共享的传输层（`robot_bridge.transport`）通信。
 
 ```
 ┌──────────────────────┐       ┌─────────────┐        ┌──────────────────────┐
@@ -23,7 +23,7 @@
 │                      │       │             │        │  └─ ActionExecutor   │
 └──────────────────────┘       └─────────────┘        └──────────────────────┘
          ▼                                                       ▼
-         └────────── robot_bridge.transport (WebSocket) ────────┘
+         └────────── robot_bridge.transport ──────────────────────┘
 ```
 
 ## 设计原则
@@ -141,120 +141,22 @@ python scripts/run_scheduler.py \
 
 ---
 
-## 接口规范
+## 传输层 (`robot_bridge.transport`)
 
-### 传输层 (`robot_bridge.transport`)
+`robot_bridge.transport` 是对"传输字典"这一需求的抽象。当前实现是 WebSocket + msgpack-numpy，但底层可以是任何传输协议（gRPC、ZMQ、共享内存等），只要实现 `TransportServer` / `TransportClient` 接口即可。约束只有一条：**必须能传输 dict，且 dict 的值支持以下类型**：
 
-所有消息都是普通 `dict`。支持的值类型：
+| 类型 | 说明 |
+|------|------|
+| `np.ndarray` | 任意形状、任意数值 dtype |
+| `bytes` | 原始字节（如 JPEG 数据） |
+| `str` | UTF-8 |
+| `int` / `float` / `bool` | 标量 |
+| `None` | |
+| `list` / `dict` | 嵌套，递归处理 |
 
-| 类型 | 支持 | 说明 |
-|------|------|------|
-| `np.ndarray` | ✅ | 编码为 `{__ndarray__, data, dtype, shape}` |
-| `bytes` | ✅ | 原始字节（如 JPEG 数据） |
-| `str` | ✅ | |
-| `int` / `float` / `bool` | ✅ | |
-| `None` | ✅ | |
-| `list` / `dict`（嵌套） | ✅ | 递归处理 |
+图像可以发送解码后的 `np.ndarray (H,W,3) uint8`，也可以发送 JPEG 压缩的 `bytes`。
 
-图像数据可以发送解码后的 `np.ndarray (H,W,3) uint8`，也可以发送 JPEG 压缩的 `bytes`，两者都完全支持。
-
-### 接口 A: Scheduler ↔ Robot Server
-
-请求-响应协议。每个请求是一个带 `cmd` 字段的 dict。
-
-#### A.1 `get_obs` — 获取观测
-
-**请求**:
-```python
-{"cmd": "get_obs"}
-```
-
-**响应**:
-```python
-{
-    "status": "ok",
-    "obs": {
-        "images": {
-            "face_view":        np.ndarray,  # (H, W, 3) uint8, RGB
-            "left_wrist_view":  np.ndarray,  # (H, W, 3) uint8, RGB
-            "right_wrist_view": np.ndarray,  # (H, W, 3) uint8, RGB
-        },
-        "slave_state": np.ndarray,  # (14,) float32
-        "grippers":    np.ndarray,  # (2,) float32
-    }
-}
-```
-
-**`slave_state` 14 维布局**:
-```
-索引   含义
-0-2    左臂末端位置 [x, y, z]（米）
-3-5    左臂末端姿态 [roll, pitch, yaw]（弧度，xyz 欧拉角）
-6      左夹爪位置 (0.0 ~ 4.5)
-7-9    右臂末端位置 [x, y, z]
-10-12  右臂末端姿态 [roll, pitch, yaw]
-13     右夹爪位置
-```
-
-#### A.2 `execute` — 执行动作序列
-
-**请求**:
-```python
-{
-    "cmd": "execute",
-    "actions": np.ndarray,  # (N, 14) float32
-    "blocking": True,       # 默认 True，阻塞等待执行完成
-}
-```
-
-**`actions` 14 维布局**（同 `slave_state`）:
-```
-每行: [left_x, left_y, left_z, left_r, left_p, left_y, left_gripper,
-       right_x, right_y, right_z, right_r, right_p, right_y, right_gripper]
-```
-
-这些是**绝对末端位姿**，直接传给 `set_end_pose`。欧拉角（xyz 序）在 Robot Server 内部转换为四元数。
-
-**响应**（blocking=True，默认）:
-```python
-{"status": "ok", "executed": N}
-```
-
-**响应**（blocking=False）:
-```python
-{"status": "ok", "queued": N}
-```
-
-#### A.3 `is_idle` — 查询执行状态
-
-**响应**:
-```python
-{"status": "ok", "idle": bool, "step": int, "total": int}
-```
-
-### 接口 B: Scheduler ↔ Policy Server
-
-同一传输层，同一协议。
-
-**请求**（obs dict）:
-```python
-{
-    "images": {
-        "left_wrist_view":  np.ndarray,  # (H, W, 3) uint8, RGB
-        "face_view":        np.ndarray,  # (H, W, 3) uint8, RGB
-        "right_wrist_view": np.ndarray,  # (H, W, 3) uint8, RGB
-    },
-    "prompt": str,
-    "state": np.ndarray,    # (seq_len, 32) float32
-}
-```
-
-**响应**:
-```python
-{
-    "actions": np.ndarray,       # (action_horizon, action_dim) = (30, 28)
-}
-```
+> 各服务的具体接口格式（请求/响应字段）见 [Policy Server API](policy-server-api.md) 和 [Robot Server API](robot-server-api.md)。
 
 ---
 

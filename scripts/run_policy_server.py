@@ -7,15 +7,15 @@ Usage:
         --host 0.0.0.0 \
         --port 8000 \
         --overrides \
-            params.policy_config=config_name \
+            params.policy_config=config-name \
             params.policy_dir=/path/to/checkpoint/
 """
 
 import argparse
 import logging
-import sys
 
 from robot_bridge.config import load_config, apply_overrides
+from robot_bridge.policy.server import create_policy_server_from_config
 
 
 def main():
@@ -35,25 +35,10 @@ def main():
     config = load_config(args.config)
     config = apply_overrides(config, args.overrides)
 
-    backend_name = config["backend"]
-    params = config.get("params", {})
-
-    if backend_name == "openpi":
-        from robot_bridge.policy.backends.openpi import OpenPiBackend
-        backend = OpenPiBackend(params)
-    elif backend_name == "mock":
-        from robot_bridge.policy.backends.mock import MockPolicyBackend
-        backend = MockPolicyBackend(params)
-    else:
-        print(f"Unknown backend: {backend_name}", file=sys.stderr)
-        sys.exit(1)
-
-    from robot_bridge.policy.server import create_policy_server
-
-    server = create_policy_server(backend, host=args.host, port=args.port)
+    server = create_policy_server_from_config(config, host=args.host, port=args.port)
 
     logging.getLogger(__name__).info(
-        "Policy server starting (backend=%s, port=%d)", backend_name, args.port
+        "Policy server starting (backend=%s, port=%d)", config["backend"], args.port
     )
 
     try:

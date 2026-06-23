@@ -120,8 +120,8 @@ class SchedulerBase:
                 policy_result = self._policy_client.call(policy_obs)
                 t_infer_end = time.time()
 
-                if "error" in policy_result:
-                    logger.error("Policy inference failed: %s", policy_result["error"])
+                if policy_result.get("status") != "ok":
+                    logger.error("Policy inference failed: %s", policy_result.get("error"))
                     time.sleep(0.1)
                     continue
 

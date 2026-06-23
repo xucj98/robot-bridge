@@ -2,5 +2,5 @@ controller: x2robot_offline
 params:
   dataset_dir: /path/to/dataset/
   output_dir: logs/offline_test_results
-  num_episodes: null
+  num_episodes: 5
   control_hz: 99999.0

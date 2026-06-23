@@ -1,0 +1,104 @@
+# Policy Server 接口文档
+
+## 概述
+
+Policy Server 运行在 GPU 机器上，加载 VLA 策略模型，提供推理服务。客户端通过 WebSocket 发送观测 dict，服务端返回预测动作 dict。
+
+- **地址**：`ws://<host>:<port>`（默认 `ws://0.0.0.0:8000`）
+- **协议**：WebSocket，同步请求-响应
+- **序列化**：msgpack，支持 numpy ndarray、bytes、str、int/float/bool、None、list、dict
+
+## 通用接口
+
+只有一个接口：发送观测 dict，返回动作 dict。
+
+请求/响应的具体字段（图像名称、state 维度、actions 形状等）取决于后端实例，见下方各 backend 定义。
+
+### 请求
+
+```python
+{
+    "images": {<name>: np.ndarray, ...},   # (H, W, 3) uint8, RGB
+    "prompt": str,
+    "state":  np.ndarray,
+    ...
+}
+```
+
+### 响应（成功）
+
+```python
+{
+    "status": "ok",
+    "policy_timing": dict,
+    "actions": np.ndarray,
+}
+```
+
+### 响应（失败）
+
+```python
+{
+    "status": "fail",
+    "error": str
+}
+```
+
+
+---
+
+## Backend 实例
+
+### Mock
+
+用于无 GPU / 无模型环境下的端到端测试。根据配置的 schema 校验输入，返回零填充输出。
+
+**请求**：
+
+```python
+{
+    "images": {
+        "face_view":        np.ndarray,  # (224, 224, 3) uint8, RGB
+        "left_wrist_view":  np.ndarray,  # (224, 224, 3) uint8, RGB
+        "right_wrist_view": np.ndarray,  # (224, 224, 3) uint8, RGB
+    },
+    "state":  np.ndarray,  # (seq_len, 32) float32
+    "prompt": str,
+}
+```
+
+**响应**：
+
+```python
+{
+    "actions": np.ndarray,  # (30, 28) float32，零填充
+}
+```
+
+### OpenPI（pick_sm2sm）
+
+加载 openpi Pi0 checkpoint，执行真实推理。
+
+**请求**：
+
+```python
+{
+    "images": {
+        "left_wrist_view":  np.ndarray,  # (H, W, 3) uint8, RGB
+        "face_view":        np.ndarray,  # (H, W, 3) uint8, RGB
+        "right_wrist_view": np.ndarray,  # (H, W, 3) uint8, RGB
+    },
+    "prompt": str,
+    "state":  np.ndarray,  # (seq_len, 32) float32
+}
+```
+
+**响应**：
+
+```python
+{
+    "actions":       np.ndarray,  # (30, 28) float32
+    "policy_timing": dict,        # 推理耗时信息，可能为 {}
+}
+```
+
