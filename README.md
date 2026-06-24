@@ -97,7 +97,7 @@ robot-bridge/
 │   │   └── controllers/
 │   │       ├── base.py          # RobotControllerBase (抽象)
 │   │       ├── mock.py          # Mock 控制器（测试用）
-│   │       └── x2robot.py       # X2Robot 控制器（X1 Pro）
+│   │       └── x1pro.py         # X1 Pro 控制器
 │   ├── scheduler/
 │   │   ├── base.py              # SchedulerBase（同步循环）
 │   │   └── openpi_sm2sm_sync.py # sm2sm 调度器（状态序列、插值）

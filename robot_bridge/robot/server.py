@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 
 _CONTROLLERS = {
-    "x2robot": "robot_bridge.robot.controllers.x2robot:X2RobotController",
+    "x1pro": "robot_bridge.robot.controllers.x1pro:X1ProController",
     "x2robot_offline": "robot_bridge.robot.controllers.x2robot_offline:X2RobotOfflineController",
     "mock": "robot_bridge.robot.controllers.mock:MockRobotController",
 }

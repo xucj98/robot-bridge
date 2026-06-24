@@ -85,7 +85,7 @@ class RobotControllerBase:
     def homing(self)
 ```
 
-当前实现: `X2RobotController`（真实机器人）, `MockRobotController`（本地测试）。
+当前实现: `X1ProController`（真实机器人）, `MockRobotController`（本地测试）。
 
 **启动**:
 ```bash

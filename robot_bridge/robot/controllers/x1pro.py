@@ -1,4 +1,4 @@
-"""X2Robot controller — wraps the x2robot SDK for the X1 Pro robot.
+"""X1 Pro controller — wraps the x2robot SDK for the X1 Pro robot.
 
 Requires the ``x2robot`` package (installed from whl in the robot's
 Python environment).  All x2robot imports are lazy so this module can
@@ -57,7 +57,7 @@ def _clip_gripper(value: float, lo: float = 0.0, hi: float = 4.5) -> float:
     return float(max(lo, min(hi, value)))
 
 
-class X2RobotController(RobotControllerBase):
+class X1ProController(RobotControllerBase):
     """Controller for the X1 Pro robot via x2robot SDK.
 
     Config params:

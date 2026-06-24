@@ -3,7 +3,7 @@
 #
 # 启动 3 个组件:
 #   1. Move Policy Server (base python, 不需要 GPU)
-#   2. X2Robot Server (x2robot sdk venv)
+#   2. X1 Pro Server (x2robot sdk venv)
 #   3. Scheduler (openpi_sm2sm_sync, base python)
 #
 # 用法:
@@ -38,9 +38,9 @@ $OPENPI_PY "$SCRIPT_DIR/scripts/run_policy_server.py" \
     --port $PORT_POLICY &
 PID1=$!
 
-echo "=== X2Robot Server ==="
+echo "=== X1 Pro Server ==="
 $X2ROBOT_SDK_PY "$SCRIPT_DIR/scripts/run_robot_server.py" \
-    --config "$SCRIPT_DIR/configs/robot_controllers/x2robot.yaml" \
+    --config "$SCRIPT_DIR/configs/robot_controllers/x1pro.yaml" \
     --port $PORT_ROBOT &
 PID2=$!
 

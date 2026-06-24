@@ -120,7 +120,7 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 }
 ```
 
-### X2Robot（真实机器人）
+### X1 Pro（真实机器人）
 
 连接 X1 Pro 双臂机器人，采集真实传感器数据并在 200Hz 下执行动作。
 
@@ -179,4 +179,4 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 
 > 当 `offline_dataset_status` 为 `"dataset_done"` 时，`obs` 中除该字段外无其他数据。
 
-**`execute` 请求**：同 X2Robot。
+**`execute` 请求**：同 X1 Pro。

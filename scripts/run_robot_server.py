@@ -3,7 +3,7 @@
 
 Usage:
     python scripts/run_robot_server.py \
-        --config configs/robot_controllers/x2robot.yaml \
+        --config configs/robot_controllers/x1pro.yaml \
         --host 0.0.0.0 \
         --port 9000 \
         --overrides \
