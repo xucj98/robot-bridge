@@ -9,11 +9,13 @@
 # 可选环境变量:
 #   OPENPI_PY       — openpi venv 的 python (默认: python3)
 #   X2ROBOT_SDK_PY  — x2robot sdk venv 的 python (默认: python3)
+#   BRIDGE_PY       — robot-bridge venv 的 python (默认: python3)
 #   PORT_POLICY     — policy server 端口 (默认: 8000)
 #   PORT_ROBOT      — robot server 端口 (默认: 9000)
 
 set -uo pipefail
 
+BRIDGE_PY=${BRIDGE_PY:-python3}
 OPENPI_PY=${OPENPI_PY:-python3}
 X2ROBOT_SDK_PY=${X2ROBOT_SDK_PY:-python3}
 PORT_POLICY=${PORT_POLICY:-8000}
@@ -43,7 +45,7 @@ echo "Waiting for servers to start..."
 sleep 2
 
 echo "=== Scheduler (3 iterations) ==="
-$OPENPI_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
+$BRIDGE_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
     --config "$SCRIPT_DIR/configs/scheduler/openpi_sm2sm_sync.yaml" \
     --policy-url ws://localhost:$PORT_POLICY \
     --robot-url ws://localhost:$PORT_ROBOT \

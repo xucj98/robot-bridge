@@ -104,7 +104,7 @@ python scripts/run_robot_server.py \
 
 ### 3. Scheduler (`robot_bridge.scheduler`)
 
-**运行环境**: 任意（只需 numpy/scipy/websockets/msgpack，不需要 openpi, x2robot sdk）
+**运行环境**: robot-bridge (Python 3.12, numpy/scipy/websockets/msgpack，不需要 openpi, x2robot sdk)
 
 **职责**:
 - 通过 `robot_bridge.transport` 连接 Policy Server 和 Robot Server
@@ -226,6 +226,6 @@ python scripts/run_scheduler.py \
 |------|------------|---------|
 | Policy Server | openpi (3.11) | jax[cuda12], openpi |
 | Robot Server | sdk_robot (3.12) | x2robot, grpcio |
-| Scheduler | 任意 | numpy, scipy, websockets, msgpack |
+| Scheduler | robot-bridge (3.12) | numpy, scipy, websockets, msgpack |
 
 Robot Server 不依赖 openpi。Scheduler 不依赖 openpi，所有参数从 YAML 配置传入。

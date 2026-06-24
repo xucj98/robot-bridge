@@ -20,6 +20,7 @@
 # 可选环境变量:
 #   OPENPI_PY       — openpi venv 的 python (默认: python3)
 #   X2ROBOT_SDK_PY  — x2robot sdk venv 的 python (默认: python3)
+#   BRIDGE_PY       — robot-bridge venv 的 python (默认: python3)
 #   OUTPUT_DIR      — 结果输出目录 (默认: logs/offline_test_results)
 #   PORT_POLICY     — policy server 端口 (默认: 8000)
 #   PORT_ROBOT      — robot server 端口 (默认: 9000)
@@ -32,6 +33,7 @@ if [ -z "${POLICY_CONFIG:-}" ] || [ -z "${POLICY_DIR:-}" ] || [ -z "${DATASET_DI
     exit 1
 fi
 
+BRIDGE_PY=${BRIDGE_PY:-python3}
 OPENPI_PY=${OPENPI_PY:-python3}
 X2ROBOT_SDK_PY=${X2ROBOT_SDK_PY:-python3}
 OUTPUT_DIR=${OUTPUT_DIR:-logs/offline_test_results}
@@ -76,7 +78,7 @@ c.close()
 done
 
 echo "=== Scheduler (offline, control_hz=20) ==="
-$OPENPI_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
+$BRIDGE_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
     --config "$SCRIPT_DIR/configs/scheduler/openpi_sm2sm_sync.yaml" \
     --policy-url ws://localhost:$PORT_POLICY \
     --robot-url ws://localhost:$PORT_ROBOT \
