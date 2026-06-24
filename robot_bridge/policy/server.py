@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 _BACKENDS = {
     "openpi": "robot_bridge.policy.backends.openpi:OpenPiBackend",
     "mock": "robot_bridge.policy.backends.mock:MockPolicyBackend",
+    "move": "robot_bridge.policy.backends.move:MovePolicyBackend",
 }
 
 

@@ -1,6 +1,7 @@
 """WebSocket transport implementation.
 
-Uses the ``websockets`` library with msgpack-numpy serialization.
+Uses the ``websockets`` library with msgpack serialization (custom
+ndarray packing from ``robot_bridge.transport.base``).
 """
 
 

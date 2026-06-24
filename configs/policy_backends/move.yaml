@@ -1,0 +1,7 @@
+backend: move
+params:
+  z_low: 0.1
+  z_high: 0.3
+  speed: 0.5
+  policy_hz: 20
+  chunk_size: 20

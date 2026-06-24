@@ -22,7 +22,8 @@ Both ``TransportServer`` and ``TransportClient`` implementations must
 ensure all types above survive a round-trip over the wire.
 
 ``packb`` and ``unpackb`` are provided as default serialization helpers
-using msgpack-numpy.  Subclasses may reuse them or bring their own.
+using ``msgpack`` with custom ndarray packing.  Subclasses may reuse
+them or bring their own.
 """
 
 import functools
@@ -33,7 +34,7 @@ import numpy as np
 
 
 # ---------------------------------------------------------------------------
-# msgpack-numpy helpers
+# ndarray serialization helpers
 # ---------------------------------------------------------------------------
 def _pack_array(obj):
     if isinstance(obj, (np.ndarray, np.generic)) and obj.dtype.kind in ("V", "O", "c"):
