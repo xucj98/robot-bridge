@@ -67,7 +67,7 @@ def create_policy_server(
             return result
         except Exception as e:
             logger.exception("Inference failed")
-            return {"status": "fail", "error": str(e)}
+            return {"status": "error", "message": str(e)}
 
     return WebSocketServer(handler, host=host, port=port)
 

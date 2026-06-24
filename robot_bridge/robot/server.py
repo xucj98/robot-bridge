@@ -150,10 +150,7 @@ def create_robot_server(
             cmd = request.get("cmd")
 
             if cmd == "get_obs":
-                try:
-                    obs = controller.get_obs()
-                except StopIteration:
-                    return {"status": "done"}
+                obs = controller.get_obs()
                 return {"status": "ok", "obs": obs}
 
             if cmd == "execute":

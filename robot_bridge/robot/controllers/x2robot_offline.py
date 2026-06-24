@@ -129,6 +129,9 @@ class X2RobotOfflineController(RobotControllerBase):
         self._preds: List[np.ndarray] = []
         self._gts: List[np.ndarray] = []
 
+        self._dataset_done = False
+        self._ep_init = True
+
         self._load_episode(self._ep_idx)
 
     def _find_episodes(self) -> List[str]:
@@ -183,13 +186,18 @@ class X2RobotOfflineController(RobotControllerBase):
         return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
     def get_obs(self) -> Dict[str, Any]:
+        if self._dataset_done:
+            return {"offline_dataset_status": "dataset_done"}
+
         if self._current_frame >= self._total_frames:
             self._finish_episode()
             self._ep_idx += 1
             if self._ep_idx >= len(self._episodes):
                 logger.info("All episodes processed.")
-                raise StopIteration
+                self._dataset_done = True
+                return {"offline_dataset_status": "dataset_done"}
             self._load_episode(self._ep_idx)
+            self._ep_init = True
 
         frame = self._frames[self._current_frame]
         images = {
@@ -203,10 +211,14 @@ class X2RobotOfflineController(RobotControllerBase):
             dtype=np.float32,
         )
 
+        status = "ep_init" if self._ep_init else "running"
+        self._ep_init = False
+
         return {
             "images": images,
             "slave_state": slave_state,
             "grippers": grippers,
+            "offline_dataset_status": status,
         }
 
     def execute_one_step(self, action: Dict[str, np.ndarray]):

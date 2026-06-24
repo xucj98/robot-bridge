@@ -39,8 +39,8 @@ Policy Server 运行在 GPU 机器上，加载 VLA 策略模型，提供推理�
 
 ```python
 {
-    "status": "fail",
-    "error": str
+    "status": "error",
+    "message": str
 }
 ```
 

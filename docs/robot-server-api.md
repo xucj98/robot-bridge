@@ -10,7 +10,7 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 
 ## 通用接口
 
-所有请求都带 `"cmd"` 字段，共有三个命令。所有响应都带 `"status"` 字段（`"ok"` / `"done"` / `"error"`）。
+所有请求都带 `"cmd"` 字段，共有三个命令。所有响应都带 `"status"` 字段（`"ok"` / `"error"`）。
 
 ### `get_obs` — 获取观测
 
@@ -20,7 +20,7 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 {"cmd": "get_obs"}
 ```
 
-**响应（成功）**：
+**响应**：
 
 ```python
 {
@@ -32,11 +32,7 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 }
 ```
 
-**响应（episode 耗尽，仅离线模式）**：
-
-```python
-{"status": "done"}
-```
+> 离线数据集控制器会在 `obs` 中额外返回 `"offline_dataset_status"` 字段，见下方 X2Robot Offline 章节。
 
 ### `execute` — 执行动作序列
 
@@ -157,8 +153,30 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 
 ### X2Robot Offline（数据集回放）
 
-回放录制的数据集用于离线评估。`get_obs` 逐帧返回录制数据，`execute` 记录预测动作用于生成对比图。episode 耗尽时返回 `{"status": "done"}`。
+回放录制的数据集用于离线评估。`get_obs` 逐帧返回录制数据，`execute` 记录预测动作用于生成对比图。
 
-**`get_obs` 响应**：同 X2Robot。
+`obs` 中额外包含 `"offline_dataset_status"` 字段，取值：
+
+| 值 | 含义 |
+|---|---|
+| `"running"` | 正常帧 |
+| `"ep_init"` | 新 episode 的第一帧（scheduler 应调用 `init_state()` 重置内部状态） |
+| `"dataset_done"` | 所有 episode 已耗尽（scheduler 应停止循环） |
+
+**`get_obs` 响应**：
+
+```python
+{
+    "status": "ok",
+    "obs": {
+        "images": {<name>: np.ndarray, ...},
+        "slave_state": np.ndarray,  # (14,) float32
+        "grippers":    np.ndarray,  # (2,) float32
+        "offline_dataset_status": str,  # "running" / "ep_init" / "dataset_done"
+    }
+}
+```
+
+> 当 `offline_dataset_status` 为 `"dataset_done"` 时，`obs` 中除该字段外无其他数据。
 
 **`execute` 请求**：同 X2Robot。

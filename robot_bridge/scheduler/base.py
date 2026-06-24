@@ -102,15 +102,22 @@ class SchedulerBase:
 
                 # 1. Get observation from robot
                 resp = self._robot_client.call({"cmd": "get_obs"})
-                if resp.get("status") == "done":
-                    logger.info("Robot server reports done, stopping.")
-                    break
                 if resp.get("status") != "ok":
                     logger.error("get_obs failed: %s", resp)
                     time.sleep(0.1)
                     continue
 
                 robot_obs = resp["obs"]
+
+                # Handle offline dataset controller status (optional)
+                ds_status = robot_obs.get("offline_dataset_status")
+                if ds_status is not None:
+                    if ds_status == "dataset_done":
+                        logger.info("Dataset exhausted, stopping.")
+                        break
+                    if ds_status == "ep_init":
+                        logger.info("Episode boundary detected, reinitializing scheduler state.")
+                        self.init_state()
 
                 # 2. Build policy input
                 policy_obs = self.build_policy_obs(robot_obs)
