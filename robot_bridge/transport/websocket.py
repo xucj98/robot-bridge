@@ -6,6 +6,7 @@ ndarray packing from ``robot_bridge.transport.base``).
 
 
 import logging
+import time
 from typing import Any, Callable, Dict
 
 from robot_bridge.transport.base import (
@@ -75,7 +76,8 @@ class WebSocketClient(TransportClient):
 
     Args:
         url: WebSocket URL, e.g. ``ws://localhost:9000``.
-        timeout: Receive timeout in seconds.
+        timeout: Receive timeout in seconds. Also used as the total
+            time budget for connection retries on startup.
     """
 
     def __init__(self, url: str = "ws://localhost:9000", timeout: float = 30.0):
@@ -87,11 +89,24 @@ class WebSocketClient(TransportClient):
     def _connect(self):
         import websockets.sync.client
 
-        logger.info("Connecting to %s ...", self._url)
-        self._ws = websockets.sync.client.connect(
-            self._url, compression=None, max_size=None, open_timeout=self._timeout
-        )
-        logger.info("Connected to %s", self._url)
+        deadline = time.monotonic() + self._timeout
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                logger.info("Connecting to %s ...", self._url)
+                self._ws = websockets.sync.client.connect(
+                    self._url, compression=None, max_size=None, open_timeout=10.0
+                )
+                logger.info("Connected to %s", self._url)
+                return
+            except Exception as e:
+                remaining = deadline - time.monotonic()
+                if remaining > 2.0:
+                    logger.warning("Connect attempt %d failed: %s, retrying in 2.0s", attempt, e)
+                    time.sleep(2.0)
+                else:
+                    raise
 
     def call(self, request: Dict[str, Any]) -> Dict[str, Any]:
         data = packb(request)
