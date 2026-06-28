@@ -42,6 +42,13 @@ def main():
             robot_url=args.robot_url,
             **params,
         )
+    elif scheduler_name == "openpi_sm2sm_async":
+        from robot_bridge.scheduler.openpi_sm2sm_async import OpenPiSm2SmAsyncScheduler
+        scheduler = OpenPiSm2SmAsyncScheduler(
+            policy_url=args.policy_url,
+            robot_url=args.robot_url,
+            **params,
+        )
     else:
         print(f"Unknown scheduler: {scheduler_name}", file=sys.stderr)
         sys.exit(1)

@@ -72,9 +72,11 @@ c.close()
     sleep 1
 done
 
-echo "=== Scheduler (offline, control_hz=20) ==="
+RB_SCHEDULER_CONFIG=${RB_SCHEDULER_CONFIG:-openpi_sm2sm_sync}
+
+echo "=== Scheduler (offline, config=$RB_SCHEDULER_CONFIG, control_hz=20) ==="
 $RB_BRIDGE_PY "$SCRIPT_DIR/scripts/run_scheduler.py" \
-    --config "$SCRIPT_DIR/configs/scheduler/openpi_sm2sm_sync.yaml" \
+    --config "$SCRIPT_DIR/configs/scheduler/${RB_SCHEDULER_CONFIG}.yaml" \
     --policy-url ws://localhost:$RB_POLICY_PORT \
     --robot-url ws://localhost:$RB_ROBOT_PORT \
     --overrides \

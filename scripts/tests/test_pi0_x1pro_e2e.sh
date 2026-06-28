@@ -115,10 +115,12 @@ ROBOT_CMD="cd $RB_ROBOT_REPO && $RB_ROBOT_PY scripts/run_robot_server.py \
         params.sdk_url=$RB_X2ROBOT_SDK_URL"
 run_in_pane "$RB_ROBOT_HOST" "$RB_ROBOT_USER" "$ROBOT_CMD"
 
+RB_SCHEDULER_CONFIG=${RB_SCHEDULER_CONFIG:-openpi_sm2sm_sync}
+
 # --- Scheduler (下方全宽, 本地) ---
 tmux select-pane -t "$SCHED_PANE"
 SCHEDULER_CMD="cd $RB_SCHEDULER_REPO && $RB_BRIDGE_PY scripts/run_scheduler.py \
-    --config configs/scheduler/openpi_sm2sm_sync.yaml \
+    --config configs/scheduler/${RB_SCHEDULER_CONFIG}.yaml \
     --policy-url $POLICY_URL \
     --robot-url $ROBOT_URL \
     --overrides params.debug_iterations=0"

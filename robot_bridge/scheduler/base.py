@@ -1,20 +1,18 @@
 """Scheduler base class.
 
 The scheduler orchestrates communication between a policy server and a
-robot server.  It runs a synchronous loop:
+robot server.  It runs a loop:
 
-  1. get_obs  → robot_server
-  2. build policy obs from robot obs
+  1. build_obs_request → get_obs  → robot_server
+  2. build_policy_obs from robot obs
   3. infer    → policy_server
-  4. process policy output into executable actions
+  4. build_act_request from policy output
   5. execute  → robot_server
-  6. wait for robot to finish executing
-  7. repeat
+  6. repeat
 
 The base class handles the transport connections, the main loop, and
 logging.  Subclasses implement the policy-specific logic: how to build
-the policy input from the robot observation, and how to extract
-executable actions from the policy output.
+the obs request, the policy input, and the execute request.
 
 Subclass interface::
 
@@ -24,15 +22,14 @@ Subclass interface::
 
     def build_obs_request(self) -> dict
         Build the ``get_obs`` request dict specifying which timestamped
-        fields to query.  Default: ``{"slave_state_ts": [0.0],
-        "image_ts": [0.0]}``.
+        fields to query and optional ``wait_condition``.
 
     def build_policy_obs(self, robot_obs: dict) -> dict
         Convert a robot observation into the policy input dict.
 
-    def process_actions(self, policy_result: dict, robot_obs: dict) -> dict
-        Extract a dict of named action arrays from the policy output
-        for the robot to execute.
+    def build_act_request(self, policy_result: dict, robot_obs: dict) -> dict
+        Build the ``execute`` request dict from policy output, including
+        ``actions`` and ``blocking``.
 """
 
 import logging
@@ -97,12 +94,15 @@ class SchedulerBase:
         """Convert robot observation into policy input dict."""
         raise NotImplementedError
 
-    def process_actions(self, policy_result: Dict[str, Any], robot_obs: Dict[str, Any]) -> Dict[str, np.ndarray]:
-        """Extract executable actions from policy output.
+    def build_act_request(self, policy_result: Dict[str, Any], robot_obs: Dict[str, Any]) -> Dict[str, Any]:
+        """Build the execute request from policy output.
+
+        Returns the full request dict to send to the robot server,
+        including ``cmd``, ``actions``, and ``blocking``.
 
         Returns:
-            dict of named arrays, each with shape (N, ...), e.g.
-            ``{"arms": (N, 14), "head": (N, 2)}``.
+            e.g. ``{"cmd": "execute", "actions": {"arms": (N, 14)},
+            "blocking": True}``.
         """
         raise NotImplementedError
 
@@ -120,7 +120,9 @@ class SchedulerBase:
 
                 # 1. Get observation from robot
                 obs_req = self.build_obs_request()
+                t_obs = time.time()
                 resp = self._robot_client.call(obs_req)
+                t_obs_end = time.time()
                 if resp.get("status") != "ok":
                     logger.error("get_obs failed: %s", resp)
                     time.sleep(0.1)
@@ -151,20 +153,26 @@ class SchedulerBase:
                     time.sleep(0.1)
                     continue
 
-                # 4. Process actions
-                exec_actions = self.process_actions(policy_result, robot_obs)
-
-                # 5. Execute (blocking — waits for robot to finish)
-                self._robot_client.call({"cmd": "execute", "actions": exec_actions, "blocking": True})
+                # 4. Execute actions
+                act_req = self.build_act_request(policy_result, robot_obs)
+                t_exec = time.time()
+                resp = self._robot_client.call(act_req)
+                t_exec_end = time.time()
+                if resp.get("status") != "ok":
+                    logger.error("execute failed: %s", resp)
+                    time.sleep(0.1)
+                    continue
 
                 iteration += 1
                 elapsed = time.time() - t0
                 logger.info(
-                    "iter=%d  infer=%.3fs  total=%.3fs  exec=%s",
+                    "iter=%d  obs=%.3fs  infer=%.3fs  exec=%.3fs  total=%.3fs  shape=%s",
                     iteration,
+                    t_obs_end - t_obs,
                     t_infer_end - t_infer,
+                    t_exec_end - t_exec,
                     elapsed,
-                    {k: v.shape for k, v in exec_actions.items()},
+                    {k: v.shape for k, v in act_req.get("actions", {}).items()},
                 )
 
                 if self._debug_iterations > 0 and iteration >= self._debug_iterations:

@@ -434,13 +434,18 @@ class X1ProController(RobotControllerBase):
           2. If found, sleep until its ts, execute it, repeat.
           3. If none, sleep briefly and retry.
         """
+        was_nonempty = False
         while not self._stop_event.is_set():
             now = time.time()
             entry = self._action_queue.first_after(now)
             if entry is None:
+                if was_nonempty:
+                    logger.warning("Action queue drained")
+                    was_nonempty = False
                 time.sleep(0.001)
                 continue
 
+            was_nonempty = True
             ts, action = entry
             remaining = ts - time.time()
             if remaining > 0:

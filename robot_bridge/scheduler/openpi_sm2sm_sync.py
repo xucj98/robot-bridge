@@ -72,6 +72,7 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         policy_hz: frequency of policy output (Hz).
         control_hz: robot control frequency (Hz).
         debug_iterations: Number of iterations before stopping (0 = run forever).
+        debug_single_step: If True, wait for 'n' keypress before each execute.
     """
 
     def __init__(
@@ -85,6 +86,7 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         policy_hz: float = 20.0,
         control_hz: float = 200.0,
         debug_iterations: int = 0,
+        debug_single_step: bool = False,
     ):
         self._state_history_size = state_history_size
         self._state_future_size = state_future_size
@@ -92,6 +94,7 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         self._move_steps = move_steps
         self._policy_hz = policy_hz
         self._control_hz = control_hz
+        self._single_step = debug_single_step
 
         super().__init__(
             policy_url=policy_url,
@@ -162,16 +165,15 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
             "state": state,
         }
 
-    def process_actions(self, policy_result: Dict[str, Any], robot_obs: Dict[str, Any]) -> Dict[str, np.ndarray]:
-        """Extract master actions, interpolate.
+    def build_act_request(self, policy_result: Dict[str, Any], robot_obs: Dict[str, Any]) -> Dict[str, Any]:
+        """Build execute request: extract master actions, interpolate.
 
         The interpolation starts from the last executed master state
         (robot_obs["master_state"][-1]) to ensure smooth continuity
         with the previous action chunk.  This produces
         ``move_steps * factor`` control steps (e.g. 15 * 5 = 75).
 
-        Returns:
-            ``{"arms": np.ndarray}`` with shape (move_steps * factor, 14).
+        Sync mode: blocking=True (wait for execution to finish).
         """
         actions = np.asarray(policy_result["actions"], dtype=np.float32)
 
@@ -194,4 +196,8 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         else:
             exec_actions = master_actions
 
-        return {"arms": exec_actions}
+        if self._single_step:
+            logger.info("Single-step: press Enter to execute")
+            input()
+
+        return {"cmd": "execute", "actions": {"arms": exec_actions}, "blocking": True}

@@ -7,3 +7,4 @@ params:
   policy_hz: 20.0
   control_hz: 100.0
   debug_iterations: 0
+  debug_single_step: false
