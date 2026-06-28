@@ -1,4 +1,4 @@
 controller: x1pro
 params:
   sdk_url: x2://192.168.31.174:50051
-  control_hz: 200.0
+  control_hz: 100.0

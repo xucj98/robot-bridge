@@ -2,9 +2,15 @@
 
 Exposes the following commands over the transport layer:
 
-* ``{"cmd": "get_obs"}`` → returns the latest observation.
-* ``{"cmd": "execute", "actions": dict}`` → execute action sequence.
-* ``{"cmd": "is_idle"}`` → query execution progress.
+* ``{"cmd": "get_obs", "slave_state_ts": [...], "master_state_ts": [...],
+  "image_ts": [...], "wait_condition": {...}}`` → query observations by
+  timestamp offsets.  All ``*_ts`` parameters are optional; omitted
+  fields are not included in the response.
+* ``{"cmd": "execute", "actions": dict}`` → push action sequence to
+  the controller's execution queue.  Non-blocking: returns immediately
+  after queueing.
+* ``{"cmd": "is_idle"}`` → query whether the controller has finished
+  executing all queued actions.
 
 Actions is a dict of named array sequences, e.g.::
 
@@ -13,18 +19,14 @@ Actions is a dict of named array sequences, e.g.::
         "head": np.ndarray,  # (N, 2)
     }
 
-The server iterates frame-by-frame and calls ``execute_one_step`` with
-a single-frame dict, e.g. ``{"arms": (14,), "head": (2,)}``.
-
-The server is generic: it works with any ``RobotControllerBase``.
-Robot-specific logic lives in the controller, not in the server.
+The controller owns the execution thread and action queue.  The server
+is generic: it works with any ``RobotControllerBase``.  Robot-specific
+logic lives in the controller, not in the server.
 """
 
 
 import logging
-import threading
-import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 import numpy as np
 
@@ -64,70 +66,6 @@ def create_controller(config: Dict[str, Any]) -> RobotControllerBase:
     return cls(params)
 
 
-class ActionExecutor(threading.Thread):
-    """Background thread that executes an action sequence at a fixed rate.
-
-    Actions is a dict of named arrays, each with shape (N, ...).  The
-    executor iterates row-by-row and calls ``execute_one_step`` with a
-    single-frame dict where each value is the i-th row.
-    """
-
-    def __init__(self, controller: RobotControllerBase):
-        super().__init__(daemon=True)
-        self._controller = controller
-        self._dt = 1.0 / controller.control_hz
-        self._lock = threading.Lock()
-        self._current_actions: Optional[Dict[str, np.ndarray]] = None
-        self._step_idx = 0
-        self._total_steps = 0
-        self._running = True
-        self._idle = True
-
-    def submit(self, actions: Dict[str, np.ndarray]):
-        """Replace the current action queue with a new sequence."""
-        with self._lock:
-            self._current_actions = actions
-            self._step_idx = 0
-            self._total_steps = len(next(iter(actions.values())))
-            self._idle = False
-
-    def is_idle(self) -> bool:
-        return self._idle
-
-    def get_progress(self):
-        """Return (current_step, total_steps) or (0, 0) if idle."""
-        with self._lock:
-            if self._current_actions is None:
-                return 0, 0
-            return self._step_idx, self._total_steps
-
-    def stop(self):
-        self._running = False
-
-    def run(self):
-        while self._running:
-            with self._lock:
-                actions = self._current_actions
-                idx = self._step_idx
-
-            if actions is None or idx >= self._total_steps:
-                self._idle = True
-                time.sleep(0.001)
-                continue
-
-            frame = {key: arr[idx] for key, arr in actions.items()}
-
-            try:
-                self._controller.execute_one_step(frame)
-            except Exception as e:
-                logger.warning("Execute step %d failed: %s", idx, e)
-
-            with self._lock:
-                self._step_idx += 1
-
-            time.sleep(self._dt)
-
-
 def create_robot_server(
     controller: RobotControllerBase,
     host: str = "0.0.0.0",
@@ -137,20 +75,25 @@ def create_robot_server(
 
     Args:
         controller: Any implementation of ``RobotControllerBase``.
-            The controller's ``control_hz`` attribute determines the
-            ActionExecutor execution rate.
         host: Listen address.
         port: Listen port.
     """
-    executor = ActionExecutor(controller)
-    executor.start()
 
     def handler(request: Dict[str, Any]) -> Dict[str, Any]:
         try:
             cmd = request.get("cmd")
 
             if cmd == "get_obs":
-                obs = controller.get_obs()
+                slave_state_ts = request.get("slave_state_ts")
+                master_state_ts = request.get("master_state_ts")
+                image_ts = request.get("image_ts")
+                wait_condition = request.get("wait_condition")
+                obs = controller.get_obs(
+                    slave_state_ts=slave_state_ts,
+                    master_state_ts=master_state_ts,
+                    image_ts=image_ts,
+                    wait_condition=wait_condition,
+                )
                 return {"status": "ok", "obs": obs}
 
             if cmd == "execute":
@@ -158,19 +101,11 @@ def create_robot_server(
                 if not isinstance(actions, dict):
                     return {"status": "error", "message": "actions must be a dict"}
                 actions = {k: np.asarray(v, dtype=np.float32) for k, v in actions.items()}
-                blocking = request.get("blocking", True)
-                executor.submit(actions)
-
-                if blocking:
-                    while not executor.is_idle():
-                        time.sleep(0.001)
-                    return {"status": "ok", "executed": executor._total_steps}
-                else:
-                    return {"status": "ok", "queued": executor._total_steps}
+                controller.execute(actions)
+                return {"status": "ok", "queued": len(next(iter(actions.values())))}
 
             if cmd == "is_idle":
-                cur, tot = executor.get_progress()
-                return {"status": "ok", "idle": executor.is_idle(), "step": cur, "total": tot}
+                return {"status": "ok", "idle": controller.is_idle()}
 
             return {"status": "error", "message": f"Unknown cmd: {cmd}"}
 

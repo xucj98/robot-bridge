@@ -17,8 +17,27 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 **请求**：
 
 ```python
-{"cmd": "get_obs"}
+{
+    "cmd": "get_obs",
+    "slave_state_ts": [offset, ...],    # 可选，时间戳偏移列表（秒）
+    "master_state_ts": [offset, ...],   # 可选，时间戳偏移列表（秒）
+    "image_ts": [offset, ...],          # 可选，时间戳偏移列表（秒）
+    "wait_condition": {"action_queue_remaining": N},  # 可选，等待条件
+}
 ```
+
+所有 `*_ts` 参数都是**时间戳偏移列表**，相对于服务端所有相关 buffer 的最新公共时间戳（`latest_ts`）。偏移为负表示过去，为正表示未来。
+
+- 如果某个 `*_ts` 参数省略（`None`），则响应中**不包含**对应字段。
+- 如果提供了 `*_ts`，则返回对应字段，形状为 `(len(ts), ...)`。
+
+**`wait_condition`**（可选）：如果提供，服务端在返回观测前阻塞等待条件满足。当前支持：
+
+| 条件 | 含义 |
+|------|------|
+| `{"action_queue_remaining": N}` | 等待动作队列中剩余（`ts > now`）的 action 数 ≤ N 时返回 |
+
+此机制使 scheduler 可以用单次原子请求完成"等待执行时机 + 获取观测"，避免分开轮询的时钟抖动。
 
 **响应**：
 
@@ -26,38 +45,34 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 {
     "status": "ok",
     "obs": {
-        "images": {<name>: np.ndarray, ...},
-        <其他字段>: ...,
+        "slave_state": np.ndarray,    # (len(slave_state_ts), 14) float32，仅当请求时返回
+        "master_state": np.ndarray,   # (len(master_state_ts), 14) float32，仅当请求时返回
+        "images": {                    # 仅当请求时返回
+            "face_view": np.ndarray,        # (len(image_ts), H, W, 3) uint8 RGB
+            "left_wrist_view": np.ndarray,
+            "right_wrist_view": np.ndarray,
+        },
     }
 }
 ```
 
-> 离线数据集控制器会在 `obs` 中额外返回 `"offline_dataset_status"` 字段，见下方 X2Robot Offline 章节。
-
-### `execute` — 执行动作序列
+### `execute` — 推入动作序列
 
 **请求**：
 
 ```python
 {
     "cmd": "execute",
-    "actions": {<name>: np.ndarray, ...},  # 各数组长度相同 (N, ...)
-    "blocking": True,                      # 可选，默认 True
+    "actions": {"arms": np.ndarray},  # (N, 14) float32
 }
 ```
 
 - `actions` 必须是 dict，值为命名数组序列
 - 所有数组第 0 维长度必须相同（N）
-- `blocking=True`：等待执行完所有 N 步后返回
-- `blocking=False`：入队后立即返回
+- 非阻塞：服务端为每个 action step 分配时间戳（从当前时间起，间隔 `1/control_hz`），推入内部动作队列后立即返回
+- 如果队列中仍有未执行的 action，新 chunk 的时间戳从最后一个已排队 action 之后开始，保证连续
 
-**响应（blocking=True）**：
-
-```python
-{"status": "ok", "executed": N}
-```
-
-**响应（blocking=False）**：
+**响应**：
 
 ```python
 {"status": "ok", "queued": N}
@@ -74,8 +89,10 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 **响应**：
 
 ```python
-{"status": "ok", "idle": bool, "step": int, "total": int}
+{"status": "ok", "idle": bool}
 ```
+
+`idle=True` 表示动作队列中没有未来（`ts > now`）的 action。
 
 ### 错误响应
 
@@ -83,73 +100,77 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 {"status": "error", "message": str}
 ```
 
-> 观测和动作的具体字段取决于控制器实例，见下方各 controller 定义。
-
 ---
 
 ## Controller 实例
 
-### Mock
+### X1 Pro
 
-用于本地测试，不连接真实机器人。根据配置的 schema 校验输入，观测返回零填充数据。
+连接 X1 Pro 双臂机器人，通过 x2robot SDK 流式接口采集传感器数据，在 `control_hz` 下执行动作。
 
-**`get_obs` 响应**：
+**配置**（`configs/robot_controllers/x1pro.yaml`）：
+
+```yaml
+controller: x1pro
+params:
+  sdk_url: x2://192.168.31.174:50051
+  control_hz: 100.0
+```
+
+**`get_obs` 请求示例**：
+
+```python
+{
+    "cmd": "get_obs",
+    "slave_state_ts": [-0.1, -0.08, -0.06, -0.04, -0.02, 0.0],
+    "master_state_ts": [-0.1, -0.08, -0.06, -0.04, -0.02, 0.0, 0.02, 0.04],
+    "image_ts": [0.0],
+}
+```
+
+**`get_obs` 响应示例**：
 
 ```python
 {
     "status": "ok",
     "obs": {
+        "slave_state": np.ndarray,    # (6, 14) float32
+        "master_state": np.ndarray,   # (8, 14) float32
         "images": {
-            "face_view":        np.ndarray,  # (224, 224, 3) uint8, RGB
-            "left_wrist_view":  np.ndarray,  # (224, 224, 3) uint8, RGB
-            "right_wrist_view": np.ndarray,  # (224, 224, 3) uint8, RGB
+            "face_view": np.ndarray,        # (1, H, W, 3) uint8 RGB
+            "left_wrist_view": np.ndarray,
+            "right_wrist_view": np.ndarray,
         },
-        "slave_state": np.ndarray,  # (14,) float32
-        "grippers":    np.ndarray,  # (2,) float32
     }
 }
 ```
+
+**数据格式**：
+
+| 字段 | 形状 | dtype | 说明 |
+|------|------|-------|------|
+| `slave_state` | (N, 14) | float32 | `[left_pose(6), left_gripper(1), right_pose(6), right_gripper(1)]` |
+| `master_state` | (N, 14) | float32 | 同上格式，从动作队列按时间戳查询 |
+| `images.face_view` | (N, H, W, 3) | uint8 | 头部相机 RGB |
+| `images.left_wrist_view` | (N, H, W, 3) | uint8 | 左腕相机 RGB |
+| `images.right_wrist_view` | (N, H, W, 3) | uint8 | 右腕相机 RGB |
+
+- pose 6 维：`[x, y, z, roll, pitch, yaw]`
+- `master_state` 的时间戳偏移可以为正（未来），查的是动作队列中已排队但尚未执行的 action
+- `master_state` 查询时如果动作队列为空，返回当前 slave_state 作为 fallback
 
 **`execute` 请求**：
 
 ```python
 {
     "cmd": "execute",
-    "actions": {"arms": np.ndarray},  # (N, 14) float32
-    "blocking": True,
+    "actions": {"arms": np.ndarray},  # (N, 14) float32，绝对末端位姿 + 夹爪
 }
 ```
 
-### X1 Pro（真实机器人）
+每个 action step 的 14 维格式同 `slave_state`：`[left_pose(6), left_gripper(1), right_pose(6), right_gripper(1)]`。
 
-连接 X1 Pro 双臂机器人，采集真实传感器数据并在 200Hz 下执行动作。
-
-**`get_obs` 响应**：
-
-```python
-{
-    "status": "ok",
-    "obs": {
-        "images": {
-            "face_view":        np.ndarray,  # (H, W, 3) uint8, RGB
-            "left_wrist_view":  np.ndarray,  # (H, W, 3) uint8, RGB
-            "right_wrist_view": np.ndarray,  # (H, W, 3) uint8, RGB
-        },
-        "slave_state": np.ndarray,  # (14,) float32
-        "grippers":    np.ndarray,  # (2,) float32
-    }
-}
-```
-
-**`execute` 请求**：
-
-```python
-{
-    "cmd": "execute",
-    "actions": {"arms": np.ndarray},  # (N, 14) float32，绝对末端位姿
-    "blocking": True,
-}
-```
+> X1 Pro 的具体代码设计和验证结果见 [x1pro-server-design.md](x1pro-server-design.md)。
 
 ### X2Robot Offline（数据集回放）
 
