@@ -22,6 +22,11 @@ Subclass interface::
         Called after transport connections are established.  Initialise
         any internal state (queues, history, norm_stats, etc.).
 
+    def build_obs_request(self) -> dict
+        Build the ``get_obs`` request dict specifying which timestamped
+        fields to query.  Default: ``{"slave_state_ts": [0.0],
+        "image_ts": [0.0]}``.
+
     def build_policy_obs(self, robot_obs: dict) -> dict
         Convert a robot observation into the policy input dict.
 
@@ -75,6 +80,19 @@ class SchedulerBase:
         """Initialise policy-specific state.  Override in subclass."""
         pass
 
+    def build_obs_request(self) -> Dict[str, Any]:
+        """Build the ``get_obs`` request dict.
+
+        Specifies which timestamped fields to query and optional
+        ``wait_condition``.  Override to customise.  Default returns
+        the latest frame of slave_state and images.
+        """
+        return {
+            "cmd": "get_obs",
+            "slave_state_ts": [0.0],
+            "image_ts": [0.0],
+        }
+
     def build_policy_obs(self, robot_obs: Dict[str, Any]) -> Dict[str, Any]:
         """Convert robot observation into policy input dict."""
         raise NotImplementedError
@@ -101,7 +119,8 @@ class SchedulerBase:
                 t0 = time.time()
 
                 # 1. Get observation from robot
-                resp = self._robot_client.call({"cmd": "get_obs"})
+                obs_req = self.build_obs_request()
+                resp = self._robot_client.call(obs_req)
                 if resp.get("status") != "ok":
                     logger.error("get_obs failed: %s", resp)
                     time.sleep(0.1)

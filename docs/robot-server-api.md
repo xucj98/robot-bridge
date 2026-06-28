@@ -64,12 +64,14 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 {
     "cmd": "execute",
     "actions": {"arms": np.ndarray},  # (N, 14) float32
+    "blocking": False,                 # 可选，默认 False
 }
 ```
 
 - `actions` 必须是 dict，值为命名数组序列
 - 所有数组第 0 维长度必须相同（N）
-- 非阻塞：服务端为每个 action step 分配时间戳（从当前时间起，间隔 `1/control_hz`），推入内部动作队列后立即返回
+- `blocking=False`（默认）：为每个 action step 分配时间戳（从当前时间起，间隔 `1/control_hz`），推入内部动作队列后立即返回
+- `blocking=True`：推入队列后阻塞等待，直到所有 queued action 执行完毕再返回
 - 如果队列中仍有未执行的 action，新 chunk 的时间戳从最后一个已排队 action 之后开始，保证连续
 
 **响应**：

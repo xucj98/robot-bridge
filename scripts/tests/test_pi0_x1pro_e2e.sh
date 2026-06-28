@@ -94,8 +94,8 @@ POLICY_CMD="cd $RB_POLICY_REPO && $RB_POLICY_PY scripts/run_policy_server.py \
     --config configs/policy_backends/openpi.yaml \
     --port $RB_POLICY_PORT \
     --overrides \
-        params.policy_config=$POLICY_CONFIG \
-        params.policy_dir=$POLICY_DIR"
+        params.policy_config=$RB_POLICY_CONFIG \
+        params.policy_dir=$RB_POLICY_DIR"
 run_in_pane "$RB_POLICY_HOST" "$RB_POLICY_USER" "$POLICY_CMD"
 
 # --- 竖切: 上=policy, 下=scheduler (全宽) ---

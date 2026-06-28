@@ -84,30 +84,32 @@ robot-bridge/
 ├── pyproject.toml
 ├── robot_bridge/
 │   ├── transport/
-│   │   ├── base.py              # TransportServer, TransportClient (抽象)
-│   │   └── websocket.py         # WebSocket 实现
+│   │   ├── base.py                 # TransportServer, TransportClient (抽象)
+│   │   └── websocket.py            # WebSocket 实现
 │   ├── policy/
-│   │   ├── server.py            # 通用 policy server
+│   │   ├── server.py               # 通用 policy server
 │   │   └── backends/
-│   │       ├── base.py          # PolicyBackend (抽象)
-│   │       ├── openpi.py        # OpenPI 后端（直接加载模型）
-│   │       └── mock.py          # Mock 后端（测试用）
+│   │       ├── base.py             # PolicyBackend (抽象)
+│   │       ├── openpi.py           # OpenPI 策略（直接加载模型）
+│   │       ├── mock.py             # Mock 后端（测试用）
+│   │       └── move.py             # 往复移动策略（测试用）
 │   ├── robot/
-│   │   ├── server.py            # 通用 robot server + ActionExecutor
+│   │   ├── server.py               # 通用 robot server + ActionExecutor
 │   │   └── controllers/
-│   │       ├── base.py          # RobotControllerBase (抽象)
-│   │       ├── mock.py          # Mock 控制器（测试用）
-│   │       └── x1pro.py         # X1 Pro 控制器
+│   │       ├── base.py             # RobotControllerBase (抽象)
+│   │       ├── mock.py             # Mock 控制器（测试用）
+│   │       ├── x2robot_offline.py  # 自变量离线数据集（测试用）
+│   │       └── x1pro.py            # X1 Pro 控制器
 │   ├── scheduler/
-│   │   ├── base.py              # SchedulerBase（同步循环）
-│   │   └── openpi_sm2sm_sync.py # sm2sm 调度器（状态序列、插值）
-│   ├── schema.py                # schema 校验 / 生成
-│   └── config.py                # YAML 配置加载 + CLI 覆盖
+│   │   ├── base.py                 # SchedulerBase（抽象）
+│   │   └── openpi_sm2sm_sync.py    # sm2sm 调度器（状态序列、插值）
+│   ├── schema.py                   # schema 校验 / 生成
+│   └── config.py                   # YAML 配置加载 + CLI 覆盖
 ├── configs/
-│   ├── policy_backends/         # mock.yaml, openpi.yaml
-│   ├── robot_controllers/       # mock.yaml, x2robot.yaml
-│   └── scheduler/               # openpi_sm2sm_sync.yaml
-├── scripts/                     # 入口脚本和测试脚本
+│   ├── policy_backends/            # mock.yaml, openpi.yaml
+│   ├── robot_controllers/          # mock.yaml, x2robot.yaml
+│   └── scheduler/                  # openpi_sm2sm_sync.yaml
+├── scripts/                        # 入口脚本和测试脚本
 │   ├── run_policy_server.py
 │   ├── run_robot_server.py
 │   ├── run_scheduler.py

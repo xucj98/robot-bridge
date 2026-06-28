@@ -12,11 +12,13 @@ Dataset format (per episode directory)::
     └── rightImg.mp4          # right wrist camera
 
 The controller iterates through episodes sequentially.  For each episode:
-  1. ``get_obs`` returns images + slave_state at the current frame.
-  2. ``execute_one_step`` records the predicted action and advances.
+  1. ``get_obs`` returns images + slave_state + master_state at the
+     requested timestamps (resolved to dataset frames).
+  2. ``execute`` records the predicted actions and advances the frame
+     pointer by len(actions["arms"]).
   3. When the episode ends, a pred-vs-GT plot is saved and the next
-     episode is loaded on the next ``get_obs`` call.
-  4. When no episodes remain, ``get_obs`` raises ``StopIteration``.
+      episode is loaded on the next ``get_obs`` call.
+  4. When no episodes remain, ``get_obs`` returns ``dataset_done``.
 
 Requires ``opencv-python`` and ``matplotlib`` (lazy-imported).
 """
@@ -26,7 +28,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
@@ -99,6 +101,8 @@ class X2RobotOfflineController(RobotControllerBase):
         dataset_dir: path to dataset directory containing episode subdirs.
         output_dir: directory for pred-vs-GT plots (default: "logs/offline_test_results").
         num_episodes: limit number of episodes (None = all).
+        fps: dataset frame rate (default 20.0).  Used to convert *_ts
+            offsets to frame indices.
     """
 
     control_hz = 99999.0
@@ -108,6 +112,7 @@ class X2RobotOfflineController(RobotControllerBase):
         self._dataset_dir = config["dataset_dir"]
         self._output_dir = Path(config.get("output_dir", "logs/offline_test_results"))
         self._output_dir.mkdir(parents=True, exist_ok=True)
+        self._fps = config.get("fps", 20.0)
 
         self._episodes = self._find_episodes()
         if not self._episodes:
@@ -185,7 +190,26 @@ class X2RobotOfflineController(RobotControllerBase):
             return np.zeros((224, 224, 3), dtype=np.uint8)
         return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
-    def get_obs(self) -> Dict[str, Any]:
+    def _frame_at_offset(self, offset: float) -> int:
+        """Convert a time offset (seconds) to a clamped frame index."""
+        frame_idx = self._current_frame + int(round(offset * self._fps))
+        return max(0, min(frame_idx, self._total_frames - 1))
+
+    def get_obs(
+        self,
+        slave_state_ts: Optional[List[float]] = None,
+        master_state_ts: Optional[List[float]] = None,
+        image_ts: Optional[List[float]] = None,
+        wait_condition: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Query observations by timestamp offset.
+
+        Each *_ts offset is relative to the current frame (offset 0 =
+        current frame).  Offsets are converted to frame indices using
+        the dataset fps and clamped to valid range.
+
+        If all *_ts are None, returns only the offline_dataset_status.
+        """
         if self._dataset_done:
             return {"offline_dataset_status": "dataset_done"}
 
@@ -199,40 +223,69 @@ class X2RobotOfflineController(RobotControllerBase):
             self._load_episode(self._ep_idx)
             self._ep_init = True
 
-        frame = self._frames[self._current_frame]
-        images = {
-            "face_view": self._read_image("face", self._current_frame),
-            "left_wrist_view": self._read_image("left", self._current_frame),
-            "right_wrist_view": self._read_image("right", self._current_frame),
-        }
-        slave_state = _build_slave_state(frame)
-        grippers = np.array(
-            [frame["follow_left_gripper"], frame["follow_right_gripper"]],
-            dtype=np.float32,
-        )
+        result: Dict[str, Any] = {}
+
+        if slave_state_ts is not None:
+            states = []
+            for offset in slave_state_ts:
+                idx = self._frame_at_offset(offset)
+                states.append(_build_slave_state(self._frames[idx]))
+            result["slave_state"] = np.stack(states)
+
+        if master_state_ts is not None:
+            states = []
+            for offset in master_state_ts:
+                idx = self._frame_at_offset(offset)
+                states.append(_build_master_state(self._frames[idx]))
+            result["master_state"] = np.stack(states)
+
+        if image_ts is not None:
+            image_keys = {
+                "face_view": "face",
+                "left_wrist_view": "left",
+                "right_wrist_view": "right",
+            }
+            images: Dict[str, List[np.ndarray]] = {k: [] for k in image_keys}
+            for offset in image_ts:
+                idx = self._frame_at_offset(offset)
+                for name, key in image_keys.items():
+                    images[name].append(self._read_image(key, idx))
+            result["images"] = {k: np.stack(v) for k, v in images.items()}
 
         status = "ep_init" if self._ep_init else "running"
         self._ep_init = False
+        result["offline_dataset_status"] = status
 
-        return {
-            "images": images,
-            "slave_state": slave_state,
-            "grippers": grippers,
-            "offline_dataset_status": status,
-        }
+        return result
 
-    def execute_one_step(self, action: Dict[str, np.ndarray]):
-        if self._current_frame >= self._total_frames:
+    def execute(self, actions: Dict[str, np.ndarray], blocking: bool = False):
+        """Record predicted actions and advance the frame pointer.
+
+        Args:
+            actions: dict with "arms" of shape (N, 14).  Each row is
+                one policy step.  The frame pointer advances by N.
+            blocking: ignored (offline executes instantly).
+        """
+        if self._dataset_done:
             return
 
-        arms = action["arms"]
-        self._preds.append(arms.copy())
+        arms = np.asarray(actions["arms"], dtype=np.float32)
 
-        gt_idx = min(self._current_frame + 1, self._total_frames - 1)
-        gt = _build_master_state(self._frames[gt_idx])
-        self._gts.append(gt)
+        for i in range(len(arms)):
+            if self._current_frame >= self._total_frames:
+                break
 
-        self._current_frame += 1
+            self._preds.append(arms[i].copy())
+
+            gt_idx = min(self._current_frame + 1, self._total_frames - 1)
+            gt = _build_master_state(self._frames[gt_idx])
+            self._gts.append(gt)
+
+            self._current_frame += 1
+
+    def is_idle(self) -> bool:
+        """Always True — offline executes instantly."""
+        return True
 
     def _finish_episode(self):
         if not self._preds:

@@ -23,17 +23,17 @@ Config example::
       action:
         arms:
           __type__: np.ndarray
-          shape: [14]
+          shape: [75, 14]
           dtype: float32
 """
 
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
 from robot_bridge.robot.controllers.base import RobotControllerBase
-from robot_bridge.schema import check_dict, generate_dict
+from robot_bridge.schema import check_dict, generate_from_schema
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +43,9 @@ class MockRobotController(RobotControllerBase):
 
     Config params:
         obs: schema dict defining output observation format.
-        action: schema dict defining expected action format for execute_one_step.
+        action: schema dict defining expected action format for execute.
                 Each key is a named action group (e.g. "arms", "head").
+                Shape ``[null, D]`` allows variable-length sequences.
     """
 
     def __init__(self, config: Dict[str, Any] = None):
@@ -52,15 +53,81 @@ class MockRobotController(RobotControllerBase):
         config = config or {}
         self._obs_schema = config.get("obs", {})
         self._action_schema = config.get("action", {
-            "arms": {"__type__": "np.ndarray", "shape": [14], "dtype": "float32"},
+            "arms": {"__type__": "np.ndarray", "shape": [75, 14], "dtype": "float32"},
         })
+        self._executed_actions: List[Dict[str, np.ndarray]] = []
         logger.info("MockRobotController initialised (obs_keys=%s)", list(self._obs_schema.keys()))
 
-    def get_obs(self) -> Dict[str, Any]:
-        return generate_dict(self._obs_schema)
+    def get_obs(
+        self,
+        slave_state_ts: Optional[List[float]] = None,
+        master_state_ts: Optional[List[float]] = None,
+        image_ts: Optional[List[float]] = None,
+        wait_condition: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Generate zero-valued observations matching the configured schema.
 
-    def execute_one_step(self, action: Dict[str, np.ndarray]):
-        check_dict(action, self._action_schema, "action")
+        Each ``*_ts`` parameter controls the batch dimension N of the
+        corresponding output field.  If a parameter is None, that field
+        is omitted from the response.
+
+        Args:
+            slave_state_ts: if given, returns ``slave_state`` with shape
+                ``(len(slave_state_ts), ...)``.
+            master_state_ts: if given, returns ``master_state`` with shape
+                ``(len(master_state_ts), ...)``.
+            image_ts: if given, returns ``images`` dict where each image
+                has shape ``(len(image_ts), H, W, 3)``.
+            wait_condition: ignored (mock has no execution delay).
+
+        Returns:
+            Observation dict — only contains fields for which the
+            corresponding ``*_ts`` parameter was provided.  Empty dict
+            if all are None.
+        """
+        result: Dict[str, Any] = {}
+
+        if slave_state_ts is not None:
+            n = len(slave_state_ts)
+            schema = self._obs_schema.get("slave_state")
+            if schema is not None:
+                single = generate_from_schema(schema)
+                result["slave_state"] = np.stack([single.copy() for _ in range(n)])
+
+        if master_state_ts is not None:
+            n = len(master_state_ts)
+            schema = self._obs_schema.get("master_state")
+            if schema is not None:
+                single = generate_from_schema(schema)
+                result["master_state"] = np.stack([single.copy() for _ in range(n)])
+
+        if image_ts is not None:
+            n = len(image_ts)
+            image_schema = self._obs_schema.get("images", {})
+            images: Dict[str, np.ndarray] = {}
+            for name, schema in image_schema.items():
+                if isinstance(schema, dict) and "__type__" in schema:
+                    single = generate_from_schema(schema)
+                    images[name] = np.stack([single.copy() for _ in range(n)])
+            result["images"] = images
+
+        return result
+
+    def execute(self, actions: Dict[str, np.ndarray], blocking: bool = False):
+        """Validate and store actions.
+
+        Args:
+            actions: dict of named arrays, each with shape (N, ...).
+            blocking: ignored (mock executes instantly).
+        """
+        check_dict(actions, self._action_schema, "action")
+        self._executed_actions.append(
+            {k: v.copy() for k, v in actions.items()}
+        )
+
+    def is_idle(self) -> bool:
+        """Always True — mock executes instantly."""
+        return True
 
     def homing(self):
         pass

@@ -1,6 +1,6 @@
 controller: mock
 params:
-  control_hz: 200.0
+  control_hz: 100.0
   obs:
     images:
       face_view:
@@ -19,12 +19,12 @@ params:
       __type__: np.ndarray
       shape: [14]
       dtype: float32
-    grippers:
+    master_state:
       __type__: np.ndarray
-      shape: [2]
+      shape: [14]
       dtype: float32
   action:
     arms:
       __type__: np.ndarray
-      shape: [14]
+      shape: [75, 14]
       dtype: float32

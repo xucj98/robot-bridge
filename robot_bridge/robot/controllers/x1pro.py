@@ -493,12 +493,12 @@ class X1ProController(RobotControllerBase):
 
         Args:
             slave_state_ts: offsets relative to latest state timestamp.
-                e.g. [-0.1, -0.08, ..., 0.0].  If None, returns latest only.
-            master_state_ts: offsets relative to latest state timestamp.
-                Can include positive offsets (future actions).
-                If None, returns latest only.
+                e.g. [-0.1, -0.08, ..., 0.0].  If None, not included.
+            master_state_ts: offsets relative to min(latest_ts, queue_end).
+                See RobotControllerBase docstring for the rationale.
+                If None, not included.
             image_ts: offsets relative to latest state timestamp.
-                If None, defaults to [0.0].
+                If None, not included.
             wait_condition: if given, block until the condition is
                 satisfied before querying.  Supported:
                 {"action_queue_remaining": N} — wait until the number
@@ -546,9 +546,14 @@ class X1ProController(RobotControllerBase):
 
             result["slave_state"] = np.stack(slave_states)
 
-        # Query master state from action queue
+        # Query master state from action queue.
         if master_state_ts is not None:
-            abs_master_ts = [latest_ts + offset for offset in master_state_ts]
+            queue_end = self._action_queue.latest_ts()
+            if queue_end is not None:
+                master_base = min(latest_ts, queue_end)
+            else:
+                master_base = latest_ts
+            abs_master_ts = [master_base + offset for offset in master_state_ts]
             master_states = []
             for t in abs_master_ts:
                 try:
@@ -589,11 +594,15 @@ class X1ProController(RobotControllerBase):
 
         return result
 
-    def execute(self, actions: Dict[str, np.ndarray]):
+    def execute(self, actions: Dict[str, np.ndarray], blocking: bool = False):
         """Push an action sequence into the execution queue.
 
         Timestamps start from the later of (current wall time, last queued
         action time), spaced by 1/control_hz.
+
+        Args:
+            blocking: if True, wait until all queued actions have been
+                executed before returning.
         """
         arms = np.asarray(actions["arms"], dtype=np.float32)
 
@@ -607,6 +616,12 @@ class X1ProController(RobotControllerBase):
         for i in range(len(arms)):
             ts = base + i * self._dt
             self._action_queue.append(ts, arms[i])
+
+        if blocking:
+            while not self._stop_event.is_set():
+                if self._action_queue.first_after(time.time()) is None:
+                    break
+                time.sleep(0.001)
 
     def is_idle(self) -> bool:
         """Return True if no actions are scheduled in the future."""

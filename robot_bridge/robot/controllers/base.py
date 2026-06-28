@@ -22,10 +22,10 @@ Observation (timestamped query)::
     Returns::
 
         {
-            "slave_state": np.ndarray,       # only if slave_state_ts was given
-            "master_state": np.ndarray,      # only if master_state_ts was given
-            "images": {                       # only if image_ts was given
-                "face_view": np.ndarray,       # (len(image_ts), H, W, 3) uint8
+            "slave_state": np.ndarray,          # only if slave_state_ts was given
+            "master_state": np.ndarray,         # only if master_state_ts was given
+            "images": {                         # only if image_ts was given
+                "face_view": np.ndarray,        # (len(image_ts), H, W, 3) uint8
                 "left_wrist_view": np.ndarray,
                 "right_wrist_view": np.ndarray,
             },
@@ -35,6 +35,31 @@ Observation (timestamped query)::
     field is not included in the response.  This avoids unnecessary
     data transfer (e.g. omitting ``image_ts`` saves ~0.2s/iter of
     network overhead).
+
+    Time bases:
+        - ``slave_state_ts`` / ``image_ts``: offsets relative to
+          ``latest_ts`` — the latest timestamp that all relevant
+          sensor buffers have reached.
+        - ``master_state_ts``: offsets relative to
+          ``min(latest_ts, queue_end)`` where ``queue_end`` is the
+          timestamp of the last action in the execution queue.
+
+        In async mode (queue has future actions when get_obs is
+        called), ``queue_end > latest_ts`` so master and sensors
+        share the same time base (``latest_ts``), matching the
+        training-time alignment where slave and master states at
+        each step are from the same timestamp.
+
+        In sync mode (execute blocking, queue finished before
+        get_obs), sensor streams keep advancing while the action
+        queue is frozen at ``queue_end``.  Using ``queue_end`` as
+        master's base (instead of ``latest_ts``) avoids clamping
+        multiple history queries to the same queue tail.  This
+        introduces a small time-base gap between master and sensors,
+        but it is the minimal train-infer discrepancy — the
+        alternative (using ``latest_ts``) would silently duplicate
+        the last action across multiple history frames, which is a
+        worse violation of the training distribution.
 
     If *wait_condition* is given, the call blocks until the condition
     is satisfied before querying and returning observations.  Currently
@@ -51,12 +76,16 @@ Action (sequence with timestamps)::
 
     controller.execute({
         "arms": np.ndarray,  # (N, 14) float32 — [left(7), right(7)]
-    })
+    }, blocking=True)
 
     The controller assigns timestamps to each action step (starting
     from the current time, spaced by 1/control_hz) and pushes them
     into an internal queue.  A background execution thread consumes
     the queue, executing each action at its scheduled time.
+
+    If *blocking* is True, the call waits until all queued actions
+    have been executed before returning.  If False (default), it
+    returns immediately after queueing.
 """
 
 
@@ -99,8 +128,8 @@ class RobotControllerBase:
         Args:
             slave_state_ts: offsets relative to latest state timestamp.
                 If None, slave_state is not included in the response.
-            master_state_ts: offsets relative to latest state timestamp.
-                Can include positive offsets (future actions).
+            master_state_ts: offsets relative to min(latest_ts, queue_end).
+                See module docstring for the rationale.
                 If None, master_state is not included in the response.
             image_ts: offsets relative to latest state timestamp.
                 If None, images are not included in the response.
@@ -114,7 +143,7 @@ class RobotControllerBase:
         """
         raise NotImplementedError
 
-    def execute(self, actions: Dict[str, np.ndarray]):
+    def execute(self, actions: Dict[str, np.ndarray], blocking: bool = False):
         """Push an action sequence into the internal execution queue.
 
         The controller assigns timestamps to each step (starting from
@@ -124,6 +153,9 @@ class RobotControllerBase:
         Args:
             actions: dict of named arrays, each with shape (N, ...).
                 e.g. {"arms": (N, 14)}.
+            blocking: if True, wait until all queued actions have been
+                executed before returning.  If False, return immediately
+                after queueing.
         """
         raise NotImplementedError
 

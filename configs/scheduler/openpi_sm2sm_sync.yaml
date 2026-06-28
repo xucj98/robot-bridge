@@ -4,7 +4,6 @@ params:
   state_future_size: 4
   state_step: 1
   move_steps: 15
-  latency_step: 2
   policy_hz: 20.0
   control_hz: 100.0
   debug_iterations: 0

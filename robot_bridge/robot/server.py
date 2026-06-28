@@ -6,9 +6,10 @@ Exposes the following commands over the transport layer:
   "image_ts": [...], "wait_condition": {...}}`` → query observations by
   timestamp offsets.  All ``*_ts`` parameters are optional; omitted
   fields are not included in the response.
-* ``{"cmd": "execute", "actions": dict}`` → push action sequence to
-  the controller's execution queue.  Non-blocking: returns immediately
-  after queueing.
+* ``{"cmd": "execute", "actions": dict, "blocking": bool}`` → push
+  action sequence to the controller's execution queue.  If
+  ``blocking`` is True, waits until all queued actions have been
+  executed before returning.  Default False.
 * ``{"cmd": "is_idle"}`` → query whether the controller has finished
   executing all queued actions.
 
@@ -101,7 +102,8 @@ def create_robot_server(
                 if not isinstance(actions, dict):
                     return {"status": "error", "message": "actions must be a dict"}
                 actions = {k: np.asarray(v, dtype=np.float32) for k, v in actions.items()}
-                controller.execute(actions)
+                blocking = bool(request.get("blocking", False))
+                controller.execute(actions, blocking=blocking)
                 return {"status": "ok", "queued": len(next(iter(actions.values())))}
 
             if cmd == "is_idle":

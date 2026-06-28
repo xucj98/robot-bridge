@@ -2,14 +2,16 @@
 
 Business logic:
   - state sequence construction (history + current + future)
-  - master_queue management (virtual leader)
-  - move_steps / latency_step control
   - action interpolation (control_hz / policy_hz)
+
+Sync mode: execute(blocking=True) waits for each action chunk to finish
+before querying the next observation.  There is no pipeline latency, so
+all future master states are padded (inpainting).  An async scheduler
+with latency_step support will be implemented separately.
 """
 
 import logging
-from collections import deque
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 import numpy as np
 from scipy.spatial.transform import Rotation as R
@@ -67,7 +69,6 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         state_future_size: number of future frames in state sequence.
         state_step: sampling step size for state sequence.
         move_steps: how many predicted steps to execute per inference.
-        latency_step: skip first N predictions (latency compensation).
         policy_hz: frequency of policy output (Hz).
         control_hz: robot control frequency (Hz).
         debug_iterations: Number of iterations before stopping (0 = run forever).
@@ -81,7 +82,6 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         state_future_size: int = 0,
         state_step: int = 1,
         move_steps: int = 15,
-        latency_step: Optional[int] = None,
         policy_hz: float = 20.0,
         control_hz: float = 200.0,
         debug_iterations: int = 0,
@@ -90,7 +90,6 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         self._state_future_size = state_future_size
         self._state_step = state_step
         self._move_steps = move_steps
-        self._latency_step = latency_step if latency_step is not None else state_future_size
         self._policy_hz = policy_hz
         self._control_hz = control_hz
 
@@ -102,89 +101,97 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
 
     def init_state(self):
         self._state_seq_len = self._state_history_size + 1 + self._state_future_size
-        self._latency_len = self._state_history_size + 1 + self._latency_step
-
         self._interpolate_factor = int(self._control_hz / self._policy_hz)
         logger.info(
-            "state_history_size=%d, state_future_size=%d, latency_step=%d, interpolate_factor=%d",
-            self._state_history_size, self._state_future_size, self._latency_step, self._interpolate_factor,
+            "state_history_size=%d, state_future_size=%d, interpolate_factor=%d",
+            self._state_history_size, self._state_future_size, self._interpolate_factor,
         )
 
-        self._master_queue: deque = deque(maxlen=200)
-        self._slave_history: deque = deque(maxlen=200)
+    def build_obs_request(self) -> Dict[str, Any]:
+        """Build get_obs request with multi-frame slave/master history."""
+        dt = self._state_step / self._policy_hz
+        history_ts = [-i * dt for i in range(self._state_history_size, 0, -1)] + [0.0]
+        return {
+            "cmd": "get_obs",
+            "slave_state_ts": history_ts,
+            "master_state_ts": history_ts,
+            "image_ts": [0.0],
+        }
 
     def build_policy_obs(self, robot_obs: Dict[str, Any]) -> Dict[str, Any]:
-        """Build (state_seq_len, 32) state input from robot observation."""
-        slave_state = np.asarray(robot_obs["slave_state"], dtype=np.float32)
+        """Build (state_seq_len, 32) state input from robot observation.
+
+        slave_state: (history+1, 14) from robot, pad future with last frame.
+        master_state: (history+1, 14) from robot (past master), pad future
+                      with last frame (sync mode: no future master available).
+
+        The master_mask (state[:, 31]) marks padded future master frames
+        as 1 (needs inpainting), matching the training-time random_drop
+        augmentation where dropped frames are flagged for the model to
+        re-predict.
+        """
+        slave_seq = np.asarray(robot_obs["slave_state"], dtype=np.float32)
+        # (history+1, 14) → pad future with last frame
+        slave_seq = np.concatenate(
+            [slave_seq, np.repeat(slave_seq[-1:], self._state_future_size, axis=0)]
+        )
+
+        master_past = np.asarray(robot_obs["master_state"], dtype=np.float32)
+        # Pad future with last frame (sync mode: no future master)
+        master_seq = np.concatenate(
+            [master_past, np.repeat(master_past[-1:], self._state_future_size, axis=0)]
+        )
+
         images = robot_obs["images"]
-
-        # Update slave history
-        self._slave_history.append(slave_state.copy())
-
-        min_len = self._state_history_size + 1
-        if len(self._slave_history) < min_len:
-            pad = [self._slave_history[0]] * (min_len - len(self._slave_history))
-            slave_seq = list(pad) + list(self._slave_history)
-        else:
-            slave_seq = list(self._slave_history)[-min_len:]
-
-        slave_seq = slave_seq + [slave_seq[-1]] * self._state_future_size
-        slave_seq = np.array(slave_seq)
-
-        # Build master sequence from queue
-        if not self._master_queue:
-            self._master_queue.extend(
-                [slave_state] * max(self._state_seq_len, self._latency_len)
-            )
-
-        master_list = list(self._master_queue)[-self._latency_len:]
-
-        if self._latency_step < self._state_future_size:
-            master_list = master_list + [master_list[-1]] * (
-                self._state_future_size - self._latency_step
-            )
-        else:
-            master_list = master_list[: self._state_seq_len]
-
-        master_seq = np.array(master_list)
 
         # Build padded state (32-dim)
         state = np.zeros((self._state_seq_len, 32), dtype=np.float32)
         state[:, :14] = slave_seq
         state[:, 14:28] = master_seq
+        # Mark future master frames as padded (mask=1) for inpainting
+        current_idx = self._state_history_size
+        state[current_idx + 1:, 31] = 1.0
 
         return {
             "images": {
-                "left_wrist_view": np.asarray(images["left_wrist_view"], dtype=np.uint8),
-                "face_view": np.asarray(images["face_view"], dtype=np.uint8),
-                "right_wrist_view": np.asarray(images["right_wrist_view"], dtype=np.uint8),
+                "left_wrist_view": np.asarray(images["left_wrist_view"][-1], dtype=np.uint8),
+                "face_view": np.asarray(images["face_view"][-1], dtype=np.uint8),
+                "right_wrist_view": np.asarray(images["right_wrist_view"][-1], dtype=np.uint8),
             },
             "prompt": "",
             "state": state,
         }
 
     def process_actions(self, policy_result: Dict[str, Any], robot_obs: Dict[str, Any]) -> Dict[str, np.ndarray]:
-        """Extract master actions, update queue, interpolate.
+        """Extract master actions, interpolate.
+
+        The interpolation starts from the last executed master state
+        (robot_obs["master_state"][-1]) to ensure smooth continuity
+        with the previous action chunk.  This produces
+        ``move_steps * factor`` control steps (e.g. 15 * 5 = 75).
 
         Returns:
-            ``{"arms": np.ndarray}`` with shape (M, 14).
+            ``{"arms": np.ndarray}`` with shape (move_steps * factor, 14).
         """
         actions = np.asarray(policy_result["actions"], dtype=np.float32)
 
         # Extract master actions (sm2sm: columns 14:28)
         master_actions = actions[:, 14:28]
 
-        # Skip latency steps, take move_steps
-        master_actions = master_actions[self._latency_step :]
+        # Take move_steps (no latency skip in sync mode)
         master_actions = master_actions[: self._move_steps]
 
-        # Update master queue
-        for a in master_actions:
-            self._master_queue.append(a.copy())
+        # Prepend last executed master state as interpolation anchor.
+        anchor = np.asarray(robot_obs["master_state"], dtype=np.float32)[-1]
+        interp_input = np.concatenate([[anchor], master_actions])
 
         # Interpolate to control frequency
-        exec_actions = master_actions
         if self._interpolate_factor > 1:
-            exec_actions = interpolate_actions(exec_actions, self._interpolate_factor)
+            interp_output = interpolate_actions(interp_input, self._interpolate_factor)
+            # Drop the anchor point (index 0) — it represents the
+            # current state, not a future action to execute.
+            exec_actions = interp_output[1:]
+        else:
+            exec_actions = master_actions
 
         return {"arms": exec_actions}
