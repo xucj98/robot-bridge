@@ -17,53 +17,36 @@ from robot_bridge.transport.websocket import WebSocketClient
 
 
 def bench(client, request, label, iterations, warmup):
-    """Run a single benchmark and print results."""
-    print(f"\n{'='*60}")
-    print(f"  {label}")
-    print(f"{'='*60}")
-
-    print(f"Warmup ({warmup} requests) ...")
+    """Run a single benchmark, return summary stats dict."""
     for _ in range(warmup):
         resp = client.call(request)
         if resp.get("status") != "ok":
-            print(f"  ERROR: {resp}")
-            return
+            return None
 
-    print(f"Benchmarking ({iterations} requests) ...")
     times = []
     for i in range(iterations):
         t0 = time.perf_counter()
         resp = client.call(request)
         t1 = time.perf_counter()
         if resp.get("status") != "ok":
-            print(f"  [{i}] ERROR: {resp}")
             break
-        dt = (t1 - t0) * 1000
-        times.append(dt)
-        print(f"  [{i:4d}] {dt:8.2f} ms")
+        times.append((t1 - t0) * 1000)
 
     if len(times) < 2:
-        print("Not enough samples.")
-        return
+        return None
 
     times_sorted = sorted(times)
-    mean_ms = statistics.mean(times)
-    median_ms = statistics.median(times)
-    stdev_ms = statistics.stdev(times)
-    p95_idx = int(len(times_sorted) * 0.95)
-    p99_idx = int(len(times_sorted) * 0.99)
-    min_ms = min(times)
-    max_ms = max(times)
-
-    print()
-    print(f"  samples : {len(times)}")
-    print(f"  mean    : {mean_ms:8.2f} ms")
-    print(f"  median  : {median_ms:8.2f} ms")
-    print(f"  stdev   : {stdev_ms:8.2f} ms")
-    print(f"  min     : {min_ms:8.2f} ms")
-    print(f"  max     : {max_ms:8.2f} ms")
-    print(f"  p95     : {times_sorted[p95_idx]:8.2f} ms")
-    print(f"  p99     : {times_sorted[p99_idx]:8.2f} ms")
+    return {
+        "label": label,
+        "samples": len(times),
+        "mean": statistics.mean(times),
+        "median": statistics.median(times),
+        "stdev": statistics.stdev(times),
+        "min": min(times),
+        "max": max(times),
+        "p95": times_sorted[int(len(times_sorted) * 0.95)],
+        "p99": times_sorted[int(len(times_sorted) * 0.99)],
+    }
 
 
 def main():
@@ -75,56 +58,43 @@ def main():
 
     client = WebSocketClient(url=args.robot_url, timeout=30.0)
 
-    try:
-        bench(
-            client,
-            {"cmd": "get_obs"},
-            "no image",
-            args.iterations,
-            args.warmup,
-        )
-        bench(
-            client,
-            {"cmd": "get_obs", "image_ts": [0.0]},
-            "raw, native res",
-            args.iterations,
-            args.warmup,
-        )
-        bench(
-            client,
-            {
-                "cmd": "get_obs",
-                "image_ts": [0.0],
-                "image_format": {"encoding": "jpeg", "quality": 90},
-            },
+    cases = [
+        ({"cmd": "get_obs"}, "no image"),
+        ({"cmd": "get_obs", "image_ts": [0.0]}, "raw, native res"),
+        (
+            {"cmd": "get_obs", "image_ts": [0.0], "image_format": {"encoding": "jpeg", "quality": 90}},
             "jpeg, native res",
-            args.iterations,
-            args.warmup,
-        )
-        bench(
-            client,
-            {
-                "cmd": "get_obs",
-                "image_ts": [0.0],
-                "image_format": {"size": [224, 224]},
-            },
+        ),
+        (
+            {"cmd": "get_obs", "image_ts": [0.0], "image_format": {"size": [224, 224]}},
             "raw, 224x224",
-            args.iterations,
-            args.warmup,
-        )
-        bench(
-            client,
-            {
-                "cmd": "get_obs",
-                "image_ts": [0.0],
-                "image_format": {"size": [224, 224], "encoding": "jpeg", "quality": 90},
-            },
+        ),
+        (
+            {"cmd": "get_obs", "image_ts": [0.0], "image_format": {"size": [224, 224], "encoding": "jpeg", "quality": 90}},
             "jpeg, 224x224",
-            args.iterations,
-            args.warmup,
-        )
+        ),
+    ]
+
+    results = []
+    try:
+        for request, label in cases:
+            r = bench(client, request, label, args.iterations, args.warmup)
+            if r is not None:
+                results.append(r)
     finally:
         client.close()
+
+    print(f"\n{'='*80}")
+    print(f"  get_obs round-trip latency  ({args.iterations} iterations, {args.warmup} warmup)")
+    print(f"{'='*80}")
+    print(f"  {'mode':<22} {'mean':>8} {'median':>8} {'stdev':>8} {'min':>8} {'max':>8} {'p95':>8} {'p99':>8}")
+    print(f"  {'-'*22} {'-'*8} {'-'*8} {'-'*8} {'-'*8} {'-'*8} {'-'*8} {'-'*8}")
+    for r in results:
+        print(
+            f"  {r['label']:<22} {r['mean']:8.2f} {r['median']:8.2f} {r['stdev']:8.2f} "
+            f"{r['min']:8.2f} {r['max']:8.2f} {r['p95']:8.2f} {r['p99']:8.2f}"
+        )
+    print(f"  (all values in ms)")
 
 
 if __name__ == "__main__":

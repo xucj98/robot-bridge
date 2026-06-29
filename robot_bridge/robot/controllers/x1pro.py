@@ -1,7 +1,7 @@
 """X1 Pro controller — wraps the x2robot SDK for the X1 Pro robot.
 
 Uses streaming APIs for all sensor data.  Each stream runs in its own
-background thread, writing timestamped data into bounded deques.  The
+background thread, writing timestamped data into bounded buffers.  The
 ``get_obs`` method queries these buffers by timestamp.
 
 Gripper data has no SDK timestamp, so it is matched FIFO against the
@@ -9,8 +9,8 @@ same-side end_pose stream timestamps.
 
 Config params:
     sdk_url: x2robot connection URL.
-    state_buffer_size: deque capacity for state data (default 1000).
-    image_buffer_size: deque capacity for image data (default 120).
+    state_buffer_size: buffer capacity for state data (default 1000).
+    image_buffer_size: buffer capacity for image data (default 120).
 """
 
 
@@ -63,9 +63,9 @@ def _extract_ts(msg) -> Optional[float]:
     return None
 
 
-def _decode_image(img_msg) -> np.ndarray:
-    """Decode CompressedImage → (H, W, 3) uint8 RGB."""
-    np_arr = np.frombuffer(bytes(img_msg.data), np.uint8)
+def _decode_jpeg_bytes(data: bytes) -> np.ndarray:
+    """Decode JPEG bytes → (H, W, 3) uint8 RGB."""
+    np_arr = np.frombuffer(data, np.uint8)
     img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
     return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
@@ -90,24 +90,43 @@ def _clip_gripper(value: float, lo: float = 0.0, hi: float = 4.5) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Timestamped bounded deque with bisect lookup
+# Timestamped bounded buffer with bisect lookup
 # ---------------------------------------------------------------------------
 
 class TimestampedBuffer:
-    """A bounded deque of (timestamp, data) pairs with bisect-based lookup.
+    """A bounded buffer of (timestamp, data) pairs with bisect-based lookup.
+
+    Uses plain Python lists internally so that bisect runs in true
+    O(log n) without copying.  Eviction is lazy: the list may grow up
+    to 2× maxlen before being trimmed back.  Queries use bisect's
+    ``lo`` parameter to restrict the search to the last *maxlen*
+    entries, so results are always identical to a strictly-bounded
+    buffer.
 
     Thread-safe for one producer + one consumer via a lock.
     """
 
     def __init__(self, maxlen: int):
-        self._timestamps: deque = deque(maxlen=maxlen)
-        self._data: deque = deque(maxlen=maxlen)
+        self._timestamps: list = []
+        self._data: list = []
+        self._maxlen = maxlen
         self._lock = threading.Lock()
+
+    def _trim(self):
+        if len(self._timestamps) > self._maxlen:
+            keep = -self._maxlen
+            del self._timestamps[:keep]
+            del self._data[:keep]
+
+    def _valid_lo(self) -> int:
+        return max(0, len(self._timestamps) - self._maxlen)
 
     def append(self, ts: float, data: Any):
         with self._lock:
             self._timestamps.append(ts)
             self._data.append(data)
+            if len(self._timestamps) > self._maxlen * 2:
+                self._trim()
 
     def latest_ts(self) -> Optional[float]:
         with self._lock:
@@ -130,45 +149,42 @@ class TimestampedBuffer:
         with self._lock:
             if not self._timestamps:
                 raise ValueError("buffer is empty")
-            ts_list = list(self._timestamps)
-            data_list = list(self._data)
+            n = len(self._timestamps)
+            lo = self._valid_lo()
+            idx = bisect.bisect_left(self._timestamps, ts, lo=lo, hi=n)
 
-        idx = bisect.bisect_left(ts_list, ts)
+            if idx == lo:
+                return self._timestamps[lo], self._data[lo]
+            if idx == n:
+                return self._timestamps[-1], self._data[-1]
 
-        if idx == 0:
-            return ts_list[0], data_list[0]
-
-        if idx == len(ts_list):
-            return ts_list[-1], data_list[-1]
-
-        before = ts_list[idx - 1]
-        after = ts_list[idx]
-        if abs(ts - before) <= abs(ts - after):
-            return before, data_list[idx - 1]
-        else:
-            return after, data_list[idx]
+            before = self._timestamps[idx - 1]
+            after = self._timestamps[idx]
+            if abs(ts - before) <= abs(ts - after):
+                return before, self._data[idx - 1]
+            else:
+                return after, self._data[idx]
 
     def first_after(self, ts: float) -> Optional[Tuple[float, Any]]:
         """Return the first entry with timestamp > *ts*, or None."""
         with self._lock:
             if not self._timestamps:
                 return None
-            ts_list = list(self._timestamps)
-            data_list = list(self._data)
-
-        idx = bisect.bisect_right(ts_list, ts)
-        if idx < len(ts_list):
-            return ts_list[idx], data_list[idx]
-        return None
+            n = len(self._timestamps)
+            lo = self._valid_lo()
+            idx = bisect.bisect_right(self._timestamps, ts, lo=lo, hi=n)
+            if idx < n:
+                return self._timestamps[idx], self._data[idx]
+            return None
 
     def count_after(self, ts: float) -> int:
         """Return the number of entries with timestamp > *ts*."""
         with self._lock:
             if not self._timestamps:
                 return 0
-            ts_list = list(self._timestamps)
-
-        return len(ts_list) - bisect.bisect_right(ts_list, ts)
+            n = len(self._timestamps)
+            lo = self._valid_lo()
+            return n - bisect.bisect_right(self._timestamps, ts, lo=lo, hi=n)
 
 
 # ---------------------------------------------------------------------------
@@ -257,8 +273,8 @@ class X1ProController(RobotControllerBase):
 
     Config params:
         sdk_url: x2robot connection URL.
-        state_buffer_size: deque size for state data (default 1000).
-        image_buffer_size: deque size for image data (default 120).
+        state_buffer_size: buffer size for state data (default 1000).
+        image_buffer_size: buffer size for image data (default 120).
         action_buffer_size: max queued actions (default 2000).
     """
 
@@ -420,8 +436,7 @@ class X1ProController(RobotControllerBase):
             ts = _extract_ts(msg)
             if ts is None:
                 continue
-            img = _decode_image(msg)
-            buffer.append(ts, img)
+            buffer.append(ts, bytes(msg.data))
 
     # ------------------------------------------------------------------
     # Execution thread
@@ -442,7 +457,7 @@ class X1ProController(RobotControllerBase):
                 if was_nonempty:
                     logger.warning("Action queue drained")
                     was_nonempty = False
-                time.sleep(0.001)
+                time.sleep(0.002)
                 continue
 
             was_nonempty = True
@@ -485,7 +500,7 @@ class X1ProController(RobotControllerBase):
                 remaining = self._action_queue.count_after(time.time())
                 if remaining <= threshold:
                     return
-                time.sleep(0.0005)
+                time.sleep(0.002)
 
     # ------------------------------------------------------------------
     # Public API
@@ -594,7 +609,8 @@ class X1ProController(RobotControllerBase):
             images = {}
             for i, t in enumerate(abs_image_ts):
                 for name, buf in image_keys.items():
-                    _, img = buf.lookup_nearest(t)
+                    _, img_bytes = buf.lookup_nearest(t)
+                    img = _decode_jpeg_bytes(img_bytes)
                     if i == 0:
                         images[name] = [img]
                     else:
@@ -632,7 +648,7 @@ class X1ProController(RobotControllerBase):
             while not self._stop_event.is_set():
                 if self._action_queue.first_after(time.time()) is None:
                     break
-                time.sleep(0.001)
+                time.sleep(0.002)
 
     def is_idle(self) -> bool:
         """Return True if no actions are scheduled in the future."""
