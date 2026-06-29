@@ -7,4 +7,8 @@ params:
   latency_step: 4
   policy_hz: 20.0
   control_hz: 100.0
+  image_format:
+    size: [224, 224]
+    encoding: jpeg
+    quality: 90
   debug_iterations: 0

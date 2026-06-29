@@ -16,6 +16,7 @@ Observation (timestamped query)::
         slave_state_ts=[-0.1, -0.08, -0.06, -0.04, -0.02, 0.0],
         master_state_ts=[0.0, 0.05, 0.1, 0.15, 0.2],
         image_ts=[0.0],
+        image_format={"size": [224, 224], "encoding": "jpeg", "quality": 90},
         wait_condition={"action_queue_remaining": 0},
     )
 
@@ -25,9 +26,9 @@ Observation (timestamped query)::
             "slave_state": np.ndarray,          # only if slave_state_ts was given
             "master_state": np.ndarray,         # only if master_state_ts was given
             "images": {                         # only if image_ts was given
-                "face_view": np.ndarray,        # (len(image_ts), H, W, 3) uint8
-                "left_wrist_view": np.ndarray,
-                "right_wrist_view": np.ndarray,
+                "face_view": ...,               # see image_format below
+                "left_wrist_view": ...,
+                "right_wrist_view": ...,
             },
         }
 
@@ -35,6 +36,16 @@ Observation (timestamped query)::
     field is not included in the response.  This avoids unnecessary
     data transfer (e.g. omitting ``image_ts`` saves ~0.2s/iter of
     network overhead).
+
+    ``image_format`` controls how images are returned:
+
+        - ``None`` (default): ``np.ndarray`` (N, H, W, 3) uint8 RGB,
+          at native camera resolution.
+        - ``{"encoding": "jpeg", "quality": 90}``: ``list[bytes]`` of
+          JPEG-encoded data, length N.  The caller is responsible for
+          decoding (e.g. via ``robot_bridge.utils.image.decode_jpeg``).
+        - ``{"size": [H, W], "encoding": "jpeg", "quality": 90}``:
+          images are resized to (H, W) before JPEG encoding.
 
     Time bases:
         - ``slave_state_ts`` / ``image_ts``: offsets relative to
@@ -121,6 +132,7 @@ class RobotControllerBase:
         slave_state_ts: Optional[List[float]] = None,
         master_state_ts: Optional[List[float]] = None,
         image_ts: Optional[List[float]] = None,
+        image_format: Optional[Dict[str, Any]] = None,
         wait_condition: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Query observations by timestamp.
@@ -133,6 +145,9 @@ class RobotControllerBase:
                 If None, master_state is not included in the response.
             image_ts: offsets relative to latest state timestamp.
                 If None, images are not included in the response.
+            image_format: if given, controls image encoding and resize.
+                See module docstring for supported options.
+                If None, images are returned as raw ndarray.
             wait_condition: if given, block until the condition is
                 satisfied before querying.  See module docstring for
                 supported conditions.  If None, returns immediately.

@@ -63,6 +63,7 @@ class MockRobotController(RobotControllerBase):
         slave_state_ts: Optional[List[float]] = None,
         master_state_ts: Optional[List[float]] = None,
         image_ts: Optional[List[float]] = None,
+        image_format: Optional[Dict[str, Any]] = None,
         wait_condition: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Generate zero-valued observations matching the configured schema.
@@ -78,6 +79,8 @@ class MockRobotController(RobotControllerBase):
                 ``(len(master_state_ts), ...)``.
             image_ts: if given, returns ``images`` dict where each image
                 has shape ``(len(image_ts), H, W, 3)``.
+            image_format: if given, controls image encoding and resize.
+                See RobotControllerBase docstring for supported options.
             wait_condition: ignored (mock has no execution delay).
 
         Returns:
@@ -104,12 +107,14 @@ class MockRobotController(RobotControllerBase):
         if image_ts is not None:
             n = len(image_ts)
             image_schema = self._obs_schema.get("images", {})
-            images: Dict[str, np.ndarray] = {}
+            images: Dict[str, List[np.ndarray]] = {}
             for name, schema in image_schema.items():
                 if isinstance(schema, dict) and "__type__" in schema:
                     single = generate_from_schema(schema)
-                    images[name] = np.stack([single.copy() for _ in range(n)])
-            result["images"] = images
+                    images[name] = [single.copy() for _ in range(n)]
+
+            from robot_bridge.utils.image import process_images
+            result["images"] = process_images(images, image_format)
 
         return result
 

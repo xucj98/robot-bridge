@@ -88,11 +88,13 @@ def create_robot_server(
                 slave_state_ts = request.get("slave_state_ts")
                 master_state_ts = request.get("master_state_ts")
                 image_ts = request.get("image_ts")
+                image_format = request.get("image_format")
                 wait_condition = request.get("wait_condition")
                 obs = controller.get_obs(
                     slave_state_ts=slave_state_ts,
                     master_state_ts=master_state_ts,
                     image_ts=image_ts,
+                    image_format=image_format,
                     wait_condition=wait_condition,
                 )
                 return {"status": "ok", "obs": obs}

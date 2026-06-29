@@ -493,6 +493,7 @@ class X1ProController(RobotControllerBase):
     def get_obs(self, slave_state_ts: Optional[List[float]] = None,
                 master_state_ts: Optional[List[float]] = None,
                 image_ts: Optional[List[float]] = None,
+                image_format: Optional[Dict[str, Any]] = None,
                 wait_condition: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Query observations by timestamp.
 
@@ -504,6 +505,8 @@ class X1ProController(RobotControllerBase):
                 If None, not included.
             image_ts: offsets relative to latest state timestamp.
                 If None, not included.
+            image_format: if given, controls image encoding and resize.
+                See RobotControllerBase docstring for supported options.
             wait_condition: if given, block until the condition is
                 satisfied before querying.  Supported:
                 {"action_queue_remaining": N} — wait until the number
@@ -514,6 +517,8 @@ class X1ProController(RobotControllerBase):
                 slave_state: (len(slave_state_ts), 14) float32
                 master_state: (len(master_state_ts), 14) float32
                 images: dict of {name: (len(image_ts), H, W, 3) uint8}
+                    or dict of {name: list[bytes]} if image_format
+                    specifies jpeg encoding.
         """
         if wait_condition is not None:
             self._wait(wait_condition)
@@ -595,7 +600,8 @@ class X1ProController(RobotControllerBase):
                     else:
                         images[name].append(img)
 
-            result["images"] = {k: np.stack(v) for k, v in images.items()}
+            from robot_bridge.utils.image import process_images
+            result["images"] = process_images(images, image_format)
 
         return result
 

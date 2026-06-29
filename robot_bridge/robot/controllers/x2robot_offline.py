@@ -200,6 +200,7 @@ class X2RobotOfflineController(RobotControllerBase):
         slave_state_ts: Optional[List[float]] = None,
         master_state_ts: Optional[List[float]] = None,
         image_ts: Optional[List[float]] = None,
+        image_format: Optional[Dict[str, Any]] = None,
         wait_condition: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Query observations by timestamp offset.
@@ -250,7 +251,9 @@ class X2RobotOfflineController(RobotControllerBase):
                 idx = self._frame_at_offset(offset)
                 for name, key in image_keys.items():
                     images[name].append(self._read_image(key, idx))
-            result["images"] = {k: np.stack(v) for k, v in images.items()}
+
+            from robot_bridge.utils.image import process_images
+            result["images"] = process_images(images, image_format)
 
         status = "ep_init" if self._ep_init else "running"
         self._ep_init = False

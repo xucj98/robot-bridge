@@ -43,6 +43,9 @@ class OpenPiSm2SmAsyncScheduler(SchedulerBase):
             future master fetch count, and action skip in process_actions.
         policy_hz: frequency of policy output (Hz).
         control_hz: robot control frequency (Hz).
+        image_format: optional dict controlling image encoding/resize
+            in get_obs requests.  e.g. {"size": [224, 224], "encoding":
+            "jpeg", "quality": 90}.  If None, raw ndarray is returned.
         debug_iterations: Number of iterations before stopping (0 = run forever).
     """
 
@@ -59,6 +62,7 @@ class OpenPiSm2SmAsyncScheduler(SchedulerBase):
         latency_step: int = 0,
         policy_hz: float = 20.0,
         control_hz: float = 100.0,
+        image_format: dict = None,
         debug_iterations: int = 0,
     ):
         self._state_history_size = state_history_size
@@ -68,6 +72,7 @@ class OpenPiSm2SmAsyncScheduler(SchedulerBase):
         self._latency_step = latency_step
         self._policy_hz = policy_hz
         self._control_hz = control_hz
+        self._image_format = image_format
 
         super().__init__(
             policy_url=policy_url,
@@ -100,6 +105,9 @@ class OpenPiSm2SmAsyncScheduler(SchedulerBase):
             "master_state_ts": master_ts,
             "image_ts": [0.0],
         }
+
+        if self._image_format is not None:
+            req["image_format"] = self._image_format
 
         # First iteration: no action queue to wait on
         if not self._first_iter:
@@ -142,6 +150,13 @@ class OpenPiSm2SmAsyncScheduler(SchedulerBase):
             master_seq = master_from_robot[: self._state_seq_len]
 
         images = robot_obs["images"]
+
+        # Decode JPEG if needed
+        if self._image_format is not None and self._image_format.get("encoding") == "jpeg":
+            from robot_bridge.utils.image import decode_jpeg
+            images = {
+                name: decode_jpeg(img_data) for name, img_data in images.items()
+            }
 
         # Build padded state (32-dim)
         state = np.zeros((self._state_seq_len, 32), dtype=np.float32)

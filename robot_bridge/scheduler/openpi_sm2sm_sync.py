@@ -71,6 +71,9 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         move_steps: how many predicted steps to execute per inference.
         policy_hz: frequency of policy output (Hz).
         control_hz: robot control frequency (Hz).
+        image_format: optional dict controlling image encoding/resize
+            in get_obs requests.  e.g. {"size": [224, 224], "encoding":
+            "jpeg", "quality": 90}.  If None, raw ndarray is returned.
         debug_iterations: Number of iterations before stopping (0 = run forever).
         debug_single_step: If True, wait for 'n' keypress before each execute.
     """
@@ -85,6 +88,7 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         move_steps: int = 15,
         policy_hz: float = 20.0,
         control_hz: float = 200.0,
+        image_format: dict = None,
         debug_iterations: int = 0,
         debug_single_step: bool = False,
     ):
@@ -94,6 +98,7 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         self._move_steps = move_steps
         self._policy_hz = policy_hz
         self._control_hz = control_hz
+        self._image_format = image_format
         self._single_step = debug_single_step
 
         super().__init__(
@@ -114,12 +119,15 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         """Build get_obs request with multi-frame slave/master history."""
         dt = self._state_step / self._policy_hz
         history_ts = [-i * dt for i in range(self._state_history_size, 0, -1)] + [0.0]
-        return {
+        req = {
             "cmd": "get_obs",
             "slave_state_ts": history_ts,
             "master_state_ts": history_ts,
             "image_ts": [0.0],
         }
+        if self._image_format is not None:
+            req["image_format"] = self._image_format
+        return req
 
     def build_policy_obs(self, robot_obs: Dict[str, Any]) -> Dict[str, Any]:
         """Build (state_seq_len, 32) state input from robot observation.
@@ -146,6 +154,13 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         )
 
         images = robot_obs["images"]
+
+        # Decode JPEG if needed
+        if self._image_format is not None and self._image_format.get("encoding") == "jpeg":
+            from robot_bridge.utils.image import decode_jpeg
+            images = {
+                name: decode_jpeg(img_data) for name, img_data in images.items()
+            }
 
         # Build padded state (32-dim)
         state = np.zeros((self._state_seq_len, 32), dtype=np.float32)

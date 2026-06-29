@@ -91,7 +91,13 @@ class SchedulerBase:
         }
 
     def build_policy_obs(self, robot_obs: Dict[str, Any]) -> Dict[str, Any]:
-        """Convert robot observation into policy input dict."""
+        """Convert robot observation into policy input dict.
+
+        If the robot server returned JPEG-encoded images (list[bytes]),
+        the subclass is responsible for decoding them back to ndarray
+        via ``robot_bridge.utils.image.decode_jpeg`` before
+        passing to the policy server.
+        """
         raise NotImplementedError
 
     def build_act_request(self, policy_result: Dict[str, Any], robot_obs: Dict[str, Any]) -> Dict[str, Any]:
