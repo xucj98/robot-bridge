@@ -31,28 +31,6 @@ Transport 层的职责是"把 dict 可靠地传到对面"。它不知道哪些 n
 因此 JPEG 编码放在 `robot_bridge/utils/image.py`, 由 controller 显式调用。
 Transport 层只看到 `bytes`, 不关心内容是什么。
 
-### 为什么不放 utils 根目录
-
-`config.py`、`schema.py` 已经是根目录下的工具模块。`image.py` 同类,
-直接平级放置。后续如需视频编码, 加 `robot_bridge/utils/video_codec.py`。
-
-> 注: `config.py` 和 `schema.py` 后续将迁移到 `robot_bridge/utils/` 下,
-> 本次不一起做, 避免不必要的 diff。
-
-### 为什么不新建 VideoStreamTransport
-
-视频编码（H264）是有状态的（参考帧、运动矢量）, 但状态在 encoder/decoder 两侧
-各自维护, 不需要 transport 层参与。现有的 request-response 长连接（WebSocket）
-完全可以承载有状态编码:
-
-```
-Controller (有状态 encoder)          Transport (无状态)         Scheduler (有状态 decoder)
-  frame 0 → encode → bytes ──────►  request 1  ──────►  decode → frame 0
-  frame 1 → encode → bytes ──────►  request 2  ──────►  decode → frame 1
-```
-
-encoder/decoder 状态在两端各自维护, transport 只搬 bytes。不需要新建 transport 实现。
-
 ### Transport 层 `call` 接口的适用性
 
 `call(request) -> response` 天然绑定可靠同步语义。如果未来需要"容忍丢包"的
