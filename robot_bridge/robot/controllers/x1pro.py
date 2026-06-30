@@ -636,12 +636,12 @@ class X1ProController(RobotControllerBase):
         now = time.time()
         last = self._action_queue.latest()
         if last is not None:
-            base = max(now, last[0] + self._dt)
+            base = max(now, last[0])
         else:
             base = now
 
         for i in range(len(arms)):
-            ts = base + i * self._dt
+            ts = base + (i + 1) * self._dt
             self._action_queue.append(ts, arms[i])
 
         if blocking:
