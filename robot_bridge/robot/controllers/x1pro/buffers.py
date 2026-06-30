@@ -1,0 +1,107 @@
+"""Timestamped bounded buffer.
+
+``TimestampedBuffer`` is a bounded buffer of (timestamp, data) pairs
+with bisect-based O(log n) lookup.  Thread-safe for one producer +
+one consumer.
+"""
+
+import bisect
+import logging
+import threading
+from typing import Any, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+
+class TimestampedBuffer:
+    """A bounded buffer of (timestamp, data) pairs with bisect-based lookup.
+
+    Uses plain Python lists internally so that bisect runs in true
+    O(log n) without copying.  Eviction is lazy: the list may grow up
+    to 2x maxlen before being trimmed back.  Queries use bisect's
+    ``lo`` parameter to restrict the search to the last *maxlen*
+    entries, so results are always identical to a strictly-bounded
+    buffer.
+
+    Thread-safe for one producer + one consumer via a lock.
+    """
+
+    def __init__(self, maxlen: int):
+        self._timestamps: list = []
+        self._data: list = []
+        self._maxlen = maxlen
+        self._lock = threading.Lock()
+
+    def _trim(self):
+        if len(self._timestamps) > self._maxlen:
+            keep = -self._maxlen
+            del self._timestamps[:keep]
+            del self._data[:keep]
+
+    def _valid_lo(self) -> int:
+        return max(0, len(self._timestamps) - self._maxlen)
+
+    def append(self, ts: float, data: Any):
+        with self._lock:
+            self._timestamps.append(ts)
+            self._data.append(data)
+            if len(self._timestamps) > self._maxlen * 2:
+                self._trim()
+
+    def latest_ts(self) -> Optional[float]:
+        with self._lock:
+            if not self._timestamps:
+                return None
+            return self._timestamps[-1]
+
+    def latest(self) -> Optional[Tuple[float, Any]]:
+        with self._lock:
+            if not self._timestamps:
+                return None
+            return self._timestamps[-1], self._data[-1]
+
+    def lookup_nearest(self, ts: float) -> Tuple[float, Any]:
+        """Find the entry with timestamp closest to *ts*.
+
+        If *ts* is before/after the buffer range, returns the nearest
+        endpoint (clamping, not error).
+        """
+        with self._lock:
+            if not self._timestamps:
+                raise ValueError("buffer is empty")
+            n = len(self._timestamps)
+            lo = self._valid_lo()
+            idx = bisect.bisect_left(self._timestamps, ts, lo=lo, hi=n)
+
+            if idx == lo:
+                return self._timestamps[lo], self._data[lo]
+            if idx == n:
+                return self._timestamps[-1], self._data[-1]
+
+            before = self._timestamps[idx - 1]
+            after = self._timestamps[idx]
+            if abs(ts - before) <= abs(ts - after):
+                return before, self._data[idx - 1]
+            else:
+                return after, self._data[idx]
+
+    def first_after(self, ts: float) -> Optional[Tuple[float, Any]]:
+        """Return the first entry with timestamp > *ts*, or None."""
+        with self._lock:
+            if not self._timestamps:
+                return None
+            n = len(self._timestamps)
+            lo = self._valid_lo()
+            idx = bisect.bisect_right(self._timestamps, ts, lo=lo, hi=n)
+            if idx < n:
+                return self._timestamps[idx], self._data[idx]
+            return None
+
+    def count_after(self, ts: float) -> int:
+        """Return the number of entries with timestamp > *ts*."""
+        with self._lock:
+            if not self._timestamps:
+                return 0
+            n = len(self._timestamps)
+            lo = self._valid_lo()
+            return n - bisect.bisect_right(self._timestamps, ts, lo=lo, hi=n)

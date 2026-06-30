@@ -96,6 +96,57 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 
 `idle=True` 表示动作队列中没有未来（`ts > now`）的 action。
 
+### `start_recording` — 开始录制
+
+**请求**：
+
+```python
+{
+    "cmd": "start_recording",
+    "episode_name": str,     # 可选，episode 目录名（默认自动生成）
+}
+```
+
+**响应**：
+
+```python
+{"status": "ok", "episode_dir": str}
+```
+
+开始录制一个新 episode。Recorder 在 controller 内部以独立线程运行，按 head camera 帧率采样所有传感器数据，写入 JSON + H264 MP4 文件。录制独立于控制模式（VR 遥操或推理），无需 scheduler 额外干预。
+
+如果 controller 不支持录制（如 MockRobotController），返回错误。
+
+### `stop_recording` — 停止录制
+
+**请求**：
+
+```python
+{"cmd": "stop_recording"}
+```
+
+**响应**：
+
+```python
+{"status": "ok", "episode_dir": str, "frames": int, "duration": float}
+```
+
+停止录制，关闭 ffmpeg 编码器，写入 JSON 文件。返回录制的帧数和时长（秒）。如果当前未在录制，返回 `frames=0, duration=0.0`。
+
+### `is_recording` — 查询录制状态
+
+**请求**：
+
+```python
+{"cmd": "is_recording"}
+```
+
+**响应**：
+
+```python
+{"status": "ok", "recording": bool}
+```
+
 ### 错误响应
 
 ```python
@@ -117,7 +168,12 @@ controller: x1pro
 params:
   sdk_url: x2://192.168.31.174:50051
   control_hz: 100.0
+  recorder:
+    output_dir: /home/xr/recordings
+    fps: 30.0
 ```
+
+`params.recorder` 段可选。如果配置了，controller 会创建内部 Recorder 实例，server 支持 `start_recording` / `stop_recording` 命令。`fps` 应与 camera 采集频率一致（默认 30）。
 
 **`get_obs` 请求示例**：
 
@@ -171,6 +227,39 @@ params:
 ```
 
 每个 action step 的 14 维格式同 `slave_state`：`[left_pose(6), left_gripper(1), right_pose(6), right_gripper(1)]`。
+
+**录制输出格式**：
+
+每个 episode 一个目录，包含：
+
+| 文件 | 说明 |
+|------|------|
+| `data.json` | 所有状态字段（每帧一个 dict），顶层含 `name`、`parse_version`（`robot-bridge-v260630`）、`total`、`fps` |
+| `faceImg.mp4` | 头部相机 H264，1280×720，30fps |
+| `leftImg.mp4` | 左腕相机 H264，640×480，30fps |
+| `rightImg.mp4` | 右腕相机 H264，640×480，30fps |
+
+JSON 每帧字段：
+
+| 字段 | 维度 | 说明 |
+|------|------|------|
+| `timestamp` | 1 | head camera header stamp（秒） |
+| `follow/master_{left,right}_position` | 3 | 末端位置 xyz |
+| `follow/master_{left,right}_rotation` | 3 | 欧拉角（intrinsic xyz） |
+| `follow/master_{left,right}_joint_position` | 7 | arm(6) + gripper(1) 关节角度 |
+| `follow/master_{left,right}_joint_velocity` | 7 | arm(6) + gripper(1) 关节速度 |
+| `follow/master_{left,right}_joint_effort` | 7 | arm(6) + gripper(1) 关节力矩 |
+| `follow/master_{left,right}_gripper` | 1 | 夹爪位置（单值） |
+| `head_rotation` | 2 | [pitch, yaw] |
+| `head_pitch` | 3 | [pos, vel, eff] |
+| `head_yaw` | 3 | [pos, vel, eff] |
+| `lifting_mechanism_position` | 1 | 升降机构位置 |
+| `car_pose_odom_position` | 3 | 底盘里程计位置 |
+| `car_pose_odom_rotation` | 3 | 底盘里程计欧拉角 |
+| `car_pose_odom` | 3 | 相对第一帧的 [Δx, Δy, Δyaw] |
+| `velocity_decomposed_odom` | 3 | [linear.x, linear.y, angular.z] |
+
+注意：master arm 的 joint 数据全部填 0（action queue 只提供末端位姿 + 夹爪）。
 
 > X1 Pro 的具体代码设计和验证结果见 [x1pro-server-design.md](x1pro-server-design.md)。
 

@@ -3,15 +3,20 @@
 Exposes the following commands over the transport layer:
 
 * ``{"cmd": "get_obs", "slave_state_ts": [...], "master_state_ts": [...],
-  "image_ts": [...], "wait_condition": {...}}`` → query observations by
+  "image_ts": [...], "wait_condition": {...}}`` -> query observations by
   timestamp offsets.  All ``*_ts`` parameters are optional; omitted
   fields are not included in the response.
-* ``{"cmd": "execute", "actions": dict, "blocking": bool}`` → push
+* ``{"cmd": "execute", "actions": dict, "blocking": bool}`` -> push
   action sequence to the controller's execution queue.  If
   ``blocking`` is True, waits until all queued actions have been
   executed before returning.  Default False.
-* ``{"cmd": "is_idle"}`` → query whether the controller has finished
+* ``{"cmd": "is_idle"}`` -> query whether the controller has finished
   executing all queued actions.
+* ``{"cmd": "start_recording", "episode_name": str?}`` -> start
+  recording a new episode.  Returns the episode directory path.
+* ``{"cmd": "stop_recording"}`` -> stop recording and finalize files.
+  Returns episode path, frame count, and duration.
+* ``{"cmd": "is_recording"}`` -> query whether recording is in progress.
 
 Actions is a dict of named array sequences, e.g.::
 
@@ -20,9 +25,14 @@ Actions is a dict of named array sequences, e.g.::
         "head": np.ndarray,  # (N, 2)
     }
 
-The controller owns the execution thread and action queue.  The server
-is generic: it works with any ``RobotControllerBase``.  Robot-specific
-logic lives in the controller, not in the server.
+The controller owns the execution thread, action queue, and recorder.
+The server is generic: it works with any ``RobotControllerBase``.
+Robot-specific logic lives in the controller, not in the server.
+
+Recording commands are delegated to the controller's ``start_recording``
+/ ``stop_recording`` / ``is_recording`` methods.  If the controller
+does not support recording (e.g. MockRobotController), those commands
+return an error.
 """
 
 
@@ -110,6 +120,21 @@ def create_robot_server(
 
             if cmd == "is_idle":
                 return {"status": "ok", "idle": controller.is_idle()}
+
+            if cmd == "start_recording":
+                episode_name = request.get("episode_name")
+                record_dir = request.get("record_dir")
+                episode_dir = controller.start_recording(
+                    episode_name=episode_name, record_dir=record_dir,
+                )
+                return {"status": "ok", "episode_dir": episode_dir}
+
+            if cmd == "stop_recording":
+                result = controller.stop_recording()
+                return {"status": "ok", **result}
+
+            if cmd == "is_recording":
+                return {"status": "ok", "recording": controller.is_recording()}
 
             return {"status": "error", "message": f"Unknown cmd: {cmd}"}
 

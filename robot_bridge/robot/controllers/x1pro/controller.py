@@ -1,0 +1,572 @@
+"""X1 Pro controller — wraps the x2robot SDK for the X1 Pro robot.
+
+Uses a multiprocess architecture to avoid Python GIL contention:
+
+  - **Exec process** (``exec_worker``): owns its own SDK connection,
+    receives actions via a multiprocessing.Queue, executes them at
+    scheduled timestamps.  No GIL competition from stream workers.
+
+  - **Stream process** (``stream_worker``): owns its own SDK connection,
+    runs state sensor stream threads (pose, gripper).  State data is sent
+    back to the main process via a multiprocessing.Queue as
+    ``(stream_name, ts, data)`` tuples.
+
+  - **Main process** (this controller): runs a consumer thread that
+    reads state data from the stream queue, plus 3 image stream threads
+    that write JPEG data directly to local buffers (bypassing IPC to
+    avoid large data blocking the queue).  ``get_obs``, recorder, and
+    action queue management all happen here.
+
+Gripper data uses ``time.time()`` as timestamp (no
+``GripperTimestampMatcher``), eliminating 6 matcher threads.
+
+Config params:
+    sdk_url: x2robot connection URL.
+    state_buffer_size: buffer capacity for state data (default 1000).
+    image_buffer_size: buffer capacity for image data (default 120).
+    action_buffer_size: max queued actions (default 2000).
+    recorder: optional dict with ``output_dir`` and ``fps``.
+"""
+
+
+import logging
+import multiprocessing as mp
+import queue as _queue
+import re
+import shlex
+import subprocess
+import threading
+import time
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+import numpy as np
+
+from robot_bridge.robot.controllers.base import RobotControllerBase
+
+from .buffers import TimestampedBuffer
+from .helpers import (
+    decode_jpeg_bytes,
+)
+from .stream_worker import (
+    STREAM_GRIPPER_L,
+    STREAM_GRIPPER_R,
+    STREAM_IMAGE_FACE,
+    STREAM_IMAGE_LEFT,
+    STREAM_IMAGE_RIGHT,
+    STREAM_POSE_L,
+    STREAM_POSE_R,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class X1ProController(RobotControllerBase):
+    """Controller for the X1 Pro robot via x2robot SDK streaming APIs.
+
+    Uses two child processes (exec + stream) to avoid GIL contention.
+
+    Config params:
+        sdk_url: x2robot connection URL.
+        state_buffer_size: buffer size for state data (default 1000).
+        image_buffer_size: buffer size for image data (default 120).
+        action_buffer_size: max queued actions (default 2000).
+        recorder: optional dict with ``output_dir`` and ``fps``.
+    """
+
+    def __init__(self, config: Dict[str, Any]):
+        super().__init__(config)
+        self._config = config
+        sdk_url = config.get("sdk_url", "x2://192.168.31.174:50051")
+        state_buf_size = config.get("state_buffer_size", 1000)
+        image_buf_size = config.get("image_buffer_size", 120)
+        action_buf_size = config.get("action_buffer_size", 2000)
+
+        # --- Local timestamped buffers (populated from stream process) ---
+        self._buffers: Dict[str, TimestampedBuffer] = {
+            STREAM_POSE_L: TimestampedBuffer(state_buf_size),
+            STREAM_POSE_R: TimestampedBuffer(state_buf_size),
+            STREAM_GRIPPER_L: TimestampedBuffer(state_buf_size),
+            STREAM_GRIPPER_R: TimestampedBuffer(state_buf_size),
+            STREAM_IMAGE_FACE: TimestampedBuffer(image_buf_size),
+            STREAM_IMAGE_LEFT: TimestampedBuffer(image_buf_size),
+            STREAM_IMAGE_RIGHT: TimestampedBuffer(image_buf_size),
+        }
+
+        # Convenience aliases
+        self._pose_l = self._buffers[STREAM_POSE_L]
+        self._pose_r = self._buffers[STREAM_POSE_R]
+        self._gripper_l = self._buffers[STREAM_GRIPPER_L]
+        self._gripper_r = self._buffers[STREAM_GRIPPER_R]
+        self._image_face = self._buffers[STREAM_IMAGE_FACE]
+        self._image_left = self._buffers[STREAM_IMAGE_LEFT]
+        self._image_right = self._buffers[STREAM_IMAGE_RIGHT]
+
+        # Action queue (timestamped, for master_state query)
+        self._action_queue = TimestampedBuffer(action_buf_size)
+        self._dt = 1.0 / self.control_hz
+
+        # --- Multiprocess IPC ---
+        ctx = mp.get_context("spawn")
+        self._mp_ctx = ctx
+        self._stream_data_queue: mp.Queue = ctx.Queue()
+        self._action_exec_queue: mp.Queue = ctx.Queue()
+        self._stop_event: mp.Event = ctx.Event()
+        self._stream_ready: mp.Event = ctx.Event()
+        self._exec_ready: mp.Event = ctx.Event()
+
+        # Start stream worker process
+        from .stream_worker import stream_worker_main
+        self._stream_proc = ctx.Process(
+            target=stream_worker_main,
+            args=(sdk_url, self._stream_data_queue, self._stop_event, self._stream_ready),
+            name="stream_worker",
+            daemon=True,
+        )
+        self._stream_proc.start()
+
+        # Start exec worker process
+        from .exec_worker import exec_worker_main
+        self._exec_proc = ctx.Process(
+            target=exec_worker_main,
+            args=(sdk_url, self._action_exec_queue, self._stop_event, self._exec_ready, self.control_hz),
+            name="exec_worker",
+            daemon=True,
+        )
+        self._exec_proc.start()
+
+        # Wait for both processes to be ready
+        timeout = 30.0
+        if not self._stream_ready.wait(timeout):
+            raise RuntimeError("Stream worker did not become ready within %ds" % timeout)
+        if not self._exec_ready.wait(timeout):
+            raise RuntimeError("Exec worker did not become ready within %ds" % timeout)
+        logger.info("Both worker processes ready")
+
+        # Start local consumer thread (reads from stream_data_queue → buffers)
+        self._consumer_stop = threading.Event()
+        self._consumer_thread = threading.Thread(
+            target=self._consume_stream_data, name="stream_consumer", daemon=True
+        )
+        self._consumer_thread.start()
+
+        # Start image stream threads in main process (avoid IPC for large JPEG data)
+        self._local_threads: List[threading.Thread] = []
+        self._local_stop = threading.Event()
+        self._start_image_streams(sdk_url)
+
+        logger.info("X1ProController started (multiprocess mode)")
+
+        # ROS2 bag recording state
+        self._default_record_dir = config.get(
+            "recorder", {}).get("output_dir", "/home/xr/bagfiles/bags")
+        self._recording_proc: Optional[subprocess.Popen] = None
+        self._recording_dir: Optional[str] = None
+        self._recording_start: Optional[float] = None
+
+    # ------------------------------------------------------------------
+    # Stream data consumer (runs in main process)
+    # ------------------------------------------------------------------
+    def _consume_stream_data(self):
+        """Read (stream_name, ts, data) tuples from the queue and append to buffers."""
+        while not self._consumer_stop.is_set():
+            try:
+                item = self._stream_data_queue.get(timeout=0.01)
+            except _queue.Empty:
+                continue
+            if item is None:
+                break
+            stream_name, ts, data = item
+            buf = self._buffers.get(stream_name)
+            if buf is not None:
+                buf.append(ts, data)
+
+    # ------------------------------------------------------------------
+    # Image stream threads (run in main process)
+    # ------------------------------------------------------------------
+    def _start_image_streams(self, sdk_url: str):
+        """Start image stream threads in the main process.
+
+        Image data (JPEG bytes) is written directly to local buffers,
+        bypassing the IPC queue to avoid blocking state data transfer.
+        """
+        from x2robot import connect
+
+        self._image_robot = connect(sdk_url)
+        logger.info("Image streams: connected to %s", sdk_url)
+
+        from .helpers import extract_ts
+
+        def _image_worker(stream, buffer: TimestampedBuffer):
+            try:
+                for msg in stream:
+                    if self._local_stop.is_set():
+                        break
+                    ts = extract_ts(msg)
+                    if ts is None:
+                        continue
+                    buffer.append(ts, bytes(msg.data))
+            except Exception as e:
+                logger.warning("Image stream error: %s", e)
+
+        streams = [
+            ("image_face", self._image_robot.head_camera.get_rgb_video_stream, self._image_face),
+            ("image_left", self._image_robot.left_arm_camera.get_video_stream, self._image_left),
+            ("image_right", self._image_robot.right_arm_camera.get_video_stream, self._image_right),
+        ]
+
+        for name, factory, buf in streams:
+            stream = factory()
+            t = threading.Thread(target=_image_worker, args=(stream, buf), name=name, daemon=True)
+            t.start()
+            self._local_threads.append(t)
+
+        logger.info("Image streams: %d threads started", len(self._local_threads))
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+    def get_obs(self, slave_state_ts: Optional[List[float]] = None,
+                master_state_ts: Optional[List[float]] = None,
+                image_ts: Optional[List[float]] = None,
+                image_format: Optional[Dict[str, Any]] = None,
+                wait_condition: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Query observations by timestamp.
+
+        Args:
+            slave_state_ts: offsets relative to latest state timestamp.
+                e.g. [-0.1, -0.08, ..., 0.0].  If None, not included.
+            master_state_ts: offsets relative to min(latest_ts, queue_end).
+                See RobotControllerBase docstring for the rationale.
+                If None, not included.
+            image_ts: offsets relative to latest state timestamp.
+                If None, not included.
+            image_format: if given, controls image encoding and resize.
+                See RobotControllerBase docstring for supported options.
+            wait_condition: if given, block until the condition is
+                satisfied before querying.  Supported:
+                {"action_queue_remaining": N} — wait until the number
+                of actions with ts > now is <= N.
+
+        Returns:
+            dict with keys:
+                slave_state: (len(slave_state_ts), 14) float32
+                master_state: (len(master_state_ts), 14) float32
+                images: dict of {name: (len(image_ts), H, W, 3) uint8}
+                    or dict of {name: list[bytes]} if image_format
+                    specifies jpeg encoding.
+        """
+        if wait_condition is not None:
+            self._wait(wait_condition)
+
+        # t=0 = latest timestamp that ALL *needed* buffers have reached.
+        def _collect_needed():
+            names = ["pose_l", "pose_r"]
+            ts_list = [self._pose_l.latest_ts(), self._pose_r.latest_ts()]
+            if slave_state_ts is not None or image_ts is not None:
+                ts_list += [self._gripper_l.latest_ts(), self._gripper_r.latest_ts()]
+                names += ["gripper_l", "gripper_r"]
+            if image_ts is not None:
+                ts_list += [self._image_face.latest_ts(), self._image_left.latest_ts(),
+                            self._image_right.latest_ts()]
+                names += ["image_face", "image_left", "image_right"]
+            return names, ts_list
+
+        # Wait for buffers to be populated (stream worker may still be starting)
+        deadline = time.time() + 10.0
+        buffer_names, needed_ts = _collect_needed()
+        while any(t is None for t in needed_ts):
+            if time.time() > deadline:
+                missing = [name for name, ts in zip(buffer_names, needed_ts) if ts is None]
+                raise ValueError(
+                    "Buffers not yet populated after 10s, missing: %s" % ", ".join(missing)
+                )
+            time.sleep(0.05)
+            buffer_names, needed_ts = _collect_needed()
+        latest_ts = min(needed_ts)
+
+        now = time.time()
+        lag_ms = (now - latest_ts) * 1000
+
+        # Per-stream lag for diagnosis
+        stream_lags = {}
+        for name, ts in zip(buffer_names, needed_ts):
+            if ts is not None:
+                stream_lags[name] = round((now - ts) * 1000, 1)
+        # Find the slowest stream (the one determining latest_ts)
+        slowest = max(stream_lags, key=stream_lags.get) if stream_lags else None
+
+        if lag_ms > 100:
+            logger.warning(
+                "OBS LAG: %.1fms (slowest=%s: %.1fms, all=%s)",
+                lag_ms, slowest, stream_lags.get(slowest, 0), stream_lags,
+            )
+        else:
+            logger.debug("OBS LAG: %.1fms (slowest=%s)", lag_ms, slowest)
+
+        result = {}
+
+        # Query slave state
+        if slave_state_ts is not None:
+            abs_slave_ts = [latest_ts + offset for offset in slave_state_ts]
+            slave_states = []
+            for t in abs_slave_ts:
+                _, pose_l = self._pose_l.lookup_nearest(t)
+                _, pose_r = self._pose_r.lookup_nearest(t)
+                _, gripper_l = self._gripper_l.lookup_nearest(t)
+                _, gripper_r = self._gripper_r.lookup_nearest(t)
+
+                slave_state = np.concatenate([
+                    pose_l, [gripper_l],
+                    pose_r, [gripper_r],
+                ]).astype(np.float32)
+                slave_states.append(slave_state)
+
+            result["slave_state"] = np.stack(slave_states)
+
+        # Query master state from action queue.
+        if master_state_ts is not None:
+            queue_end = self._action_queue.latest_ts()
+            if queue_end is not None:
+                master_base = min(latest_ts, queue_end)
+            else:
+                master_base = latest_ts
+            abs_master_ts = [master_base + offset for offset in master_state_ts]
+            master_states = []
+            for t in abs_master_ts:
+                try:
+                    _, master_action = self._action_queue.lookup_nearest(t)
+                    master_states.append(master_action.astype(np.float32))
+                except ValueError:
+                    _, pose_l = self._pose_l.lookup_nearest(latest_ts)
+                    _, pose_r = self._pose_r.lookup_nearest(latest_ts)
+                    _, gripper_l = self._gripper_l.lookup_nearest(latest_ts)
+                    _, gripper_r = self._gripper_r.lookup_nearest(latest_ts)
+                    master_states.append(np.concatenate([
+                        pose_l, [gripper_l],
+                        pose_r, [gripper_r],
+                    ]).astype(np.float32))
+
+            result["master_state"] = np.stack(master_states)
+
+        # Query images
+        if image_ts is not None:
+            abs_image_ts = [latest_ts + offset for offset in image_ts]
+
+            image_keys = {
+                "face_view": self._image_face,
+                "left_wrist_view": self._image_left,
+                "right_wrist_view": self._image_right,
+            }
+
+            images = {}
+            for i, t in enumerate(abs_image_ts):
+                for name, buf in image_keys.items():
+                    _, img_bytes = buf.lookup_nearest(t)
+                    img = decode_jpeg_bytes(img_bytes)
+                    if i == 0:
+                        images[name] = [img]
+                    else:
+                        images[name].append(img)
+
+            from robot_bridge.utils.image import process_images
+            result["images"] = process_images(images, image_format)
+
+        result["obs_lag_ms"] = lag_ms
+        result["stream_lags"] = stream_lags
+        return result
+
+    def execute(self, actions: Dict[str, np.ndarray], blocking: bool = False):
+        """Push an action sequence into the execution queue.
+
+        Timestamps start from the later of (current wall time, last queued
+        action time), spaced by 1/control_hz.
+
+        Args:
+            blocking: if True, wait until all queued actions have been
+                executed before returning.
+        """
+        arms = np.asarray(actions["arms"], dtype=np.float32)
+
+        now = time.time()
+        last = self._action_queue.latest()
+        if last is not None:
+            base = max(now, last[0])
+        else:
+            base = now
+
+        for i in range(len(arms)):
+            ts = base + (i + 1) * self._dt
+            self._action_queue.append(ts, arms[i])
+            self._action_exec_queue.put((ts, arms[i]))
+
+        if blocking:
+            while not self._stop_event.is_set():
+                if self._action_queue.first_after(time.time()) is None:
+                    break
+                time.sleep(0.002)
+
+    def is_idle(self) -> bool:
+        """Return True if no actions are scheduled in the future."""
+        now = time.time()
+        return self._action_queue.first_after(now) is None
+
+    def _wait(self, condition: Dict[str, Any]):
+        """Block until *condition* is satisfied.
+
+        Supported conditions:
+            {"action_queue_remaining": N} — wait until the number of
+            actions with ts > now is <= N.
+        """
+        if "action_queue_remaining" in condition:
+            threshold = int(condition["action_queue_remaining"])
+            while not self._stop_event.is_set():
+                remaining = self._action_queue.count_after(time.time())
+                if remaining <= threshold:
+                    return
+                time.sleep(0.002)
+
+    # ------------------------------------------------------------------
+    # ROS2 bag recording
+    # ------------------------------------------------------------------
+
+    _RECORD_TOPICS = [
+        "/left_arm/end_pose",
+        "/right_arm/end_pose",
+        "/left_gripper/joint_states",
+        "/right_gripper/joint_states",
+        "/left_arm/joint_states",
+        "/right_arm/joint_states",
+        "/head/joint_states",
+        "/lift/joint_states",
+        "/odom",
+        "/camera_head_front/color/image_raw/compressed",
+        "/camera1/usb_cam1/image_raw/image_compressed",
+        "/camera3/usb_cam3/image_raw/image_compressed",
+        "/left_arm_cartesian_controller/pose_cmd",
+        "/right_arm_cartesian_controller/pose_cmd",
+        "/left_gripper_controller/commands",
+        "/right_gripper_controller/commands",
+    ]
+
+    _RECORDER_CONTAINER = "ex001-recorder-1"
+
+    def start_recording(
+        self,
+        episode_name: Optional[str] = None,
+        record_dir: Optional[str] = None,
+    ) -> str:
+        """Start ROS2 bag recording in the recorder container.
+
+        Args:
+            episode_name: Optional name for the episode directory.
+                If None, auto-generates ``episode_YYYYMMDD_HHMMSS``.
+            record_dir: Optional base directory (inside the container).
+                Defaults to ``/home/xr/bagfiles/bags``.
+
+        Returns:
+            The episode directory path.
+        """
+        if self._recording_proc is not None:
+            raise RuntimeError("Recording already in progress")
+
+        if episode_name is None:
+            episode_name = f"episode_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        elif not re.match(r'^[a-zA-Z0-9_\-]+$', episode_name):
+            raise ValueError(
+                "episode_name may only contain alphanumeric, hyphen, and underscore"
+            )
+        if record_dir is None:
+            record_dir = self._default_record_dir
+
+        episode_dir = f"{record_dir}/{episode_name}"
+
+        cmd = [
+            "docker", "exec", self._RECORDER_CONTAINER,
+            "bash", "-c",
+            "source /opt/ros/*/setup.bash 2>/dev/null; "
+            f"exec ros2 bag record -o {shlex.quote(episode_dir)} --topics {' '.join(self._RECORD_TOPICS)}",
+        ]
+        self._recording_proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self._recording_dir = episode_dir
+        self._recording_start = time.time()
+        logger.info("Recording started: %s (pid=%d)", episode_dir, self._recording_proc.pid)
+        return episode_dir
+
+    def stop_recording(self) -> Dict[str, Any]:
+        """Stop ROS2 bag recording and finalize the bag file."""
+        if self._recording_proc is None:
+            return {"episode_dir": None, "duration": 0.0}
+
+        proc = self._recording_proc
+        episode_dir = self._recording_dir
+
+        # docker exec doesn't forward signals to the process inside the
+        # container.  We send SIGINT directly via a second docker exec
+        # so ros2 bag record can write metadata.yaml gracefully.
+        subprocess.run(
+            ["docker", "exec", self._RECORDER_CONTAINER,
+             "bash", "-c", "kill -SIGINT $(pgrep -f 'ros2 bag record') 2>/dev/null"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+        )
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+        self._recording_proc = None
+        self._recording_dir = None
+        duration = time.time() - self._recording_start if self._recording_start else 0.0
+        self._recording_start = None
+        logger.info("Recording stopped: %s", episode_dir)
+        return {"episode_dir": episode_dir, "duration": duration}
+
+    def is_recording(self) -> bool:
+        """Return True if recording is in progress."""
+        return self._recording_proc is not None
+
+    def homing(self):
+        """Send homing command via the exec process's SDK connection."""
+        self._action_exec_queue.put(("homing",))
+
+    def shutdown(self):
+        """Stop all child processes and threads."""
+        # Stop recording if in progress
+        if self._recording_proc is not None:
+            self.stop_recording()
+
+        self._stop_event.set()
+        self._consumer_stop.set()
+        self._local_stop.set()
+
+        # Signal exec worker to stop
+        self._action_exec_queue.put(None)
+        self._stream_data_queue.put(None)
+
+        # Wait for image stream threads
+        for t in self._local_threads:
+            t.join(timeout=2.0)
+
+        # Wait for consumer thread
+        if self._consumer_thread is not None:
+            self._consumer_thread.join(timeout=5.0)
+
+        # Wait for child processes
+        if self._exec_proc is not None:
+            self._exec_proc.join(timeout=5.0)
+        if self._stream_proc is not None:
+            self._stream_proc.join(timeout=5.0)
+
+        # Close main-process SDK connection
+        if hasattr(self, "_image_robot"):
+            try:
+                self._image_robot.close()
+            except Exception:
+                pass
+
+        logger.info("X1ProController shut down")

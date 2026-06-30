@@ -178,5 +178,35 @@ class RobotControllerBase:
         """Return True if all queued actions have been executed."""
         raise NotImplementedError
 
+    def start_recording(self, episode_name=None, record_dir=None) -> str:
+        """Start recording a new episode.  Returns the episode directory path.
+
+        Args:
+            episode_name: Optional name for the episode.  If None,
+                auto-generates ``episode_YYYYMMDD_HHMMSS``.
+            record_dir: Optional directory for the recording.  If None,
+                uses the controller's default.
+
+        Not all controllers support recording.  The default
+        implementation raises ``NotImplementedError``.
+        """
+        raise NotImplementedError("This controller does not support recording")
+
+    def stop_recording(self) -> dict:
+        """Stop recording and finalize files.
+
+        Returns a dict with ``episode_dir`` and ``duration``.
+        Not all controllers support recording.  The default
+        implementation raises ``NotImplementedError``.
+        """
+        raise NotImplementedError("This controller does not support recording")
+
+    def is_recording(self) -> bool:
+        """Return True if recording is in progress.
+
+        Controllers that do not support recording return False.
+        """
+        return False
+
     def homing(self):
         raise NotImplementedError

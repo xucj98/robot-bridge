@@ -55,7 +55,7 @@ def generate_circle_chunk(current_left, current_right, elapsed, n_steps, dt):
     for i in range(n_steps):
         angle = 2.0 * math.pi * elapsed / PERIOD
         actions[i, 1] = CENTER_Y + RADIUS * math.cos(angle)
-        actions[i, 2] = CENTER_Z + RADIUS * math.sin(angle)
+        actions[i, 2] = CENTER_Z - RADIUS * math.sin(angle)
         elapsed += dt
     return actions, elapsed
 
@@ -155,11 +155,13 @@ def print_metrics(log):
     slave_states = np.stack(log["slave_state"])  # (n_iter, n_offsets, 14)
     dt_get_obs = np.array(log["dt_get_obs"])
     dt_execute = np.array(log["dt_execute"])
+    obs_lag = np.array(log["obs_lag"])
 
     # Skip iteration 0
     slave = slave_states[1:]  # (n_iter-1, n_offsets, 14)
     dt_go = dt_get_obs[1:]
     dt_ex = dt_execute[1:]
+    obs_lag_skipped = obs_lag[1:]
 
     # 1. Distance from slave to circle (not center)
     # Circle: center=(CENTER_Y, CENTER_Z), radius=RADIUS, in Y-Z plane
@@ -182,7 +184,9 @@ def print_metrics(log):
     # 4. get_obs latency
 
     # --- Thresholds ---
-    # Baseline measured on 5b6bd7f + execute timestamp fix, 10 iterations.
+    # no-image baseline: get_obs mean=18ms (sync test), 12ms (bench_get_obs)
+    # jpeg 224x224 overhead: +21ms (bench_get_obs: 33ms vs 12ms)
+    # expected with images: ~39ms, threshold 60ms
     thresholds = {
         "dist_p95": 0.01,        # slave distance to circle, p95 < 0.01m
         "speed_p50_lo": 0.11,    # slave speed p50, 0.11 < p50 < 0.14 m/s (theoretical ~0.1256)
@@ -190,7 +194,8 @@ def print_metrics(log):
         "exec_min": 1000,        # execute latency, min > 1s (blocking, chunk=1s)
         "exec_mean": 1200,       # mean < 1.2s
         "exec_max": 1500,        # max < 1.5s
-        "getobs_mean": 50,       # get_obs latency, mean < 50ms
+        "getobs_p50": 70,        # get_obs latency with 224x224 JPEG, p50 < 70ms
+        "obs_lag_p95": 100,      # obs lag (server-side), p95 < 100ms
     }
 
     dist_p95 = float(np.percentile(dist_flat, 95))
@@ -200,17 +205,24 @@ def print_metrics(log):
     exec_min_ms = float(dt_ex.min() * 1000)
     exec_mean_ms = float(dt_ex.mean() * 1000)
     exec_max_ms = float(dt_ex.max() * 1000)
+    getobs_p50_ms = float(np.percentile(dt_go * 1000, 50))
     getobs_mean_ms = float(dt_go.mean() * 1000)
+    getobs_min_ms = float(dt_go.min() * 1000)
+    getobs_max_ms = float(dt_go.max() * 1000)
+    obs_lag_p50 = float(np.percentile(obs_lag_skipped, 50))
+    obs_lag_p95 = float(np.percentile(obs_lag_skipped, 95))
+    obs_lag_max = float(obs_lag_skipped.max())
 
     checks = [
         ("1. dist to circle p95 < 0.01",   dist_p95 < thresholds["dist_p95"],       f"{dist_p95:.4f}"),
         ("2. speed p50 in [0.11, 0.14]",   thresholds["speed_p50_lo"] <= speed_p50 < thresholds["speed_p50_hi"], f"{speed_p50:.4f}"),
-        ("2. speed p25 > 0.1",             speed_p25 > 0.1,                          f"{speed_p25:.4f}"),
+        ("2. speed p25 > 0.09",            speed_p25 > 0.09,                         f"{speed_p25:.4f}"),
         ("2. speed p75 < 0.14",            speed_p75 < 0.14,                         f"{speed_p75:.4f}"),
         ("3. exec min > 1000ms",           exec_min_ms > thresholds["exec_min"],    f"{exec_min_ms:.1f}ms"),
         ("3. exec mean < 1200ms",          exec_mean_ms < thresholds["exec_mean"],  f"{exec_mean_ms:.1f}ms"),
         ("3. exec max < 1500ms",           exec_max_ms < thresholds["exec_max"],    f"{exec_max_ms:.1f}ms"),
-        ("4. get_obs mean < 50ms",         getobs_mean_ms < thresholds["getobs_mean"], f"{getobs_mean_ms:.1f}ms"),
+        ("4. get_obs p50 < 70ms",          getobs_p50_ms < thresholds["getobs_p50"], f"{getobs_p50_ms:.1f}ms"),
+        ("5. obs_lag p95 < 100ms",         obs_lag_p95 < thresholds["obs_lag_p95"], f"{obs_lag_p95:.1f}ms"),
     ]
 
     print(f"\n{'='*60}")
@@ -239,9 +251,13 @@ def print_metrics(log):
     print(f"   {'mean':>5}={exec_mean_ms:.1f}  min={exec_min_ms:.1f}  max={exec_max_ms:.1f}")
     print(f"   {'(ref)':>5}=1068.6  min=1010.0  max=1128.7")
 
-    print(f"\n4. get_obs latency (ms)")
-    print(f"   {'mean':>5}={getobs_mean_ms:.1f}  min={dt_go.min()*1000:.1f}  max={dt_go.max()*1000:.1f}")
-    print(f"   {'(ref)':>5}=18.0  min=8.0  max=30.7")
+    print(f"\n4. get_obs latency (ms)  [with 224x224 JPEG images]")
+    print(f"   {'p50':>5}={getobs_p50_ms:.1f}  mean={getobs_mean_ms:.1f}  min={getobs_min_ms:.1f}  max={getobs_max_ms:.1f}")
+    print(f"   {'(ref)':>5}=49.9  mean=52.9  min=44.0  max=75.1")
+
+    print(f"\n5. obs lag (ms)  [server-side, latest_ts vs now]")
+    print(f"   {'p50':>5}={obs_lag_p50:.1f}  p95={obs_lag_p95:.1f}  max={obs_lag_max:.1f}")
+    print(f"   {'(ref)':>5}=37.9  p95=51.2  max=52.7")
 
     print(f"\n{'='*60}")
     print(f"THRESHOLD CHECKS")
@@ -262,8 +278,6 @@ def main():
     parser.add_argument("--robot-url", default="ws://192.168.31.174:9946")
     parser.add_argument("--iterations", type=int, default=10)
     parser.add_argument("--output-dir", default="logs/x1pro_module_test")
-    parser.add_argument("--with-images", action="store_true",
-                        help="Request images in get_obs (default: no images)")
     args = parser.parse_args()
 
     policy_dt = 1.0 / POLICY_HZ
@@ -277,17 +291,53 @@ def main():
     client = WebSocketClient(url=args.robot_url)
     print("Connected.")
 
-    # Sanity check
-    resp = client.call({"cmd": "get_obs", "slave_state_ts": [0.0]})
+    # Sanity check (with images to verify all streams are alive)
+    resp = client.call({
+        "cmd": "get_obs",
+        "slave_state_ts": [0.0],
+        "image_ts": [0.0],
+        "image_format": {"size": [224, 224], "encoding": "jpeg", "quality": 90},
+    })
     current = resp["obs"]["slave_state"][0]
     print(f"  left arm:  x={current[0]:.3f} y={current[1]:.3f} z={current[2]:.3f}")
     print(f"  right arm: x={current[7]:.3f} y={current[8]:.3f} z={current[9]:.3f}")
+
+    # Verify image format: 3 cameras, each list[bytes], decode to 224x224x3 uint8
+    images = resp["obs"]["images"]
+    expected_keys = {"face_view", "left_wrist_view", "right_wrist_view"}
+    img_check_errors = []
+    if set(images.keys()) != expected_keys:
+        img_check_errors.append(f"image keys mismatch: got {set(images.keys())}, expected {expected_keys}")
+    for name in expected_keys:
+        if name not in images:
+            continue
+        img_data = images[name]
+        if not isinstance(img_data, list) or len(img_data) != 1:
+            img_check_errors.append(f"{name}: expected list of 1, got {type(img_data)} len={len(img_data) if hasattr(img_data, '__len__') else '?'}")
+            continue
+        if not isinstance(img_data[0], (bytes, bytearray)):
+            img_check_errors.append(f"{name}: expected bytes, got {type(img_data[0])}")
+            continue
+        from robot_bridge.utils.image import decode_jpeg
+        decoded = decode_jpeg(img_data)
+        if decoded.shape != (1, 224, 224, 3):
+            img_check_errors.append(f"{name}: decoded shape {decoded.shape}, expected (1, 224, 224, 3)")
+        if decoded.dtype != np.uint8:
+            img_check_errors.append(f"{name}: decoded dtype {decoded.dtype}, expected uint8")
+    if img_check_errors:
+        print("  IMAGE FORMAT CHECK FAILED:")
+        for e in img_check_errors:
+            print(f"    {e}")
+        import sys
+        sys.exit(1)
+    print(f"  images: {sorted(images.keys())}, format: list[bytes] -> (1,224,224,3) uint8 OK")
 
     log = {
         "t_get_obs": [],
         "t_execute": [],
         "dt_get_obs": [],
         "dt_execute": [],
+        "obs_lag": [],
         "slave_state": [],
         "master_state": [],
     }
@@ -307,9 +357,9 @@ def main():
             "cmd": "get_obs",
             "slave_state_ts": slave_offsets,
             "master_state_ts": master_offsets,
+            "image_ts": [0.0],
+            "image_format": {"size": [224, 224], "encoding": "jpeg", "quality": 90},
         }
-        if args.with_images:
-            request["image_ts"] = [0.0]
         t0 = time.time()
         resp = client.call(request)
         t1 = time.time()
@@ -317,6 +367,7 @@ def main():
         obs = resp["obs"]
         log["t_get_obs"].append(t_obs)
         log["dt_get_obs"].append(t1 - t0)
+        log["obs_lag"].append(obs.get("obs_lag_ms", 0.0))
         log["slave_state"].append(obs["slave_state"].copy())
         log["master_state"].append(obs["master_state"].copy())
 

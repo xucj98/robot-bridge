@@ -11,11 +11,11 @@ obviously correct (if slow) and serves as an oracle.
 
 Run with pytest:
 
-    .venv/bin/pytest tests/robot/controllers/test_x1pro.py -v
+    .venv/bin/pytest tests/robot/controllers/x1pro/test_buffers.py -v
 
 Or directly:
 
-    .venv/bin/python tests/robot/controllers/test_x1pro.py
+    .venv/bin/python tests/robot/controllers/x1pro/test_buffers.py
 
 When the internal storage of TimestampedBuffer is changed (e.g. deque
 -> list, ring buffer, etc.), the differential test ensures the new
@@ -31,10 +31,10 @@ import time
 from collections import deque
 from typing import Any, Optional, Tuple
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
 sys.path.insert(0, PROJECT_ROOT)
 
-from robot_bridge.robot.controllers.x1pro import TimestampedBuffer
+from robot_bridge.robot.controllers.x1pro.buffers import TimestampedBuffer
 
 
 # ---------------------------------------------------------------------------
