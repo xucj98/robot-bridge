@@ -14,6 +14,8 @@
 | `scripts/bench/x2robot-x1pro-sdk-stream/bench_ts_alignment.py` | 验证不同数据源的 SDK 时间戳是否在同一时钟轴上, 测量跨源时间偏移 |
 | `scripts/bench/x2robot-x1pro-sdk-stream/bench_gripper_ts_matching_2t.py` | 两线程方案的夹爪时间戳配对测试 (pose 队列 + gripper 队列, gripper 线程内 drain) |
 | `scripts/bench/x2robot-x1pro-sdk-stream/bench_gripper_ts_matching_3t.py` | 三线程方案的夹爪时间戳配对测试 (pose producer + gripper producer + matcher, 最终采用) |
+| `scripts/bench/x2robot-x1pro-sdk-stream/bench_all_streams_stress.py` | stream 并发压力测试, 支持 `--level all` (14 stream) 和 `--level minimal` (7 stream) |
+| `scripts/bench/x2robot-x1pro-sdk-stream/bench_poll_all.py` | 单次 poll (非 stream) 压力测试, 所有数据源以指定频率轮询 |
 
 运行方式:
 
@@ -129,7 +131,7 @@ ts = float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) / 1e9
 **所有数据源的 SDK 时间戳在同一时钟轴上, 可以安全地跨源按时间戳查询对齐。**
 头部相机的 16ms 偏移是固定偏置, 对于 20Hz policy (50ms 间隔) 可以接受。
 
-## 3. 夹爪时间戳配对方案
+## 3. 夹爪时间戳配对方案 （已舍弃， 改为记录数据到达时间， 以减少系统的复杂度和CPU消耗， 之前验证过 OFFSET = WALL - SDK 只有 ~2ms， 可以接受）
 
 **脚本**: `bench_gripper_ts_matching_2t.py`, `bench_gripper_ts_matching_3t.py`
 **条件**: 三线程方案 50 秒 (12500 帧), 两线程方案 5 秒 (1249 帧)
@@ -211,17 +213,128 @@ matcher 线程在两个队列都非空时才配对, 否则通过 `Condition.wait
 wait 会被 pose/gripper producer 的 `notify()` 唤醒, 也会每 1ms 超时唤醒一次检查队列状态。
 实测中 deficit 极其罕见 (50 秒内 0-2 次), 且等待都在一个帧周期 (~4ms) 内完成。
 
-## 4. 设计决策总结
+## 4. 并发压力测试：stream 全开 vs minimal vs poll
+
+### 背景
+
+为支持 recorder 功能, 需要同时订阅 14 路 stream (pose × 2, gripper × 2, joint × 2, joint_gripper × 2, head, lift, odom, image × 3)。
+之前的基准测试 (第 1-3 节) 都是逐个 stream 或少量 stream 同时运行, 未测试全开的场景。
+
+### 测试脚本
+
+| 脚本 | 用途 |
+|------|------|
+| `bench_all_streams_stress.py` | stream 全开压力测试, 支持 `--level all` (14 stream) 和 `--level minimal` (7 stream: 3 image + 2 pose + 2 gripper) |
+| `bench_poll_all.py` | 单次 poll (非 stream) 压力测试, 所有数据源以 60Hz 轮询 |
+
+### 4.1 stream minimal (7 路) — 正常
+
+单连接, 7 个线程, 同时运行 pose_l, pose_r, gripper_l, gripper_r, image_face, image_left, image_right。
+
+**本机运行 (连接 x2://192.168.31.174:50051):**
+
+| Stream | FPS | wall_intvl p95 | wall_offset p95 |
+|--------|----:|---------------:|----------------:|
+| pose_l | 250 | 12.5ms | -0.8ms |
+| pose_r | 250 | 11.1ms | -4.1ms |
+| gripper_l | 250 | 11.1ms | — |
+| gripper_r | 250 | 11.4ms | — |
+| image_face | 30 | 47.0ms | 24.8ms |
+| image_left | 30 | 71.7ms | 57.6ms |
+| image_right | 30 | 44.3ms | 0.4ms |
+
+**机器人上运行 (x2://127.0.0.1:50051), 3 轮交替测试:**
+
+| 轮次 | pose_l | pose_r | gripper_l | gripper_r | image |
+|------|--------|--------|-----------|-----------|-------|
+| 1 | 250 | 250 | 250 | 48 | 30 |
+| 2 | 250 | 250 | 250 | 65 | 30 |
+| 3 | 250 | 250 | 250 | 250 | 30 |
+
+minimal 集合基本稳定, gripper_r 偶有抖动但能恢复。
+
+### 4.2 stream all (14 路) — 严重退化
+
+单连接, 14 个线程, 全部 stream 同时运行。
+
+**本机运行:**
+
+| Stream | 期望 FPS | 实际 FPS | 状态 |
+|--------|---------|---------|------|
+| pose_l | 250 | 250 | ✅ |
+| pose_r | 250 | 250 | ✅ |
+| gripper_l | 250 | 250 | ✅ |
+| gripper_r | 250 | **9** | ❌ |
+| joint_l | 250 | 250 | ✅ |
+| joint_r | 250 | 250 | ✅ |
+| joint_gripper_l | 250 | **23** | ❌ |
+| joint_gripper_r | 250 | 250 | ✅ |
+| head | 50 | **17** | ❌ |
+| lift | 250 | 250 | ✅ |
+| odom | 50 | 50 | ✅ |
+| image_face | 30 | 30 | ✅ |
+| image_left | 30 | 30 | ✅ |
+| image_right | 30 | **14** | ❌ |
+
+本机运行有 4 个 stream 退化 (gripper_r, joint_gripper_l, head, image_right)。
+
+**机器人上运行, 3 轮交替 (minimal → all → minimal → all → minimal → all):**
+
+| 轮次 | all 退化的 stream | 退化 FPS 范围 | minimal 是否恢复 |
+|------|------------------|-------------|----------------|
+| 1 | pose_r, gripper_r, jg_r | 12-14Hz | ✅ |
+| 2 | pose_r, gripper_l, gripper_r, jg_l, jg_r, image_right | 7-19Hz | ✅ |
+| 3 | pose_l, pose_r, gripper_l, jg_l | 15-28Hz | ✅ |
+
+关键发现:
+1. **每次 all 之后 minimal 仍能恢复** — 不是永久性损坏, 是并发压力导致的退化
+2. **退化 stream 不固定** — 每次哪个 stream 退化是随机的
+3. **机器上退化比本机严重** — 14 stream 全开时机器人 CPU 负载过高
+
+### 4.3 poll 方式 (非 stream) — 不可行
+
+单次 `get_*()` 轮询, 12 个数据源各 60Hz, 单连接。
+
+| 数据源 | 目标 Hz | 实际 FPS | call_time p50 | 错误 |
+|--------|--------|---------|--------------|------|
+| pose_l | 60 | 45 | 1.7ms | "No recent data" |
+| gripper_l | 60 | **14** | **55ms** | — |
+| head | 60 | **15** | **58ms** | — |
+| lift | 60 | **12** | **67ms** | — |
+| image_face | 60 | **14** | **51ms** | — |
+| image_right | 60 | **14** | **64ms** | — |
+
+poll 方式的问题:
+1. **call_time 过高**: gripper/head/lift/odom/image 的单次调用耗时 50-67ms, 远超 60Hz 间隔 (16.7ms)
+2. **大量 "No recent data" 错误**: pose/joint 频繁报错, SDK 内部缓存机制不适合高频 poll
+3. **无法满足 recorder 60Hz 需求**: 实际只能达到 12-15Hz
+
+### 4.4 结论
+
+1. **stream 优于 poll**: stream 是推送模式, 数据准备好就推; poll 是请求-响应, 每次有 RPC 开销且受 SDK 缓存限制
+2. **7 stream (minimal) 稳定可用**: pose + gripper + image 的组合在机器上和本机都能稳定运行
+3. **14 stream (all) 不可靠**: 机器上 CPU 负载过高, SDK 内部线程被饿化, 部分 stream 退化到 7-28Hz
+4. **SDK 无法调整 stream 频率**: `get_*_stream()` 接口只有 `timeout` 参数, 不支持降频
+5. **recorder 的额外 stream (joint/head/lift/odom) 不能与运行时 stream 同时常开** — 需要按需订阅或使用独立连接
+
+## 5. 设计决策总结
 
 基于以上测试结果, robot server 的设计决策如下:
 
-### 4.1 使用流式 API 而非 poll API
+### 5.1 使用流式 API 而非 poll API
 
 - 流式 API 提供连续的高频数据 (250Hz state, 30Hz image)
-- poll API 每次调用有 RPC 往返延迟, 无法满足高频采集需求
+- poll API 每次调用有 RPC 往返延迟 (50-67ms for gripper/head/lift/image), 无法满足高频采集需求
+- poll API 在高频并发调用时报 "No recent data" 错误
 - 流式 API 的 SDK 时间戳更稳定 (std ~0.08ms vs wall time ~0.41ms)
 
-### 4.2 环形缓冲区容量
+### 5.2 stream 并发上限
+
+- 7 stream (minimal: pose × 2 + gripper × 2 + image × 3) 稳定可用
+- 14 stream (all) 在机器上会导致部分 stream 退化 (7-28Hz), 不可靠
+- recorder 的额外 stream (joint/head/lift/odom) 不应与运行时 stream 共用连接常开
+
+### 5.3 缓冲区容量
 
 | 数据类型 | 频率 | 缓冲区容量 | 时间跨度 |
 |----------|-----:|-----------:|---------:|
@@ -230,13 +343,13 @@ wait 会被 pose/gripper producer 的 `notify()` 唤醒, 也会每 1ms 超时唤
 
 4 秒的历史数据足以覆盖 policy 所需的 state history (通常 < 1 秒)。
 
-### 4.3 夹爪时间戳: 三线程 FIFO 配对
+### 5.4 夹爪时间戳: 三线程 FIFO 配对（已舍弃）
 
 - 每侧 (left/right) 独立的三线程: pose ts producer + gripper producer + matcher
 - FIFO 配对, 用 pose 的 SDK 时间戳作为夹爪的时间戳
 - 左右分开, 各自的 pose stream 给各自的 gripper 打戳
 
-### 4.4 get_obs 接口: 按时间戳查询
+### 5.5 get_obs 接口: 按时间戳查询
 
 ```python
 controller.get_obs(
@@ -250,7 +363,7 @@ controller.get_obs(
 - 请求超出缓冲区范围时报错 (不静默 clamp)
 - 返回格式统一: `slave_state` (N, 14), `images[key]` (N, H, W, 3), 即使 N=1 也带时间维度
 
-### 4.5 ActionExecutor: 绝对时间对齐
+### 5.6 ActionExecutor: 绝对时间对齐
 
 修复了原有 ActionExecutor 的定时问题: `time.sleep(self._dt)` 改为
 `time.sleep(remaining)`, 其中 `remaining = self._dt - elapsed`。
