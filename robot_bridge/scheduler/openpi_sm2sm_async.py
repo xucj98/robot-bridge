@@ -26,6 +26,7 @@ import numpy as np
 
 from robot_bridge.scheduler.base import SchedulerBase
 from robot_bridge.scheduler.openpi_sm2sm_sync import interpolate_actions
+from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,10 @@ class OpenPiSm2SmAsyncScheduler(SchedulerBase):
             "state_history_size=%d, state_future_size=%d, latency_step=%d, interpolate_factor=%d",
             self._state_history_size, self._state_future_size, self._latency_step, self._interpolate_factor,
         )
+
+    def setup_keyboard_handlers(self, kl: KeyboardListener):
+        kl.register("r", self._toggle_recording)
+        logger.info("Keyboard: r=record")
 
     def build_obs_request(self) -> Dict[str, Any]:
         """Build get_obs request with wait_condition for async mode."""

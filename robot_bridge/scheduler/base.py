@@ -10,9 +10,10 @@ robot server.  It runs a loop:
   5. execute  → robot_server
   6. repeat
 
-The base class handles the transport connections, the main loop, and
-logging.  Subclasses implement the policy-specific logic: how to build
-the obs request, the policy input, and the execute request.
+The base class handles the transport connections, the main loop,
+keyboard listener lifecycle, and logging.  Subclasses implement the
+policy-specific logic: how to build the obs request, the policy input,
+and the execute request.
 
 Subclass interface::
 
@@ -30,15 +31,22 @@ Subclass interface::
     def build_act_request(self, policy_result: dict, robot_obs: dict) -> dict
         Build the ``execute`` request dict from policy output, including
         ``actions`` and ``blocking``.
+
+    def setup_keyboard_handlers(self, kl: KeyboardListener)
+        Register key bindings on the keyboard listener.  Default does
+        nothing.  Override to add interactive controls (e.g. single-step,
+        recording toggle).
 """
 
 import logging
+import threading
 import time
 from typing import Any, Dict
 
 import numpy as np
 
 from robot_bridge.transport.websocket import WebSocketClient
+from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +70,8 @@ class SchedulerBase:
 
         self._policy_client = WebSocketClient(url=policy_url)
         self._robot_client = WebSocketClient(url=robot_url)
+
+        self._keyboard: KeyboardListener | None = None
 
         logger.info(
             "Connected to policy_server (%s) and robot_server (%s)",
@@ -112,11 +122,82 @@ class SchedulerBase:
         """
         raise NotImplementedError
 
+    def setup_keyboard_handlers(self, kl: KeyboardListener):
+        """Register key bindings on the keyboard listener.
+
+        Default does nothing.  Override in subclass to add interactive
+        controls such as single-step toggle, recording toggle, etc.
+        """
+        pass
+
+    # ------------------------------------------------------------------
+    # Recording helpers (used by subclass keyboard handlers)
+    # ------------------------------------------------------------------
+    def _toggle_recording(self):
+        """Toggle recording on the robot server.
+
+        Runs start/stop_recording in a background thread so the
+        scheduler loop is not blocked (stop_recording can take ~10s).
+        Uses a lock to prevent concurrent toggles.
+        """
+        if not hasattr(self, "_recording"):
+            self._recording = False
+            self._recording_lock = threading.Lock()
+
+        with self._recording_lock:
+            if not self._recording:
+                self._recording = True
+                threading.Thread(
+                    target=self._do_start_recording, daemon=True
+                ).start()
+            else:
+                self._recording = False
+                threading.Thread(
+                    target=self._do_stop_recording, daemon=True
+                ).start()
+
+    def _do_start_recording(self):
+        try:
+            resp = self._robot_client.call({"cmd": "start_recording"})
+            if resp.get("status") == "ok":
+                logger.info("Recording started: %s", resp.get("episode_dir"))
+            else:
+                logger.error("start_recording failed: %s", resp)
+                with self._recording_lock:
+                    self._recording = False
+        except Exception:
+            logger.exception("start_recording error")
+            with self._recording_lock:
+                self._recording = False
+
+    def _do_stop_recording(self):
+        try:
+            resp = self._robot_client.call({"cmd": "stop_recording"})
+            if resp.get("status") == "ok":
+                logger.info(
+                    "Recording stopped: dir=%s duration=%.1fs",
+                    resp.get("episode_dir"), resp.get("duration", 0),
+                )
+            else:
+                logger.error("stop_recording failed: %s", resp)
+        except Exception:
+            logger.exception("stop_recording error")
+
+    def _is_recording(self):
+        if not hasattr(self, "_recording"):
+            return False
+        return self._recording
+
     # ------------------------------------------------------------------
     # Main loop
     # ------------------------------------------------------------------
     def run(self):
         iteration = 0
+
+        # Start keyboard listener
+        self._keyboard = KeyboardListener()
+        self.setup_keyboard_handlers(self._keyboard)
+        self._keyboard.start()
 
         logger.info("Starting scheduler loop")
 
@@ -171,7 +252,7 @@ class SchedulerBase:
 
                 iteration += 1
                 elapsed = time.time() - t0
-                logger.info(
+                logger.debug(
                     "iter=%d  obs=%.3fs  infer=%.3fs  exec=%.3fs  total=%.3fs  shape=%s",
                     iteration,
                     t_obs_end - t_obs,
@@ -188,6 +269,19 @@ class SchedulerBase:
         except KeyboardInterrupt:
             logger.info("Interrupted by user.")
         finally:
+            # Stop keyboard listener
+            if self._keyboard is not None:
+                self._keyboard.stop()
+            # Stop recording if still active
+            if self._is_recording():
+                logger.info("Stopping recording before shutdown...")
+                with self._recording_lock:
+                    self._recording = False
+                try:
+                    resp = self._robot_client.call({"cmd": "stop_recording"})
+                    logger.info("Recording stopped: %s", resp.get("episode_dir"))
+                except Exception:
+                    logger.exception("Error stopping recording")
             self._robot_client.close()
             self._policy_client.close()
             logger.info("Scheduler stopped.")

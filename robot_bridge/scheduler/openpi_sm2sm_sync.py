@@ -8,15 +8,23 @@ Sync mode: execute(blocking=True) waits for each action chunk to finish
 before querying the next observation.  There is no pipeline latency, so
 all future master states are padded (inpainting).  An async scheduler
 with latency_step support will be implemented separately.
+
+Interactive keyboard control (terminal only):
+  s      — toggle single-step mode (wait for Enter before each execute)
+  Enter  — confirm next step when in single-step mode
+  r      — toggle recording (start / stop).  stop_recording runs in a
+           background thread so the scheduler loop keeps running.
 """
 
 import logging
+import threading
 from typing import Any, Dict
 
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
 from robot_bridge.scheduler.base import SchedulerBase
+from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +83,6 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
             in get_obs requests.  e.g. {"size": [224, 224], "encoding":
             "jpeg", "quality": 90}.  If None, raw ndarray is returned.
         debug_iterations: Number of iterations before stopping (0 = run forever).
-        debug_single_step: If True, wait for 'n' keypress before each execute.
     """
 
     def __init__(
@@ -90,7 +97,7 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         control_hz: float = 200.0,
         image_format: dict = None,
         debug_iterations: int = 0,
-        debug_single_step: bool = False,
+        **kwargs,
     ):
         self._state_history_size = state_history_size
         self._state_future_size = state_future_size
@@ -99,7 +106,10 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         self._policy_hz = policy_hz
         self._control_hz = control_hz
         self._image_format = image_format
-        self._single_step = debug_single_step
+
+        # Interactive state
+        self._single_step = False
+        self._step_event = threading.Event()
 
         super().__init__(
             policy_url=policy_url,
@@ -115,6 +125,29 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
             self._state_history_size, self._state_future_size, self._interpolate_factor,
         )
 
+    # ------------------------------------------------------------------
+    # Keyboard interaction
+    # ------------------------------------------------------------------
+    def setup_keyboard_handlers(self, kl: KeyboardListener):
+        kl.register("s", self._on_key_s)
+        kl.register("enter", self._on_key_enter)
+        kl.register("r", self._toggle_recording)
+        logger.info("Keyboard: s=single-step, Enter=next step, r=record")
+
+    def _on_key_s(self):
+        self._single_step = not self._single_step
+        if self._single_step:
+            logger.info("Single-step ON — press Enter to execute each step")
+        else:
+            logger.info("Single-step OFF — continuous execution")
+            self._step_event.set()
+
+    def _on_key_enter(self):
+        self._step_event.set()
+
+    # ------------------------------------------------------------------
+    # Build requests (subclass interface)
+    # ------------------------------------------------------------------
     def build_obs_request(self) -> Dict[str, Any]:
         """Build get_obs request with multi-frame slave/master history."""
         dt = self._state_step / self._policy_hz
@@ -213,6 +246,7 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
 
         if self._single_step:
             logger.info("Single-step: press Enter to execute")
-            input()
+            self._step_event.clear()
+            self._step_event.wait()
 
         return {"cmd": "execute", "actions": {"arms": exec_actions}, "blocking": True}

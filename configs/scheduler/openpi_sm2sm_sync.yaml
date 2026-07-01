@@ -11,4 +11,3 @@ params:
     encoding: jpeg
     quality: 90
   debug_iterations: 0
-  debug_single_step: false

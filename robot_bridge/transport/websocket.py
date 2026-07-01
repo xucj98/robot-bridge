@@ -6,6 +6,7 @@ ndarray packing from ``robot_bridge.transport.base``).
 
 
 import logging
+import threading
 import time
 from typing import Any, Callable, Dict
 
@@ -84,6 +85,7 @@ class WebSocketClient(TransportClient):
         self._url = url
         self._timeout = timeout
         self._ws = None
+        self._lock = threading.Lock()
         self._connect()
 
     def _connect(self):
@@ -110,13 +112,15 @@ class WebSocketClient(TransportClient):
 
     def call(self, request: Dict[str, Any]) -> Dict[str, Any]:
         data = packb(request)
-        self._ws.send(data)
-        raw = self._ws.recv(timeout=self._timeout)
+        with self._lock:
+            self._ws.send(data)
+            raw = self._ws.recv(timeout=self._timeout)
         if isinstance(raw, str):
             raise RuntimeError(f"Server error: {raw}")
         return unpackb(raw)
 
     def close(self):
         if self._ws is not None:
-            self._ws.close()
-            self._ws = None
+            with self._lock:
+                self._ws.close()
+                self._ws = None
