@@ -1,0 +1,5 @@
+controller: x1pro_master
+params:
+  sdk_url: x2://127.0.0.1:50051
+  control_hz: 100.0
+  align_rate_hz: 200.0

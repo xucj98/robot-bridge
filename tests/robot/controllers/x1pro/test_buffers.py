@@ -248,6 +248,141 @@ def test_overflow_evicts_old_entries():
 
 
 # ---------------------------------------------------------------------------
+# insert (sorted, for out-of-order UDP packets)
+# ---------------------------------------------------------------------------
+
+def test_insert_maintains_sorted_order():
+    """insert should place items at the correct sorted position."""
+    buf = TimestampedBuffer(maxlen=100)
+    buf.insert(3.0, "c")
+    buf.insert(1.0, "a")
+    buf.insert(2.0, "b")
+
+    assert buf.latest() == (3.0, "c")
+    assert buf.lookup_nearest(1.5) == (1.0, "a")
+    assert buf.lookup_nearest(2.5) == (2.0, "b")
+
+
+def test_insert_out_of_order_queries():
+    """Queries on out-of-order inserted data should return correct results."""
+    buf = TimestampedBuffer(maxlen=100)
+    buf.insert(1.0, "a")
+    buf.insert(3.0, "c")
+    buf.insert(2.0, "b")  # out of order
+
+    assert buf.last_at_or_before(2.5) == (2.0, "b")
+    assert buf.last_at_or_before(1.5) == (1.0, "a")
+    assert buf.last_at_or_before(0.5) is None
+    assert buf.last_at_or_before(3.0) == (3.0, "c")
+
+    assert buf.first_strictly_after(2.0) == (3.0, "c")
+    assert buf.first_strictly_after(1.0) == (2.0, "b")
+    assert buf.first_strictly_after(3.0) is None
+
+
+def test_last_at_or_before_empty():
+    buf = TimestampedBuffer(maxlen=10)
+    assert buf.last_at_or_before(0.0) is None
+
+
+def test_last_at_or_before_single():
+    buf = TimestampedBuffer(maxlen=10)
+    buf.insert(1.0, "a")
+    assert buf.last_at_or_before(1.0) == (1.0, "a")
+    assert buf.last_at_or_before(0.5) is None
+    assert buf.last_at_or_before(1.5) == (1.0, "a")
+
+
+def test_last_at_or_before_duplicate_ts():
+    buf = TimestampedBuffer(maxlen=10)
+    buf.insert(1.0, "a")
+    buf.insert(1.0, "b")
+    assert buf.last_at_or_before(1.0) == (1.0, "b")
+
+
+def test_first_strictly_after_empty():
+    buf = TimestampedBuffer(maxlen=10)
+    assert buf.first_strictly_after(0.0) is None
+
+
+def test_first_strictly_after_duplicate_ts():
+    buf = TimestampedBuffer(maxlen=10)
+    buf.insert(1.0, "a")
+    buf.insert(1.0, "b")
+    assert buf.first_strictly_after(1.0) is None
+
+
+def test_insert_overflow():
+    maxlen = 5
+    buf = TimestampedBuffer(maxlen=maxlen)
+    for i in range(maxlen + 3):
+        buf.insert(float(i), i)
+
+    assert buf.latest() == (float(maxlen + 2), maxlen + 2)
+    assert buf.lookup_nearest(-1.0) == (3.0, 3)
+    assert buf.count_after(-1.0) == maxlen
+
+
+# ---------------------------------------------------------------------------
+# Differential test for insert (out-of-order)
+# ---------------------------------------------------------------------------
+
+def test_differential_insert():
+    """Fuzz: random out-of-order insert + query, compare insert vs append+sort."""
+    random.seed(999)
+    maxlen = 50
+
+    buf_insert = TimestampedBuffer(maxlen)
+
+    # Reference: always append in sorted order
+    ref_ts: list = []
+    ref_data: list = []
+
+    ts = 0.0
+    for step in range(5000):
+        if random.random() < 0.4:
+            ts += random.uniform(0.001, 0.1)
+            data = random.randint(0, 9999)
+
+            # Insert into buf_insert (may be out of order)
+            buf_insert.insert(ts, data)
+
+            # Insert into ref (maintain sorted)
+            idx = bisect.bisect_right(ref_ts, ts)
+            ref_ts.insert(idx, ts)
+            ref_data.insert(idx, data)
+
+            # Trim ref
+            if len(ref_ts) > maxlen:
+                ref_ts = ref_ts[-maxlen:]
+                ref_data = ref_data[-maxlen:]
+        else:
+            if not ref_ts:
+                continue
+            query_ts = random.uniform(-1.0, ts + 1.0)
+
+            r_before = None
+            for i in range(len(ref_ts) - 1, -1, -1):
+                if ref_ts[i] <= query_ts:
+                    r_before = (ref_ts[i], ref_data[i])
+                    break
+
+            r_after = None
+            for i in range(len(ref_ts)):
+                if ref_ts[i] > query_ts:
+                    r_after = (ref_ts[i], ref_data[i])
+                    break
+
+            n_before = buf_insert.last_at_or_before(query_ts)
+            n_after = buf_insert.first_strictly_after(query_ts)
+
+            assert n_before == r_before, \
+                f"last_at_or_before({query_ts}) mismatch at step {step}: {n_before} vs {r_before}"
+            assert n_after == r_after, \
+                f"first_strictly_after({query_ts}) mismatch at step {step}: {n_after} vs {r_after}"
+
+
+# ---------------------------------------------------------------------------
 # Differential test
 # ---------------------------------------------------------------------------
 
@@ -391,6 +526,21 @@ def main():
         fn()
         print(f"  {name}: PASS")
 
+    print("\n=== insert (sorted) tests ===")
+    insert_tests = [
+        ("test_insert_maintains_sorted_order", test_insert_maintains_sorted_order),
+        ("test_insert_out_of_order_queries", test_insert_out_of_order_queries),
+        ("test_last_at_or_before_empty", test_last_at_or_before_empty),
+        ("test_last_at_or_before_single", test_last_at_or_before_single),
+        ("test_last_at_or_before_duplicate_ts", test_last_at_or_before_duplicate_ts),
+        ("test_first_strictly_after_empty", test_first_strictly_after_empty),
+        ("test_first_strictly_after_duplicate_ts", test_first_strictly_after_duplicate_ts),
+        ("test_insert_overflow", test_insert_overflow),
+    ]
+    for name, fn in insert_tests:
+        fn()
+        print(f"  {name}: PASS")
+
     print("\n=== Differential tests ===")
     test_differential()
     print("  test_differential: PASS")
@@ -400,6 +550,9 @@ def main():
 
     test_differential_duplicate_ts()
     print("  test_differential_duplicate_ts (8000 ops): PASS")
+
+    test_differential_insert()
+    print("  test_differential_insert (5000 ops, out-of-order): PASS")
 
     print("\nAll tests passed!")
 

@@ -1,0 +1,16 @@
+scheduler: openpi_sm2sm_async_takeover
+params:
+  state_history_size: 3
+  state_future_size: 4
+  state_step: 1
+  move_steps: 15
+  latency_step: 4
+  policy_hz: 20.0
+  control_hz: 100.0
+  image_format:
+    size: [224, 224]
+    encoding: jpeg
+    quality: 90
+  debug_iterations: 0
+  slave_udp_port: 9947
+  master_udp_port: 9950

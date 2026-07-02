@@ -45,6 +45,7 @@ import numpy as np
 from robot_bridge.robot.controllers.base import RobotControllerBase
 
 from .buffers import TimestampedBuffer
+from .delay_estimator import DelayEstimator
 from .helpers import (
     decode_jpeg_bytes,
 )
@@ -105,6 +106,12 @@ class X1ProController(RobotControllerBase):
         # Action queue (timestamped, for master_state query)
         self._action_queue = TimestampedBuffer(action_buf_size)
         self._dt = 1.0 / self.control_hz
+
+        # Delay estimator for UDP teleop (converts master_ts → slave_ts)
+        self._delay_estimator = DelayEstimator(
+            buffer_delay=config.get("buffer_delay_ms", 50) / 1000.0,
+            alpha=config.get("delay_ema_alpha", 0.9999),
+        )
 
         # --- Multiprocess IPC ---
         ctx = mp.get_context("spawn")
@@ -174,8 +181,6 @@ class X1ProController(RobotControllerBase):
                 item = self._stream_data_queue.get(timeout=0.01)
             except _queue.Empty:
                 continue
-            if item is None:
-                break
             stream_name, ts, data = item
             buf = self._buffers.get(stream_name)
             if buf is not None:
@@ -397,7 +402,7 @@ class X1ProController(RobotControllerBase):
 
         for i in range(len(arms)):
             ts = base + (i + 1) * self._dt
-            self._action_queue.append(ts, arms[i])
+            self._action_queue.insert(ts, arms[i])
             self._action_exec_queue.put((ts, arms[i]))
 
         if blocking:
@@ -410,6 +415,31 @@ class X1ProController(RobotControllerBase):
         """Return True if no actions are scheduled in the future."""
         now = time.time()
         return self._action_queue.first_after(now) is None
+
+    # ------------------------------------------------------------------
+    # UDP teleop support
+    # ------------------------------------------------------------------
+
+    def push_action(self, master_ts: float, action):
+        """Push a single action with master-side timestamp (UDP teleop).
+
+        The DelayEstimator converts master_ts to the slave's clock domain
+        and adds the jitter buffer delay.  The resulting exec_ts is pushed
+        to the exec worker's queue.
+        """
+        slave_recv_ts = time.time()
+        exec_ts = self._delay_estimator.convert(master_ts, slave_recv_ts)
+        action = np.asarray(action, dtype=np.float32)
+        self._action_queue.insert(exec_ts, action)
+        self._action_exec_queue.put((exec_ts, action))
+
+    def handle_udp(self, packet: bytes, addr: tuple):
+        """Handle a raw UDP packet from the server's UDP listener."""
+        import msgpack
+        msg = msgpack.unpackb(packet)
+        cmd = msg.get("cmd")
+        if cmd in ("execute", "state"):
+            self.push_action(msg["ts"], np.array(msg["action"], dtype=np.float32))
 
     def _wait(self, condition: Dict[str, Any]):
         """Block until *condition* is satisfied.
@@ -531,8 +561,21 @@ class X1ProController(RobotControllerBase):
         return self._recording_proc is not None
 
     def homing(self):
-        """Send homing command via the exec process's SDK connection."""
-        self._action_exec_queue.put(("homing",))
+        """Move slave arm to zero pose via linear interpolation."""
+        _, pose_l = self._pose_l.lookup_nearest(time.time())
+        _, pose_r = self._pose_r.lookup_nearest(time.time())
+        _, gripper_l = self._gripper_l.lookup_nearest(time.time())
+        _, gripper_r = self._gripper_r.lookup_nearest(time.time())
+
+        current = np.concatenate([
+            pose_l, [gripper_l],
+            pose_r, [gripper_r],
+        ]).astype(np.float32)
+        target = np.zeros(14, dtype=np.float32)
+
+        n_steps = int(3.0 / self._dt)
+        actions = np.linspace(current, target, n_steps, endpoint=False, dtype=np.float32)
+        self.execute(actions={"arms": actions}, blocking=True)
 
     def shutdown(self):
         """Stop all child processes and threads."""
@@ -543,10 +586,6 @@ class X1ProController(RobotControllerBase):
         self._stop_event.set()
         self._consumer_stop.set()
         self._local_stop.set()
-
-        # Signal exec worker to stop
-        self._action_exec_queue.put(None)
-        self._stream_data_queue.put(None)
 
         # Wait for image stream threads
         for t in self._local_threads:

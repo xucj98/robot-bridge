@@ -1,21 +1,23 @@
-"""Exec worker process — runs in a separate process to avoid GIL contention.
+"""Exec worker process — tick-based execution with interpolation.
 
-This process owns its own SDK connection and executes actions at their
-scheduled timestamps.  Actions are received from the main process via
-a multiprocessing.Queue as ``(ts, action)`` tuples.
+Runs in a separate process to avoid GIL contention.  Owns its own SDK
+connection.  Actions arrive via a multiprocessing.Queue as ``(ts, action)``
+tuples and are inserted into a local ``TimestampedBuffer``.
 
-The exec loop:
-  1. Receive actions from the queue.
-  2. For each action, sleep until its timestamp, then execute it.
-  3. Repeat.
+The exec loop ticks at ``control_hz``.  Each tick:
+  1. Drain the queue (non-blocking) into the buffer.
+  2. Sample the buffer at ``now`` — interpolate between the nearest
+     ``before`` and ``after`` entries.
+  3. If both exist: execute the interpolated action.
+  4. If only ``before`` (no future data): skip (slave holds last target).
 
-Because this is a separate process, the GIL of the main process
-(stream workers, get_obs, recorder) does not affect exec timing.
+This unifies TCP (autonomous) and UDP (teleop) execution: both fill the
+same buffer, the sampling strategy is identical.  TCP fills sequentially;
+UDP may fill with gaps (lost packets) — interpolation fills them.
 
 Logging: child processes spawned via ``multiprocessing.spawn`` do not
 inherit the parent's logging configuration.  ``_setup_logging`` is
-called at the top of ``exec_worker_main`` to configure logging to
-stderr (which nohup captures to the same log file as the parent).
+called at the top of ``exec_worker_main``.
 """
 
 import collections
@@ -25,11 +27,11 @@ import queue
 import sys
 import time
 
+from .buffers import TimestampedBuffer
 from .helpers import array_to_pose_msg, clip_gripper
 
 logger = logging.getLogger(__name__)
 
-# Rolling window for interval statistics.
 INTERVAL_WINDOW = 100
 
 
@@ -40,6 +42,22 @@ def _setup_logging():
         force=True,
         stream=sys.stderr,
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+    )
+
+
+def _do_execute(robot, action):
+    """Send one action to the slave arm via SDK."""
+    from x2robot.sdk import GripperPosition
+
+    left = action[:7]
+    right = action[7:14]
+    robot.left_arm.set_end_pose(array_to_pose_msg(left[:6]))
+    robot.right_arm.set_end_pose(array_to_pose_msg(right[:6]))
+    robot.left_gripper.set_position(
+        GripperPosition(position=clip_gripper(left[6]))
+    )
+    robot.right_gripper.set_position(
+        GripperPosition(position=clip_gripper(right[6]))
     )
 
 
@@ -54,15 +72,11 @@ def exec_worker_main(
 
     Args:
         sdk_url: SDK connection URL.
-        action_queue: Queue of items.  Each item is either:
-            - (ts, action_np): execute action at wall-clock time ts.
-            - ("homing",): send homing command immediately.
-            - None: shutdown sentinel.
+        action_queue: Queue of ``(ts, action_np)`` tuples — 
+            execute action at wall-clock time ``ts``.  
         stop_event: Set when the controller is shutting down.
-        ready_event: Set when the SDK connection is established and
-            the robot is configured.
-        control_hz: Control frequency in Hz.  The target action interval
-            is 1000/control_hz ms; jitter warnings fire at 2x that.
+        ready_event: Set when the SDK connection is established.
+        control_hz: Tick frequency for sampling + execution.
     """
     _setup_logging()
 
@@ -72,7 +86,6 @@ def exec_worker_main(
         RobotWorkMode,
         ManipulatorControlMode,
         ManipulatorControlModeParam,
-        GripperPosition,
     )
 
     target_interval_ms = 1000.0 / control_hz
@@ -87,74 +100,66 @@ def exec_worker_main(
     robot.robot_control.set_manipulator_control_mode(
         ManipulatorControlModeParam(mode=ManipulatorControlMode.MANIPULATOR_END_POSE)
     )
-    logger.info("Exec worker: SDK mode, END_POSE control (control_hz=%.0f, target=%.1fms)", control_hz, target_interval_ms)
+    logger.info("Exec worker: SDK mode, END_POSE (control_hz=%.0f, target=%.1fms)", control_hz, target_interval_ms)
 
     ready_event.set()
 
+    buffer = TimestampedBuffer(maxlen=300)  # 3s @ 100Hz
+    dt = 1.0 / control_hz
+    next_tick = time.time()
     last_exec_time = None
     interval_window = collections.deque(maxlen=INTERVAL_WINDOW)
 
     while not stop_event.is_set():
-        try:
-            item = action_queue.get(timeout=0.01)
-        except queue.Empty:
-            # Queue drained — reset last_exec_time so the next action's
-            # interval is not measured across the gap.
-            if last_exec_time is not None:
-                logger.warning("Exec worker: action queue drained")
-                last_exec_time = None
-            continue
-
-        if item is None:
-            break
-
-        if item == ("homing",):
+        # 1. Drain queue → buffer (non-blocking)
+        while True:
             try:
-                robot.robot_control.homing()
+                item = action_queue.get_nowait()
+            except queue.Empty:
+                break
+            ts, action = item
+            buffer.insert(ts, action)
+
+        # 2. Tick at control_hz
+        time.sleep(max(0, next_tick - time.time()))
+        next_tick += dt
+        now = time.time()
+
+        # 3. Sample: interpolate between before and after
+        before = buffer.last_at_or_before(now)
+        after = buffer.first_strictly_after(now)
+
+        if before is not None and after is not None:
+            alpha = (now - before[0]) / max(after[0] - before[0], 1e-9)
+            action = before[1] * (1 - alpha) + after[1] * alpha
+
+            exec_start = time.time()
+            try:
+                _do_execute(robot, action)
             except Exception as e:
-                logger.warning("Exec worker: homing failed: %s", e)
-            continue
+                logger.warning("Exec worker: execute failed: %s", e)
 
-        ts, action = item
-        remaining = ts - time.time()
-        if remaining > 0:
-            time.sleep(remaining)
-
-        exec_start = time.time()
-        try:
-            left = action[:7]
-            right = action[7:14]
-
-            robot.left_arm.set_end_pose(array_to_pose_msg(left[:6]))
-            robot.right_arm.set_end_pose(array_to_pose_msg(right[:6]))
-            robot.left_gripper.set_position(
-                GripperPosition(position=clip_gripper(left[6]))
-            )
-            robot.right_gripper.set_position(
-                GripperPosition(position=clip_gripper(right[6]))
-            )
-        except Exception as e:
-            logger.warning("Exec worker: execute failed: %s", e)
-
-        if last_exec_time is not None:
-            interval_ms = (exec_start - last_exec_time) * 1000
-            interval_window.append(interval_ms)
-
-            if interval_ms > jitter_threshold_ms:
-                logger.warning(
-                    "EXEC jitter: %.1fms (threshold=%.1fms)",
-                    interval_ms, jitter_threshold_ms,
-                )
-
-            if len(interval_window) >= 20:
-                sorted_intervals = sorted(interval_window)
-                idx = min(int(len(sorted_intervals) * 0.95), len(sorted_intervals) - 1)
-                p95 = sorted_intervals[idx]
-                if p95 > p95_threshold_ms:
+            if last_exec_time is not None:
+                interval_ms = (exec_start - last_exec_time) * 1000
+                interval_window.append(interval_ms)
+                if interval_ms > jitter_threshold_ms:
                     logger.warning(
-                        "EXEC p95=%.1fms (threshold=%.1fms, window=%d)",
-                        p95, p95_threshold_ms, len(interval_window),
+                        "EXEC jitter: %.1fms (threshold=%.1fms)",
+                        interval_ms, jitter_threshold_ms,
                     )
-        last_exec_time = exec_start
+                if len(interval_window) >= 20:
+                    sorted_iv = sorted(interval_window)
+                    idx = min(int(len(sorted_iv) * 0.95), len(sorted_iv) - 1)
+                    p95 = sorted_iv[idx]
+                    if p95 > p95_threshold_ms:
+                        logger.warning(
+                            "EXEC p95=%.1fms (threshold=%.1fms, window=%d)",
+                            p95, p95_threshold_ms, len(interval_window),
+                        )
+            last_exec_time = exec_start
+        
+        elif last_exec_time is not None:
+            last_exec_time = None
+            logger.warning("Exec worker: action queue drained")
 
     logger.info("Exec worker: shutting down")

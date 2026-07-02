@@ -42,9 +42,19 @@ class TimestampedBuffer:
         return max(0, len(self._timestamps) - self._maxlen)
 
     def append(self, ts: float, data: Any):
+        """Append with monotonically increasing ts (original behaviour)."""
         with self._lock:
             self._timestamps.append(ts)
             self._data.append(data)
+            if len(self._timestamps) > self._maxlen * 2:
+                self._trim()
+
+    def insert(self, ts: float, data: Any):
+        """Insert at the correct position to maintain sorted order (for out-of-order ts)."""
+        with self._lock:
+            idx = bisect.bisect_right(self._timestamps, ts)
+            self._timestamps.insert(idx, ts)
+            self._data.insert(idx, data)
             if len(self._timestamps) > self._maxlen * 2:
                 self._trim()
 
@@ -96,6 +106,26 @@ class TimestampedBuffer:
             if idx < n:
                 return self._timestamps[idx], self._data[idx]
             return None
+
+    def last_at_or_before(self, ts: float) -> Optional[Tuple[float, Any]]:
+        """Return the last entry with timestamp <= *ts*, or None."""
+        with self._lock:
+            if not self._timestamps:
+                return None
+            n = len(self._timestamps)
+            lo = self._valid_lo()
+            idx = bisect.bisect_right(self._timestamps, ts, lo=lo, hi=n)
+            if idx > lo:
+                return self._timestamps[idx - 1], self._data[idx - 1]
+            return None
+
+    def first_strictly_after(self, ts: float) -> Optional[Tuple[float, Any]]:
+        """Return the first entry with timestamp > *ts*, or None.
+
+        Alias for ``first_after`` — explicit name for the interpolation
+        use case where the caller wants the entry *after* the query point.
+        """
+        return self.first_after(ts)
 
     def count_after(self, ts: float) -> int:
         """Return the number of entries with timestamp > *ts*."""

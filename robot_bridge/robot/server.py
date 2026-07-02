@@ -37,7 +37,7 @@ return an error.
 
 
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import numpy as np
 
@@ -48,8 +48,33 @@ from robot_bridge.transport.websocket import WebSocketServer
 logger = logging.getLogger(__name__)
 
 
+class DualServer:
+    """Runs a WebSocket server and an optional UDP server together."""
+
+    def __init__(self, ws_server: TransportServer, udp_server=None, controller=None):
+        self._ws = ws_server
+        self._udp = udp_server
+        self._controller = controller
+        if self._udp is not None:
+            self._udp.start()
+
+    def serve_forever(self):
+        self._ws.serve_forever()
+
+    def shutdown(self):
+        if self._controller is not None:
+            try:
+                self._controller.shutdown()
+            except Exception:
+                pass
+        if self._udp is not None:
+            self._udp.shutdown()
+        self._ws.shutdown()
+
+
 _CONTROLLERS = {
     "x1pro": "robot_bridge.robot.controllers.x1pro:X1ProController",
+    "x1pro_master": "robot_bridge.robot.controllers.x1pro_master:X1ProMasterController",
     "x2robot_offline": "robot_bridge.robot.controllers.x2robot_offline:X2RobotOfflineController",
     "mock": "robot_bridge.robot.controllers.mock:MockRobotController",
 }
@@ -81,31 +106,36 @@ def create_robot_server(
     controller: RobotControllerBase,
     host: str = "0.0.0.0",
     port: int = 9000,
+    udp_port: Optional[int] = None,
 ) -> TransportServer:
     """Create a robot server with the given controller.
+
+    The server dispatches ``cmd`` to the controller via ``handle_{cmd}``
+    if available, otherwise falls back to calling the method directly.
+    This avoids hardcoding a command list in the server — each
+    controller defines its own supported commands.
 
     Args:
         controller: Any implementation of ``RobotControllerBase``.
         host: Listen address.
-        port: Listen port.
+        port: WebSocket (TCP) listen port.
+        udp_port: Optional UDP listen port.  If given, the server opens
+            a UDP listener and forwards packets to
+            ``controller.handle_udp(packet, addr)``.
     """
 
     def handler(request: Dict[str, Any]) -> Dict[str, Any]:
         try:
             cmd = request.get("cmd")
 
+            # Built-in commands that need special handling
             if cmd == "get_obs":
-                slave_state_ts = request.get("slave_state_ts")
-                master_state_ts = request.get("master_state_ts")
-                image_ts = request.get("image_ts")
-                image_format = request.get("image_format")
-                wait_condition = request.get("wait_condition")
                 obs = controller.get_obs(
-                    slave_state_ts=slave_state_ts,
-                    master_state_ts=master_state_ts,
-                    image_ts=image_ts,
-                    image_format=image_format,
-                    wait_condition=wait_condition,
+                    slave_state_ts=request.get("slave_state_ts"),
+                    master_state_ts=request.get("master_state_ts"),
+                    image_ts=request.get("image_ts"),
+                    image_format=request.get("image_format"),
+                    wait_condition=request.get("wait_condition"),
                 )
                 return {"status": "ok", "obs": obs}
 
@@ -121,41 +151,64 @@ def create_robot_server(
             if cmd == "is_idle":
                 return {"status": "ok", "idle": controller.is_idle()}
 
-            if cmd == "start_recording":
-                episode_name = request.get("episode_name")
-                record_dir = request.get("record_dir")
-                episode_dir = controller.start_recording(
-                    episode_name=episode_name, record_dir=record_dir,
-                )
-                return {"status": "ok", "episode_dir": episode_dir}
-
-            if cmd == "stop_recording":
-                result = controller.stop_recording()
-                return {"status": "ok", **result}
-
             if cmd == "is_recording":
                 return {"status": "ok", "recording": controller.is_recording()}
 
+            # Dispatch to handle_{cmd} method on the controller
+            handler_method = getattr(controller, f"handle_{cmd}", None)
+            if handler_method is not None:
+                result = handler_method(request)
+                if isinstance(result, dict) and "status" in result:
+                    return result
+                return {"status": "ok", **(result or {})}
+
+            # Fallback: call method directly (backward compat)
+            method = getattr(controller, cmd, None)
+            if method is not None and callable(method):
+                params = {k: v for k, v in request.items() if k != "cmd"}
+                result = method(**params)
+                if isinstance(result, dict) and "status" in result:
+                    return result
+                if result is None:
+                    return {"status": "ok"}
+                if isinstance(result, dict):
+                    return {"status": "ok", **result}
+                return {"status": "ok", "result": result}
+
             return {"status": "error", "message": f"Unknown cmd: {cmd}"}
 
+        except NotImplementedError as e:
+            return {"status": "error", "message": str(e)}
         except Exception as e:
             logger.exception("Handler error")
             return {"status": "error", "message": str(e)}
 
-    return WebSocketServer(handler, host=host, port=port)
+    ws_server = WebSocketServer(handler, host=host, port=port)
+
+    if udp_port is not None:
+        from robot_bridge.transport.udp_server import UDPServer
+        udp_server = UDPServer(
+            handler=lambda packet, addr: controller.handle_udp(packet, addr),
+            host=host, port=udp_port,
+        )
+        return DualServer(ws_server, udp_server, controller=controller)
+
+    return DualServer(ws_server, controller=controller)
 
 
 def create_robot_server_from_config(
     config: Dict[str, Any],
     host: str = "0.0.0.0",
     port: int = 9000,
+    udp_port: Optional[int] = None,
 ) -> TransportServer:
     """Create a robot server from a config dict.
 
     Args:
         config: Config dict with ``controller`` (name) and ``params`` (dict).
         host: Listen address.
-        port: Listen port.
+        port: WebSocket (TCP) listen port.
+        udp_port: Optional UDP listen port.
     """
     controller = create_controller(config)
-    return create_robot_server(controller, host=host, port=port)
+    return create_robot_server(controller, host=host, port=port, udp_port=udp_port)

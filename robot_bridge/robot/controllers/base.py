@@ -210,3 +210,51 @@ class RobotControllerBase:
 
     def homing(self):
         raise NotImplementedError
+
+    # ------------------------------------------------------------------
+    # Optional methods for teleop / master arm support
+    # ------------------------------------------------------------------
+
+    def set_mode(self, mode: str):
+        """Switch the controller's operating mode.
+
+        The mode string is controller-specific.  For example, the master
+        controller accepts ``"teleop"``, ``"end_pose"``, ``"idle"``.
+
+        Not all controllers support mode switching.  The default
+        implementation raises ``NotImplementedError``.
+        """
+        raise NotImplementedError("This controller does not support set_mode")
+
+    def push_action(self, master_ts: float, action):
+        """Push a single action with a pre-assigned timestamp (UDP teleop).
+
+        The timestamp is in the master's clock domain; the controller
+        converts it to local time via DelayEstimator.  Only the slave
+        controller needs this.
+
+        The default implementation raises ``NotImplementedError``.
+        """
+        raise NotImplementedError("This controller does not support push_action")
+
+    def handle_udp(self, packet: bytes, addr: tuple):
+        """Handle a raw UDP packet (server dispatch).
+
+        The default implementation raises ``NotImplementedError``.
+        """
+        raise NotImplementedError("This controller does not support handle_udp")
+
+    def start_state_push(self, addr: str, port: int, hz: float = 100.0):
+        """Start pushing state to a remote UDP address.
+
+        Only the master controller needs this.  The default
+        implementation raises ``NotImplementedError``.
+        """
+        raise NotImplementedError("This controller does not support start_state_push")
+
+    def stop_state_push(self):
+        """Stop pushing state via UDP.
+
+        The default implementation raises ``NotImplementedError``.
+        """
+        raise NotImplementedError("This controller does not support stop_state_push")
