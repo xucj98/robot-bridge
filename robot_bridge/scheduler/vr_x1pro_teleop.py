@@ -1,0 +1,482 @@
+"""VR teleop scheduler for X1 Pro over the robot_bridge transport layer.
+
+A sibling of ``scheduler/openpi_sm2sm_sync.py``.  Instead of a policy server
+providing the "brain", the human (via PICO VR) is the policy.  The loop:
+
+  1. pull VR observations from the VR server (``vr/server.py``) via ``get_obs``
+  2. pull the robot's current end pose from the robot server via ``get_obs``
+  3. map VR controller deltas to robot end-pose + gripper targets
+  4. push master actions to the robot server via ``execute``
+  5. toggle data recording on the robot server via ``start/stop_recording``
+
+It speaks ONLY the transport protocol — no direct ``xrt`` or ``x2robot``
+usage, so it can run on any machine that can reach the two servers (it does
+not need the PC-Service / xrt environment).
+
+Control scheme (mirrors XRoboToolkit-Teleop/teleop_x1.py):
+  - Hold GRIP (per side)     -> that arm follows the matching VR controller
+  - Release GRIP             -> that arm holds its current pose
+  - TRIGGER (per side, 0..1) -> matching gripper opens 0..4.5 (analog)
+  - Right/Left AXIS click (hold) -> pause: robot holds; release to resume
+  - Keyboard ``r``           -> toggle ROS2 bag recording on the robot server
+  - Ctrl+C                   -> stop, leave arms in place
+
+Note on pause vs e-stop: the robot server protocol has no ``emergency_stop``
+command, so AXIS click pauses *this loop* (no new actions are pushed; the
+robot's exec worker drains its queue and then holds) rather than triggering a
+hardware e-stop.  Pausing clears arm references so resuming re-captures a
+fresh pose (no jump).  A true hardware e-stop would require extending
+``robot/server.py`` (intentionally out of scope here).
+
+Pose convention: robot end pose is stored as ``[x,y,z, r,p,y, gripper]`` with
+intrinsic-xyz euler (see ``x1pro/helpers.py``).  VR poses are
+``[x,y,z, qx,qy,qz, qw]``.  All rotation math uses ``scipy.Rotation`` to avoid
+manual quaternion-order pitfalls; the headset->world frame transform is the
+conjugation ``R_hw * R_ctrl * R_hw.inv()`` (matches teleop_x1.py).
+"""
+
+import argparse
+import logging
+import signal
+import threading
+import time
+from typing import Any, Dict, Tuple
+
+import numpy as np
+from scipy.spatial.transform import Rotation as Rot
+
+from robot_bridge.transport.websocket import WebSocketClient
+from robot_bridge.utils.keyboard import KeyboardListener
+
+logger = logging.getLogger(__name__)
+
+
+# PICO headset (X-right, Y-up, Z-back) -> robot world (X-forward, Y-left, Z-up).
+R_HEADSET_TO_WORLD = Rot.from_matrix(
+    np.array([
+        [0, 0, -1],
+        [-1, 0, 0],
+        [0, 1, 0],
+    ])
+)
+
+CONTROLLER_ON_THRESHOLD = 0.25
+CONTROLLER_OFF_THRESHOLD = 0.15
+GRIPPER_OPEN_POS = 4.5
+GRIPPER_CLOSE_POS = 0.0
+CONTROL_RATE_HZ = 50.0
+
+_ARM_SIDES = ("left", "right")
+
+
+def calc_gripper_position(trigger: float) -> float:
+    """Map trigger [0,1] -> gripper opening [close, open]. trigger=1 -> max open."""
+    t = float(np.clip(trigger, 0.0, 1.0))
+    return GRIPPER_CLOSE_POS + (GRIPPER_OPEN_POS - GRIPPER_CLOSE_POS) * t
+
+
+class VrX1ProTeleop:
+    """VR teleop loop driving an X1 Pro via two transport servers.
+
+    Args:
+        vr_url: WebSocket URL of the VR server (``robot_bridge.vr.server``).
+        robot_url: WebSocket URL of the robot server.
+        scale: PICO position delta -> robot position delta scale factor.
+        rate: Control loop frequency (Hz).
+    """
+
+    def __init__(
+        self,
+        vr_url: str,
+        robot_url: str,
+        scale: float = 1.0,
+        rate: float = CONTROL_RATE_HZ,
+    ):
+        self._vr = WebSocketClient(url=vr_url)
+        self._robot = WebSocketClient(url=robot_url)
+        self._scale = float(scale)
+        self._dt = 1.0 / float(rate)
+
+        # Per-arm teleop state (reference pose captured on grip activation)
+        self._active = {s: False for s in _ARM_SIDES}
+        self._ref_end_pos = {s: None for s in _ARM_SIDES}
+        self._ref_end_rot: Dict[str, Any] = {s: None for s in _ARM_SIDES}
+        self._ref_ctrl_pos = {s: None for s in _ARM_SIDES}
+        self._ref_ctrl_rot: Dict[str, Any] = {s: None for s in _ARM_SIDES}
+
+        self._lock = threading.Lock()
+
+        self._dbg = 0  # debug print throttle counter
+        self._homing_active = False
+
+        # Pause state: axis click held = freeze (no actions pushed); release to resume.
+        self._paused = False
+
+        # Recording state (stop_recording can take ~10s, so run in a thread)
+        self._recording = False
+        self._recording_lock = threading.Lock()
+        self._keyboard: KeyboardListener | None = None
+
+    # ------------------------------------------------------------------
+    # VR frame transform
+    # ------------------------------------------------------------------
+    def _vr_controller_world(self, vr: Dict[str, Any], side: str) -> Tuple[np.ndarray, Rot]:
+        """Return (pos_world, rot_world) for one VR controller.
+
+        VR pose is [x,y,z, qx,qy,qz, qw] (scalar-last quaternion).
+        """
+        pose = np.asarray(vr[f"{side}_controller_pose"], dtype=float)
+        pos = pose[:3]
+        rot = Rot.from_quat(pose[3:7])  # [qx,qy,qz,qw]
+        pos_w = R_HEADSET_TO_WORLD.apply(pos)
+        rot_w = R_HEADSET_TO_WORLD * rot * R_HEADSET_TO_WORLD.inv()
+        return pos_w, rot_w
+
+    # ------------------------------------------------------------------
+    # Per-arm mapping
+    # ------------------------------------------------------------------
+    def _update_arm(self, vr: Dict[str, Any], slave_row: np.ndarray, side: str) -> np.ndarray:
+        """Return the 7-dim [x,y,z,r,p,y,gripper] target for one arm."""
+        offset = 0 if side == "left" else 7
+        cur_pos = np.asarray(slave_row[offset:offset + 3], dtype=float).copy()
+        cur_rpy = np.asarray(slave_row[offset + 3:offset + 6], dtype=float).copy()
+        cur_rot = Rot.from_euler("xyz", cur_rpy)
+
+        grip = float(vr[f"{side}_grip"])
+        trigger = float(vr[f"{side}_trigger"])
+
+        # Hysteresis to avoid on/off jitter at the threshold.
+        if self._active[side]:
+            active = grip > CONTROLLER_OFF_THRESHOLD
+        else:
+            active = grip > CONTROLLER_ON_THRESHOLD
+
+        if active and not self._active[side]:
+            self._ref_end_pos[side] = cur_pos.copy()
+            self._ref_end_rot[side] = cur_rot
+            ctrl_pos, ctrl_rot = self._vr_controller_world(vr, side)
+            self._ref_ctrl_pos[side] = ctrl_pos
+            self._ref_ctrl_rot[side] = ctrl_rot
+            self._active[side] = True
+            logger.info("%s arm activated. end_pos=%s", side, cur_pos.round(4))
+        elif not active and self._active[side]:
+            self._ref_end_pos[side] = None
+            self._ref_end_rot[side] = None
+            self._ref_ctrl_pos[side] = None
+            self._ref_ctrl_rot[side] = None
+            self._active[side] = False
+            logger.info("%s arm deactivated.", side)
+
+        if active:
+            ctrl_pos, ctrl_rot = self._vr_controller_world(vr, side)
+            delta_pos = (ctrl_pos - self._ref_ctrl_pos[side]) * self._scale
+            delta_rot = ctrl_rot * self._ref_ctrl_rot[side].inv()
+            target_pos = self._ref_end_pos[side] + delta_pos
+            target_rot = delta_rot * self._ref_end_rot[side]
+            target_rpy = target_rot.as_euler("xyz")
+            self._dbg += 1
+            if self._dbg % 20 == 0:
+                raw = float(np.linalg.norm(ctrl_pos - self._ref_ctrl_pos[side]))
+                logger.info(
+                    "[teleop-dbg] %s grip=%.2f trig=%.2f |rawΔ|=%.4f |scaledΔ|=%.4f target=%s cpos=%s",
+                    side, grip, trigger, raw, float(np.linalg.norm(delta_pos)),
+                    target_pos.round(4), ctrl_pos.round(4),
+                )
+        else:
+            # Hold current pose; gripper still follows trigger below.
+            target_pos = cur_pos
+            target_rpy = cur_rpy
+
+        gripper = calc_gripper_position(trigger)
+        return np.concatenate([target_pos, target_rpy, [gripper]]).astype(np.float32)
+
+    def _build_action(self, vr: Dict[str, Any], slave_row: np.ndarray) -> np.ndarray:
+        """Build a single (1, 14) master action = [left(7), right(7)]."""
+        left = self._update_arm(vr, slave_row, "left")
+        right = self._update_arm(vr, slave_row, "right")
+        row = np.concatenate([left, right])  # (14,)
+        return row[np.newaxis, :]           # (1, 14)
+
+    def _deactivate_all(self):
+        """Clear both arms' activation state and references.
+
+        Called on pause so that, on resume, arms re-capture a fresh reference
+        pose (current robot + controller) instead of jumping on a stale delta.
+        """
+        with self._lock:
+            for s in _ARM_SIDES:
+                self._active[s] = False
+                self._ref_end_pos[s] = None
+                self._ref_end_rot[s] = None
+                self._ref_ctrl_pos[s] = None
+                self._ref_ctrl_rot[s] = None
+
+    # ------------------------------------------------------------------
+    # Recording (delegated to the robot server, toggled from keyboard)
+    # ------------------------------------------------------------------
+    def _toggle_recording(self):
+        with self._recording_lock:
+            if not self._recording:
+                self._recording = True
+                logger.info("[REC] start requested (key 'r')")
+                threading.Thread(target=self._do_start_recording, daemon=True).start()
+            else:
+                self._recording = False
+                logger.info("[REC] stop requested (key 'r')")
+                threading.Thread(target=self._do_stop_recording, daemon=True).start()
+
+    def _do_start_recording(self):
+        try:
+            resp = self._robot.call({"cmd": "start_recording"})
+            if resp.get("status") == "ok":
+                logger.info("[REC OK] recording started — episode_dir=%s", resp.get("episode_dir"))
+                # Verify the robot server actually started recording.
+                try:
+                    chk = self._robot.call({"cmd": "is_recording"})
+                    logger.info("[REC] is_recording check: %s", chk.get("recording"))
+                except Exception:
+                    pass
+            else:
+                logger.error("[REC FAIL] start_recording failed: %s", resp)
+                with self._recording_lock:
+                    self._recording = False
+        except Exception:
+            logger.exception("[REC FAIL] start_recording error")
+            with self._recording_lock:
+                self._recording = False
+
+    def _do_stop_recording(self):
+        try:
+            resp = self._robot.call({"cmd": "stop_recording"})
+            if resp.get("status") == "ok":
+                logger.info(
+                    "[REC OK] recording stopped — dir=%s duration=%.1fs",
+                    resp.get("episode_dir"), resp.get("duration", 0),
+                )
+            else:
+                logger.error("[REC FAIL] stop_recording failed: %s", resp)
+        except Exception:
+            logger.exception("[REC FAIL] stop_recording error")
+
+    def _stop_recording_on_exit(self):
+        with self._recording_lock:
+            was = self._recording
+            self._recording = False
+        if not was:
+            return
+        try:
+            resp = self._robot.call({"cmd": "stop_recording"})
+            logger.info("Recording stopped on exit: %s", resp.get("episode_dir"))
+        except Exception:
+            logger.exception("stop_recording on exit error")
+
+    # ------------------------------------------------------------------
+    # Homing (keyboard 'h')
+    # ------------------------------------------------------------------
+    def _homing(self):
+        """Home the slave arm in a background thread (blocking ~3s).
+
+        Sets _homing_active so the main loop pauses (no teleop actions pushed
+        while the homing trajectory is executing).
+        """
+        if self._homing_active:
+            return
+        self._homing_active = True
+        logger.info("Homing started (slave)...")
+
+        def _do():
+            try:
+                resp = self._robot_client.call({"cmd": "homing"})
+                if resp.get("status") != "ok":
+                    logger.error("Homing failed: %s", resp)
+            except Exception as e:
+                logger.error("Homing error: %s", e)
+            finally:
+                self._homing_active = False
+                logger.info("Homing done.")
+
+        threading.Thread(target=_do, name="homing", daemon=True).start()
+
+    # ------------------------------------------------------------------
+    # Main loop
+    # ------------------------------------------------------------------
+    def run(self):
+        self._keyboard = KeyboardListener()
+        self._keyboard.register("r", self._toggle_recording)
+        self._keyboard.register("h", self._homing)
+        self._keyboard.start()
+        logger.info("Keyboard: r=toggle recording  h=homing")
+
+        stop_event = threading.Event()
+
+        def on_sigint(sig, frame):
+            logger.info("Interrupted by user.")
+            stop_event.set()
+
+        signal.signal(signal.SIGINT, on_sigint)
+
+        logger.info("Waiting for VR data (time_stamp_ns != 0)...")
+        while not stop_event.is_set():
+            try:
+                resp = self._vr.call({"cmd": "get_obs", "fields": ["controller"]})
+            except Exception:
+                logger.exception("VR get_obs failed during wait")
+                time.sleep(0.2)
+                continue
+            if resp.get("status") != "ok":
+                time.sleep(0.2)
+                continue
+            if int(resp["vr"].get("time_stamp_ns", 0)) != 0:
+                logger.info("VR data received, starting teleop loop.")
+                break
+            time.sleep(0.1)
+
+        if stop_event.is_set():
+            self._shutdown()
+            return
+
+        logger.info("Teleop running!")
+        cmd_count = 0
+        start_time = time.time()
+
+        try:
+            while not stop_event.is_set():
+                if self._homing_active:
+                    time.sleep(0.05)
+                    continue
+                t0 = time.time()
+
+                # 1. VR get_obs
+                try:
+                    vr_resp = self._vr.call({"cmd": "get_obs", "fields": ["controller"]})
+                except Exception:
+                    logger.exception("VR get_obs failed")
+                    time.sleep(self._dt)
+                    continue
+                if vr_resp.get("status") != "ok":
+                    logger.warning("VR get_obs error: %s", vr_resp)
+                    time.sleep(self._dt)
+                    continue
+                vr = vr_resp["vr"]
+
+                # No PICO data (Send off) -> pause; robot holds last action.
+                if int(vr.get("time_stamp_ns", 0)) == 0:
+                    time.sleep(self._dt)
+                    continue
+
+                # 2. Axis click (hold) = pause: stop pushing actions so the
+                #    robot holds; release the stick to resume.  References are
+                #    cleared on pause so resume re-captures a fresh pose.
+                axis_clicked = bool(vr.get("left_axis_click")) or bool(vr.get("right_axis_click"))
+                if axis_clicked:
+                    if not self._paused:
+                        self._deactivate_all()
+                        self._paused = True
+                        logger.warning("PAUSED (axis click held) — robot holds. Release stick to resume.")
+                    time.sleep(self._dt)
+                    continue
+                elif self._paused:
+                    self._paused = False
+                    logger.info("RESUMED — hold GRIP to re-activate arms.")
+
+                # 3. Robot get_obs: current end pose (slave_state, 1x14)
+                try:
+                    rob_resp = self._robot.call({
+                        "cmd": "get_obs",
+                        "slave_state_ts": [0.0],
+                    })
+                except Exception:
+                    logger.exception("robot get_obs failed")
+                    time.sleep(self._dt)
+                    continue
+                if rob_resp.get("status") != "ok":
+                    logger.warning("robot get_obs error: %s", rob_resp)
+                    time.sleep(self._dt)
+                    continue
+                slave = np.asarray(rob_resp["obs"]["slave_state"], dtype=np.float32)
+                slave_row = slave[0]  # (14,)
+
+                # 4. Map + execute
+                with self._lock:
+                    actions = self._build_action(vr, slave_row)  # (1, 14)
+                try:
+                    self._robot.call({
+                        "cmd": "execute",
+                        "actions": {"arms": actions},
+                        "blocking": False,
+                    })
+                except Exception:
+                    logger.exception("execute failed")
+
+                cmd_count += 1
+                if cmd_count % 200 == 0:
+                    elapsed = time.time() - start_time
+                    left_state = "ON" if self._active["left"] else "off"
+                    right_state = "ON" if self._active["right"] else "off"
+                    logger.info(
+                        "[%4.1fs] %d cmds | L:%s R:%s | grip(L:%.2f R:%.2f) trig(L:%.2f R:%.2f)",
+                        elapsed, cmd_count, left_state, right_state,
+                        float(vr.get("left_grip", 0)), float(vr.get("right_grip", 0)),
+                        float(vr.get("left_trigger", 0)), float(vr.get("right_trigger", 0)),
+                    )
+
+                # 5. Rate limit
+                elapsed = time.time() - t0
+                if elapsed < self._dt:
+                    time.sleep(self._dt - elapsed)
+
+        except Exception:
+            logger.exception("Teleop loop error")
+        finally:
+            self._shutdown(cmd_count=cmd_count)
+
+    def _shutdown(self, cmd_count: int = 0):
+        self._stop_recording_on_exit()
+        if self._keyboard is not None:
+            self._keyboard.stop()
+        self._vr.close()
+        self._robot.close()
+        logger.info("Teleop stopped after %d commands.", cmd_count)
+
+
+def main():
+    p = argparse.ArgumentParser(description="VR teleop (PICO -> X1 Pro) over transport")
+    p.add_argument("--vr-url", default="ws://localhost:9100", help="VR server WebSocket URL")
+    p.add_argument("--robot-url", default="ws://localhost:9946", help="Robot server WebSocket URL")
+    p.add_argument("--scale", type=float, default=1.0, help="Position delta scale factor")
+    p.add_argument("--rate", type=float, default=CONTROL_RATE_HZ, help="Control loop rate (Hz)")
+    args = p.parse_args()
+
+    logging.basicConfig(
+        level=logging.INFO,
+        force=True,
+        format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+    )
+
+    print("=" * 60)
+    print("VR Teleop -> X1 Pro (over robot_bridge transport)")
+    print("=" * 60)
+    print(f"  VR URL : {args.vr_url}")
+    print(f"  Robot  : {args.robot_url}")
+    print(f"  Scale  : {args.scale}")
+    print(f"  Rate   : {args.rate} Hz")
+    print("=" * 60)
+    print("  Hold GRIP (per side)  -> arm follows")
+    print("  TRIGGER (per side)    -> gripper opens 0..4.5 (analog)")
+    print("  Release GRIP          -> arm holds position")
+    print("  AXIS click (hold L/R) -> pause (release to resume)")
+    print("  Keyboard r            -> toggle recording")
+    print("  Ctrl+C                -> stop")
+    print("=" * 60)
+
+    teleop = VrX1ProTeleop(
+        vr_url=args.vr_url,
+        robot_url=args.robot_url,
+        scale=args.scale,
+        rate=args.rate,
+    )
+    teleop.run()
+
+
+if __name__ == "__main__":
+    main()

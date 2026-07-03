@@ -132,7 +132,15 @@ def exec_worker_main(
         if before is not None and after is not None:
             alpha = (now - before[0]) / max(after[0] - before[0], 1e-9)
             action = before[1] * (1 - alpha) + after[1] * alpha
+        elif before is not None:
+            # No future action queued yet — hold the last commanded action.
+            # Without this, single-action senders (e.g. VR teleop) never get
+            # executed because there is no "after" point to interpolate to.
+            action = before[1]
+        else:
+            action = None
 
+        if action is not None:
             exec_start = time.time()
             try:
                 _do_execute(robot, action)
@@ -157,7 +165,6 @@ def exec_worker_main(
                             p95, p95_threshold_ms, len(interval_window),
                         )
             last_exec_time = exec_start
-        
         elif last_exec_time is not None:
             last_exec_time = None
             logger.warning("Exec worker: action queue drained")
