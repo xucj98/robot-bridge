@@ -72,8 +72,6 @@ python scripts/run_scheduler.py \
 ### 本地测试（无需机器人和 GPU）
 
 ```bash
-OPENPI_PY=/path/to/openpi/.venv/bin/python \
-X2ROBOT_SDK_PY=/path/to/sdk_robot/.venv/bin/python3 \
 bash scripts/tests/test_mock_e2e.sh
 ```
 

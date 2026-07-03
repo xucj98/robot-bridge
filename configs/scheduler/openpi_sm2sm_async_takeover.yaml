@@ -12,5 +12,3 @@ params:
     encoding: jpeg
     quality: 90
   debug_iterations: 0
-  slave_udp_port: 9947
-  master_udp_port: 9950

@@ -185,7 +185,7 @@ def create_robot_server(
 
     ws_server = WebSocketServer(handler, host=host, port=port)
 
-    if udp_port is not None:
+    if udp_port is not None and hasattr(controller, "handle_udp"):
         from robot_bridge.transport.udp_server import UDPServer
         udp_server = UDPServer(
             handler=lambda packet, addr: controller.handle_udp(packet, addr),

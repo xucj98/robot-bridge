@@ -47,11 +47,9 @@ logger = logging.getLogger(__name__)
 class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
     """Async scheduler with autonomous ↔ teleop mode switching.
 
-    Extra config params (beyond OpenPiSm2SmAsyncScheduler):
-        master_url: WebSocket URL of the master server.
-        slave_udp_port: Slave server's UDP port (for forwarding teleop actions).
-        master_udp_port: Scheduler's own UDP listen port (for receiving
-            master state push).
+    UDP ports are derived as TCP port + 1:
+        slave_udp_port  = robot_url port + 1
+        master_udp_port = master_url port + 1
     """
 
     def __init__(
@@ -59,8 +57,6 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
         policy_url: str,
         robot_url: str,
         master_url: str,
-        slave_udp_port: int,
-        master_udp_port: int,
         **kwargs,
     ):
         super().__init__(policy_url=policy_url, robot_url=robot_url, **kwargs)
@@ -70,11 +66,11 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
 
         parsed_robot = urlparse(robot_url)
         self._slave_udp_host = parsed_robot.hostname
-        self._slave_udp_port = slave_udp_port
+        self._slave_udp_port = (parsed_robot.port or 9946) + 1
 
         parsed_master = urlparse(master_url)
         self._master_host = parsed_master.hostname
-        self._master_udp_port = master_udp_port
+        self._master_udp_port = (parsed_master.port or 9948) + 1
 
         self._mode: str = "idle"
         self._pending_mode: Optional[str] = None

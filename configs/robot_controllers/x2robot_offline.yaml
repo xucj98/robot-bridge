@@ -4,3 +4,5 @@ params:
   output_dir: logs/offline_test_results
   num_episodes: 5
   control_hz: 99999.0
+env_map:
+  params.dataset_dir: RB_X2ROBOT_OFFLINE_DATASET_DIR
