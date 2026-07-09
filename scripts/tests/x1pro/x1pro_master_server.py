@@ -16,7 +16,7 @@ Usage:
         --port 9948 --overrides params.sdk_url=x2://127.0.0.1:50051"
 
     # 2. Run this script locally:
-    python scripts/tests/module/x1pro_master_server.py \
+    python scripts/tests/x1pro/x1pro_master_server.py \
         --robot-url ws://192.168.31.118:9948
 """
 

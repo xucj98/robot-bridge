@@ -629,7 +629,7 @@ class RobotControllerBase:
 | `robot_bridge/robot/controllers/base.py` | 新增 `push_action`, `set_mode`, `start/stop_state_push`, `handle_udp` 可选方法 |
 | `robot_bridge/robot/server.py` | 注册 controller; handler 改 dispatch 模式 |
 | `configs/robot_controllers/x1pro_master.yaml` | 配置 |
-| `scripts/tests/module/x1pro_master_server.py` | 模块测试 |
+| `scripts/tests/x1pro/x1pro_master_server.py` | 模块测试 |
 
 复用 `x1pro/buffers.py` 和 `x1pro/helpers.py`（import from x1pro package）。
 

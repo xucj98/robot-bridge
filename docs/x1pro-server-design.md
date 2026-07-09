@@ -154,8 +154,8 @@ SDK 时间戳和 wall clock 之间有 ~5ms 偏移（SDK 略慢）。`lookup_near
 
 | 脚本 | 说明 |
 |------|------|
-| `scripts/tests/module/x1pro_server_sync.py` | 同步模式 e2e（WebSocket transport） |
-| `scripts/tests/module/x1pro_server_async.py` | 异步模式 e2e（WebSocket transport） |
+| `scripts/tests/x1pro/x1pro_server_sync.py` | 同步模式 e2e（WebSocket transport） |
+| `scripts/tests/x1pro/x1pro_server_async.py` | 异步模式 e2e（WebSocket transport） |
 
 ### 测试参数
 
