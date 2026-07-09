@@ -49,9 +49,10 @@ import sys
 
 import numpy as np
 from mcap.reader import make_reader
+from robot_bridge.utils.logging import configure_logging
 from scipy.spatial.transform import Rotation as R
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+configure_logging()
 logger = logging.getLogger(__name__)
 
 

@@ -13,6 +13,7 @@ import logging
 import os
 
 from robot_bridge.config import load_config, apply_overrides
+from robot_bridge.utils.logging import configure_logging
 from robot_bridge.robot.server import create_robot_server_from_config
 
 
@@ -29,11 +30,7 @@ def main():
     p.add_argument("--overrides", nargs="*", default=[], help="Config overrides: key=value (YAML-parsed)")
     args = p.parse_args()
 
-    logging.basicConfig(
-        level=logging.INFO,
-        force=True,
-        format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-    )
+    configure_logging()
 
     config = load_config(args.config)
     env_map = config.pop("env_map", {})

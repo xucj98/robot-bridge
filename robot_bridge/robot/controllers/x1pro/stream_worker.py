@@ -25,6 +25,8 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
+from robot_bridge.utils.logging import configure_logging
+
 from .helpers import extract_ts, pose_stamped_to_array
 
 logger = logging.getLogger(__name__)
@@ -32,12 +34,7 @@ logger = logging.getLogger(__name__)
 
 def _setup_logging():
     """Configure logging for the child process (not inherited via spawn)."""
-    logging.basicConfig(
-        level=logging.INFO,
-        force=True,
-        stream=sys.stderr,
-        format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-    )
+    configure_logging(stream=sys.stderr)
 
 # Stream names — used as keys in the data_queue messages.
 STREAM_POSE_L = "pose_l"

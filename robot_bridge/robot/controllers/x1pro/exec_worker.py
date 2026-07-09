@@ -27,6 +27,8 @@ import queue
 import sys
 import time
 
+from robot_bridge.utils.logging import configure_logging
+
 from .buffers import TimestampedBuffer
 from .helpers import array_to_pose_msg, clip_gripper
 
@@ -37,12 +39,7 @@ INTERVAL_WINDOW = 100
 
 def _setup_logging():
     """Configure logging for the child process (not inherited via spawn)."""
-    logging.basicConfig(
-        level=logging.INFO,
-        force=True,
-        stream=sys.stderr,
-        format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-    )
+    configure_logging(stream=sys.stderr)
 
 
 def _do_execute(robot, action):
