@@ -561,20 +561,51 @@ class X1ProController(RobotControllerBase):
         return self._recording_proc is not None
 
     def homing(self):
-        """Move slave arm to zero pose via linear interpolation."""
-        _, pose_l = self._pose_l.lookup_nearest(time.time())
-        _, pose_r = self._pose_r.lookup_nearest(time.time())
-        _, gripper_l = self._gripper_l.lookup_nearest(time.time())
-        _, gripper_r = self._gripper_r.lookup_nearest(time.time())
+        """Open grippers, move slave arms to zero pose, then close grippers."""
+        now = time.time()
+        _, pose_l = self._pose_l.lookup_nearest(now)
+        _, pose_r = self._pose_r.lookup_nearest(now)
+        _, gripper_l = self._gripper_l.lookup_nearest(now)
+        _, gripper_r = self._gripper_r.lookup_nearest(now)
 
         current = np.concatenate([
             pose_l, [gripper_l],
             pose_r, [gripper_r],
         ]).astype(np.float32)
-        target = np.zeros(14, dtype=np.float32)
 
-        n_steps = int(3.0 / self._dt)
-        actions = np.linspace(current, target, n_steps, endpoint=False, dtype=np.float32)
+        open_gripper = 4.5
+        closed_gripper = 0.0
+        open_duration = 0.5
+        open_wait_duration = 2.0
+        reset_duration = 3.0
+        close_duration = 0.5
+
+        opened = current.copy()
+        opened[6] = open_gripper
+        opened[13] = open_gripper
+
+        reset_open = np.zeros(14, dtype=np.float32)
+        reset_open[6] = open_gripper
+        reset_open[13] = open_gripper
+
+        reset_closed = reset_open.copy()
+        reset_closed[6] = closed_gripper
+        reset_closed[13] = closed_gripper
+
+        def segment(start, end, duration):
+            n_steps = max(2, int(duration / self._dt))
+            return np.linspace(start, end, n_steps, endpoint=True, dtype=np.float32)
+
+        actions = np.concatenate([
+            segment(current, opened, open_duration),
+            segment(opened, opened, open_wait_duration)[1:],
+            segment(opened, reset_open, reset_duration)[1:],
+            segment(reset_open, reset_closed, close_duration)[1:],
+        ], axis=0)
+        logger.info(
+            "Homing: open grippers %.2f -> wait %.1fs -> reset arms -> close grippers %.2f (%d steps)",
+            open_gripper, open_wait_duration, closed_gripper, len(actions),
+        )
         self.execute(actions={"arms": actions}, blocking=True)
 
     def shutdown(self):
