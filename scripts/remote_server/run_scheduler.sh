@@ -5,7 +5,7 @@
 # The target machine should have RB_* env vars configured in .profile.
 #
 # Env vars (on the target machine):
-#   RB_SCHEDULER_PY    — python executable (default: python)
+#   RB_SCHEDULER_PY    — python executable (default: ~/Projects/robot-bridge/.venv/bin/python)
 #   RB_POLICY_URL      — policy server WebSocket URL
 #   RB_ROBOT_URL       — robot server WebSocket URL
 #   RB_MASTER_URL      — master server WebSocket URL

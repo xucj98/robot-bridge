@@ -33,7 +33,7 @@
 
 set -uo pipefail
 
-for var in RB_OPENPI_POLICY_CONFIG RB_OPENPI_POLICY_DIR RB_POLICY_SSH RB_ROBOT_SSH RB_MASTER_SSH RB_SCHEDULER_SSH; do
+for var in RB_POLICY_SSH RB_ROBOT_SSH RB_MASTER_SSH RB_SCHEDULER_SSH; do
     if [ -z "${!var:-}" ]; then
         echo "Error: $var is required"
         exit 1
@@ -44,7 +44,7 @@ export RB_OPENPI_POLICY_CONFIG RB_OPENPI_POLICY_DIR
 export RB_POLICY_SSH RB_ROBOT_SSH RB_MASTER_SSH RB_SCHEDULER_SSH
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-SERVER_DIR="$SCRIPT_DIR/scripts/server"
+SERVER_DIR="$SCRIPT_DIR/scripts/remote_server"
 
 SESSION=takeover_e2e
 tmux kill-session -t "$SESSION" 2>/dev/null || true

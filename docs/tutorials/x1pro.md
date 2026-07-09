@@ -173,3 +173,39 @@ python scripts/tests/x1pro/x1pro_server_async.py \
 ```
 
 测试完成后，结果图和日志会写入 `--output-dir` 指定的目录。
+
+## X1Pro Master 部署与启动
+
+主臂机器的部署流程与从臂基本一致，使用 master 侧部署脚本：
+
+```bash
+bash scripts/deployment/x1pro_master.sh x1pro-m
+```
+
+如果主臂机器不能直接访问 GitHub，同样可以走本机代理：
+
+```bash
+bash scripts/deployment/x1pro_master.sh --proxy 172.27.240.1:7897 x1pro-m
+```
+
+部署后，主臂机器上的关键环境变量应为：
+
+```bash
+export RB_REPO=$HOME/Projects/robot-bridge
+export RB_ROBOT_PORT=9948
+export RB_MASTER_PY=$HOME/Projects/sdk_robot/.venv/bin/python
+export RB_X1PRO_MASTER_SDK_URL=x2://127.0.0.1:50051
+```
+
+在本机启动 master server 前，还需要配置主臂 SSH 目标：
+
+```bash
+export RB_MASTER_SSH=x1pro-m
+```
+
+启动主臂侧 server：
+
+```bash
+cd ~/Projects/robot-bridge
+bash scripts/remote_server/run_x1pro_master_server.sh
+```

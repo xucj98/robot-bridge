@@ -23,4 +23,4 @@ set -uo pipefail
 CONFIG=${1:-configs/policy_backends/openpi.yaml}
 
 exec ssh -t "$RB_POLICY_SSH" \
-    "bash -lc 'cd \${RB_REPO:-\$HOME/Projects/robot-bridge} && \${RB_POLICY_PY:-\$HOME/Projects/openpi/.venv/bin/python} scripts/run_policy_server.py --config $CONFIG'"
+    "CUDA_VISIBLE_DEVICES=0 bash -lc 'cd \${RB_REPO:-\$HOME/Projects/robot-bridge} && \${RB_POLICY_PY:-\$HOME/Projects/openpi/.venv/bin/python} scripts/run_policy_server.py --config $CONFIG'"

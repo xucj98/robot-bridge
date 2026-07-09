@@ -30,7 +30,7 @@ for var in RB_POLICY_SSH RB_ROBOT_SSH RB_SCHEDULER_SSH; do
 done
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-SERVER_DIR="$SCRIPT_DIR/scripts/server"
+SERVER_DIR="$SCRIPT_DIR/scripts/remote_server"
 
 SESSION=pi0_e2e
 tmux kill-session -t "$SESSION" 2>/dev/null || true
