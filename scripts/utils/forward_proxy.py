@@ -12,7 +12,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -83,6 +82,7 @@ printf 'Proxy environment variables %s in ~/.bashrc and ~/.profile.\n' \
 
 HOST_PATTERN = re.compile(r"^[A-Za-z0-9_.:%@+\[\]-]+$")
 PROXY_HOST_PATTERN = re.compile(r"^[A-Za-z0-9_.:%-]+$")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 @dataclass(frozen=True)
@@ -157,12 +157,7 @@ def validate_ssh_host(value: str) -> str:
 
 
 def state_directory() -> Path:
-    override = os.environ.get("ROBOT_BRIDGE_FORWARD_PROXY_STATE_DIR")
-    if override:
-        directory = Path(override).expanduser()
-    else:
-        uid = os.getuid() if hasattr(os, "getuid") else os.getpid()
-        directory = Path(tempfile.gettempdir()) / f"robot-bridge-forward-proxy-{uid}"
+    directory = PROJECT_ROOT / "tmp" / "forward_proxy"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory.chmod(0o700)
     return directory
@@ -303,9 +298,17 @@ def enable_proxy(
     print("Open a new remote login shell, or source ~/.bashrc, to use it.")
 
 
-def disable_proxy(ssh: str, ssh_host: str) -> None:
-    control_path, state_path = state_paths(ssh_host)
+def disable_proxy(
+    ssh: str,
+    ssh_host: str,
+    *,
+    control_path: Path | None = None,
+    state_path: Path | None = None,
+) -> None:
+    if control_path is None or state_path is None:
+        control_path, state_path = state_paths(ssh_host)
     config_error: Exception | None = None
+    tunnel_error: Exception | None = None
 
     try:
         update_remote_config(ssh, control_path, ssh_host, "off")
@@ -314,13 +317,68 @@ def disable_proxy(ssh: str, ssh_host: str) -> None:
 
     try:
         stop_tunnel(ssh, control_path, ssh_host)
-    finally:
+    except Exception as exc:
+        tunnel_error = exc
+
+    if config_error is None and tunnel_error is None:
         state_path.unlink(missing_ok=True)
 
     if config_error is not None:
         raise config_error
+    if tunnel_error is not None:
+        raise tunnel_error
     print(f"Remote proxy disabled for {ssh_host}.")
     print("Open a new remote login shell, or unset the proxy variables in this shell.")
+
+
+def disable_all_proxies(ssh: str) -> bool:
+    state_files = sorted(state_directory().glob("*.json"))
+    if not state_files:
+        print("No managed proxy tunnels found.")
+        return True
+
+    disabled = 0
+    failures: list[tuple[str, str]] = []
+
+    for state_path in state_files:
+        state = load_state(state_path)
+        ssh_host = state.get("ssh_host") if state is not None else None
+        if not isinstance(ssh_host, str) or not ssh_host:
+            failures.append((state_path.name, "invalid state file"))
+            continue
+
+        try:
+            validate_ssh_host(ssh_host)
+        except argparse.ArgumentTypeError as exc:
+            failures.append((state_path.name, str(exc)))
+            continue
+
+        print(f"Disabling remote proxy for {ssh_host} ...", flush=True)
+        try:
+            disable_proxy(
+                ssh,
+                ssh_host,
+                control_path=state_path.with_suffix(".sock"),
+                state_path=state_path,
+            )
+        except subprocess.CalledProcessError as exc:
+            failures.append((ssh_host, f"SSH command exited with code {exc.returncode}"))
+        except OSError as exc:
+            failures.append((ssh_host, str(exc)))
+        else:
+            disabled += 1
+
+    if failures:
+        print(
+            f"Disabled {disabled} proxy tunnel(s); {len(failures)} failed:",
+            file=sys.stderr,
+        )
+        for ssh_host, reason in failures:
+            print(f"  {ssh_host}: {reason}", file=sys.stderr)
+        return False
+
+    print(f"All {disabled} managed proxy tunnel(s) have been disabled.")
+    return True
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -329,7 +387,11 @@ def build_parser() -> argparse.ArgumentParser:
             "Let a remote SSH host use a local HTTP proxy through a managed reverse tunnel."
         )
     )
-    parser.add_argument("ssh_host", type=validate_ssh_host, help="SSH host, alias, or user@host")
+    parser.add_argument(
+        "ssh_host",
+        type=validate_ssh_host,
+        help="SSH host, alias, user@host, or 'all' with action 'off'",
+    )
     parser.add_argument("action", choices=("on", "off"), help="enable or disable forwarding")
     parser.add_argument(
         "--local-proxy",
@@ -349,6 +411,9 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
 
+    if args.ssh_host == "all" and args.action != "off":
+        parser.error("the 'all' target is only valid with action 'off'")
+
     local_proxy = args.local_proxy
     if args.action == "on" and local_proxy is None:
         try:
@@ -363,6 +428,8 @@ def main() -> int:
         parser.error("OpenSSH client 'ssh' was not found in PATH")
 
     try:
+        if args.ssh_host == "all":
+            return 0 if disable_all_proxies(ssh) else 1
         if args.action == "on":
             remote_port = args.remote_port or local_proxy.port
             enable_proxy(ssh, args.ssh_host, local_proxy, remote_port)
