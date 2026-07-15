@@ -1,0 +1,19 @@
+scheduler: openpi_smp2smp
+params:
+  # state_history_size / state_future_size / state_step / policy_hz
+  # come from the policy server metadata; set here only to override.
+  #
+  # latency_step: pipeline latency in policy steps (0 = synchronous
+  # behaviour).  Adjustable at runtime with [ / ].
+  #
+  # Keyboard: 0-9=set phase  l=phase lock  [/]=latency  s=single-step
+  #           Enter=next step  r=record
+  latency_step: 4
+  move_steps: 15
+  control_hz: 100.0
+  initial_phase: 0.0
+  image_format:
+    size: [224, 224]
+    encoding: jpeg
+    quality: 90
+  debug_iterations: 0

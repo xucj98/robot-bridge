@@ -8,19 +8,19 @@ scheduler pushes ``control_hz`` (= policy_hz, no interpolation) and
 the ``key_state`` spec to the robot server via ``configure``, together
 with the context sources.
 
-The mode decides the deployment timing being simulated — in
-particular whether any future actions are known at inference time:
+``latency_step`` is the single timing parameter — the simulated
+pipeline latency in policy steps:
 
-    sync:  execute(blocking=True), no pipeline latency, no action
-           skip.  No future action exists when the observation is
-           taken, so all future master/phase frames are padded +
-           master_mask=1 (inpainting), regardless of source.
-    async: execute(non-blocking); get_obs waits until latency_step
-           actions remain in the queue; the first latency_step
-           predicted steps are skipped (they "execute during
-           inference").  min(latency_step, state_future_size) future
-           frames are known and served unmasked; the rest are padded
-           + masked.
+    latency_step = 0: synchronous deployment.  Each observation is
+        taken after the queue fully drains; no future action exists,
+        so all future master/phase frames are padded + master_mask=1
+        (inpainting); no predicted steps are skipped.
+    latency_step > 0: asynchronous deployment.  get_obs waits until
+        latency_step actions remain in the queue; the first
+        latency_step predicted steps are skipped (they "execute
+        during inference").  min(latency_step, state_future_size)
+        future frames are known and served unmasked; the rest are
+        padded + masked.
 
 The context sources decide where master/phase values come from
 (handled by the offline controller):
@@ -28,10 +28,10 @@ The context sources decide where master/phase values come from
     master_source / phase_source: "dataset" | "last_infer"
       - dataset:    ground truth from the recorded episode — an
                     idealized context, isolating the model from its
-                    own estimation errors.  In async mode the known
-                    future frames are idealized to GT as well.
+                    own estimation errors.  Known future frames are
+                    idealized to GT as well.
       - last_infer: previous model outputs (as on the real robot,
-                    where estimation errors accumulate); async future
+                    where estimation errors accumulate); future
                     frames come from the pending action queue.
 
 No interpolation is performed — the offline controller replays the
@@ -52,12 +52,11 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
     """Offline evaluation scheduler for phase-augmented sm2sm checkpoints.
 
     Config params:
-        mode: "sync" | "async" (see module docstring).
+        latency_step: simulated pipeline latency in policy steps
+            (0 = synchronous; see module docstring).
         master_source: "dataset" | "last_infer".
         phase_source: "dataset" | "last_infer".
         move_steps: predicted steps executed per inference.
-        latency_step: simulated pipeline latency in policy steps
-            (async mode only).
         image_format: optional image encoding/resize dict.
         debug_iterations: stop after N iterations (0 = run forever).
 
@@ -70,11 +69,10 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
         self,
         policy_url: str,
         robot_url: str,
-        mode: str = "sync",
+        latency_step: int = 0,
         master_source: str = "dataset",
         phase_source: str = "dataset",
         move_steps: int = 15,
-        latency_step: int = 4,
         state_history_size: int = None,
         state_future_size: int = None,
         state_step: int = None,
@@ -82,17 +80,16 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
         image_format: dict = None,
         debug_iterations: int = 0,
     ):
-        if mode not in ("sync", "async"):
-            raise ValueError(f"Invalid mode: {mode}")
+        if latency_step < 0:
+            raise ValueError(f"Invalid latency_step: {latency_step}")
         for name, value in (("master_source", master_source), ("phase_source", phase_source)):
             if value not in ("dataset", "last_infer"):
                 raise ValueError(f"Invalid {name}: {value}")
 
-        self._mode = mode
         self._master_source = master_source
         self._phase_source = phase_source
         self._move_steps = move_steps
-        self._latency_step = latency_step if mode == "async" else 0
+        self._latency_step = latency_step
         self._state_history_size = state_history_size
         self._state_future_size = state_future_size
         self._state_step = state_step
@@ -126,24 +123,19 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
             self._phase_col = None
             self._master_end = 2 * self._slave_dim
 
-        # Future frames requested from the robot are determined by the
-        # mode alone: in sync deployment no future action is known at
-        # inference time (pad + mask); in async the next latency_step
-        # actions are already committed.  The source only decides their
-        # values (GT vs pending queue).
-        if self._mode == "sync":
-            self._master_future_count = 0
-        else:
-            self._master_future_count = min(self._latency_step, self._state_future_size)
+        # At observation time the next latency_step actions are already
+        # committed (pending in the queue), so that many future frames
+        # are known.  The source only decides their values (GT vs
+        # pending queue).  latency_step = 0 → no known future.
+        self._master_future_count = min(self._latency_step, self._state_future_size)
         self._phase_future_count = self._master_future_count if self._has_phase else 0
 
         self._first_iter = True
         logger.info(
-            "mode=%s master_source=%s phase_source=%s seq_len=%d "
-            "master_future=%d phase_future=%d latency_step=%d has_phase=%s",
-            self._mode, self._master_source, self._phase_source, self._state_seq_len,
-            self._master_future_count, self._phase_future_count,
-            self._latency_step, self._has_phase,
+            "latency_step=%d master_source=%s phase_source=%s seq_len=%d "
+            "future_known=%d has_phase=%s",
+            self._latency_step, self._master_source, self._phase_source,
+            self._state_seq_len, self._master_future_count, self._has_phase,
         )
 
     def _configure_robot(self):
@@ -181,7 +173,7 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
         if self._image_format is not None:
             req["image_format"] = self._image_format
 
-        if self._mode == "async" and not self._first_iter:
+        if not self._first_iter:
             req["wait_condition"] = {"action_queue_remaining": self._latency_step}
 
         return req
@@ -243,9 +235,8 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
     def build_act_request(self, policy_result: Dict[str, Any], robot_obs: Dict[str, Any]) -> Dict[str, Any]:
         """Extract master (+phase) predictions; no interpolation.
 
-        Async mode skips the first latency_step predictions (they
-        "execute during inference") and queues non-blocking; sync mode
-        executes the full chunk blocking.
+        The first latency_step predictions are skipped (they "execute
+        during inference"); with latency_step = 0 nothing is skipped.
         """
         actions = np.asarray(policy_result["actions"], dtype=np.float32)
 
@@ -262,5 +253,5 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
         return {
             "cmd": "execute",
             "actions": exec_actions,
-            "blocking": self._mode == "sync",
+            "blocking": False,
         }

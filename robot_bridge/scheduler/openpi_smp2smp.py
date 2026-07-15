@@ -1,0 +1,310 @@
+"""Real-robot scheduler for openpi smp2smp mode (slave+master+phase).
+
+A pure asynchronous pipeline: execute() is always non-blocking and
+each get_obs waits until ``latency_step`` actions remain in the
+robot's queue.  ``latency_step`` is the single timing parameter:
+
+    latency_step = 0: synchronous behaviour — the queue drains fully
+        before each observation, no future action is known (future
+        master/phase padded + mask=1), no predicted steps skipped.
+    latency_step > 0: inference overlaps execution.  The pending
+        min(latency_step, state_future_size) actions serve as known
+        future master frames; the first latency_step predictions are
+        skipped (they "execute during inference").
+
+Phase ownership: the master history is a physical quantity and stays
+in the robot's action queue (queried via ``master_state_ts``); the
+phase is a pure policy concept and is tracked scheduler-side by a
+:class:`PhaseTracker` — one value per enqueued policy step, aligned
+to the action queue by step count.
+
+Plain sm2sm checkpoints (no key_state metadata) degrade automatically:
+no phase column is written and the tracker is unused.
+
+Keyboard:
+    0-9    — manually set the phase (one-shot correction; rewrites
+             the tracker history, model predictions take over again)
+    l      — toggle phase lock (ignore model phase, feed manual value)
+    [ / ]  — decrease / increase latency_step at runtime
+    s      — toggle single-step mode (Enter releases each execute)
+    Enter  — release next step in single-step mode
+    r      — toggle recording
+"""
+
+import logging
+import threading
+from typing import Any, Dict
+
+import numpy as np
+
+from robot_bridge.scheduler.base import SchedulerBase
+from robot_bridge.scheduler.openpi_sm2sm_sync import interpolate_actions
+from robot_bridge.scheduler.phase_tracker import PhaseTracker
+from robot_bridge.utils.keyboard import KeyboardListener
+
+logger = logging.getLogger(__name__)
+
+
+class OpenPiSmp2SmpScheduler(SchedulerBase):
+    """Real-robot async scheduler for phase-augmented sm2sm checkpoints.
+
+    Config params:
+        latency_step: pipeline latency in policy steps (0 = sync
+            behaviour); adjustable at runtime via [ / ].
+        move_steps: predicted steps executed per inference.
+        control_hz: robot control frequency (Hz) for interpolation.
+        initial_phase: phase fed before the first prediction.
+        image_format: optional image encoding/resize dict.
+        debug_iterations: stop after N iterations (0 = run forever).
+
+    Training-time parameters (state_history_size, state_future_size,
+    state_step, policy_hz, phase layout) come from policy metadata;
+    the state-related ones can be overridden via config.
+    """
+
+    def __init__(
+        self,
+        policy_url: str,
+        robot_url: str,
+        latency_step: int = 4,
+        move_steps: int = 15,
+        control_hz: float = 100.0,
+        initial_phase: float = 0.0,
+        state_history_size: int = None,
+        state_future_size: int = None,
+        state_step: int = None,
+        policy_hz: float = None,
+        image_format: dict = None,
+        debug_iterations: int = 0,
+    ):
+        if latency_step < 0:
+            raise ValueError(f"Invalid latency_step: {latency_step}")
+
+        self._latency_step = latency_step
+        self._move_steps = move_steps
+        self._control_hz = control_hz
+        self._initial_phase = initial_phase
+        self._state_history_size = state_history_size
+        self._state_future_size = state_future_size
+        self._state_step = state_step
+        self._policy_hz = policy_hz
+        self._image_format = image_format
+
+        # Interactive state
+        self._single_step = False
+        self._step_event = threading.Event()
+
+        super().__init__(
+            policy_url=policy_url,
+            robot_url=robot_url,
+            debug_iterations=debug_iterations,
+        )
+
+    def init_state(self):
+        self._state_history_size = self.resolve_param("state_history_size", self._state_history_size)
+        self._state_future_size = self.resolve_param("state_future_size", self._state_future_size)
+        self._state_step = self.resolve_param("state_step", self._state_step)
+        self._policy_hz = float(self.resolve_param("policy_hz", self._policy_hz))
+        self._state_seq_len = self._state_history_size + 1 + self._state_future_size
+        self._interpolate_factor = int(self._control_hz / self._policy_hz)
+        self._action_horizon = self._policy_meta.get("action_horizon", 20)
+
+        self._slave_dim = self._policy_meta.get("slave_state_dim", 14)
+        self._state_width = self._policy_meta.get("model_action_dim", 32)
+
+        key_state = self._policy_meta.get("key_state")
+        self._has_phase = key_state is not None
+        if self._has_phase:
+            self._phase_col = int(key_state["phase_dim_index"])
+            self._master_end = int(key_state.get("base_sm2sm_dim", 2 * self._slave_dim))
+            self._phase_labels = key_state.get("phase_labels") or {}
+        else:
+            self._phase_col = None
+            self._master_end = 2 * self._slave_dim
+            self._phase_labels = {}
+
+        self._tracker = PhaseTracker(initial_phase=self._initial_phase)
+        self._last_logged_phase = None
+
+        self._first_iter = True
+        self._iter_latency = self._latency_step
+        logger.info(
+            "latency_step=%d seq_len=%d interpolate_factor=%d has_phase=%s horizon=%d",
+            self._latency_step, self._state_seq_len, self._interpolate_factor,
+            self._has_phase, self._action_horizon,
+        )
+
+    # ------------------------------------------------------------------
+    # Keyboard interaction
+    # ------------------------------------------------------------------
+    def setup_keyboard_handlers(self, kl: KeyboardListener):
+        if self._has_phase:
+            for digit in range(10):
+                kl.register(str(digit), lambda d=digit: self._set_phase(d))
+            kl.register("l", self._toggle_phase_lock)
+        kl.register("[", lambda: self._adjust_latency(-1))
+        kl.register("]", lambda: self._adjust_latency(+1))
+        kl.register("s", self._on_key_s)
+        kl.register("enter", self._step_event.set)
+        kl.register("r", self._toggle_recording)
+        logger.info(
+            "Keyboard: %s[/]=latency  s=single-step  Enter=next  r=record",
+            "0-9=phase  l=phase-lock  " if self._has_phase else "",
+        )
+
+    def _set_phase(self, phase: int):
+        self._tracker.override(float(phase))
+        label = self._phase_labels.get(str(phase), "")
+        logger.info("Manual phase → %d %s", phase, f"({label})" if label else "")
+
+    def _toggle_phase_lock(self):
+        self._tracker.toggle_lock()
+
+    def _adjust_latency(self, delta: int):
+        max_latency = max(0, self._action_horizon - self._move_steps)
+        new = min(max(self._latency_step + delta, 0), max_latency)
+        if new != self._latency_step:
+            self._latency_step = new
+            logger.info("latency_step → %d (takes effect next iteration)", new)
+        else:
+            logger.info("latency_step unchanged (%d, bounds [0, %d])", new, max_latency)
+
+    def _on_key_s(self):
+        self._single_step = not self._single_step
+        if self._single_step:
+            logger.info("Single-step ON — press Enter to execute each step")
+        else:
+            logger.info("Single-step OFF — continuous execution")
+            self._step_event.set()
+
+    # ------------------------------------------------------------------
+    # Build requests (subclass interface)
+    # ------------------------------------------------------------------
+    def build_obs_request(self) -> Dict[str, Any]:
+        # Snapshot latency for this iteration — the keyboard may change
+        # it between calls; obs/act of one iteration must agree.
+        self._iter_latency = self._latency_step
+        self._iter_future = min(self._iter_latency, self._state_future_size)
+
+        dt = self._state_step / self._policy_hz
+        history_ts = [-i * dt for i in range(self._state_history_size, 0, -1)] + [0.0]
+        future_ts = [(i + 1) * dt for i in range(self._iter_future)]
+
+        req = {
+            "cmd": "get_obs",
+            "slave_state_ts": history_ts,
+            "master_state_ts": history_ts + future_ts,
+            "image_ts": [0.0],
+        }
+
+        if self._image_format is not None:
+            req["image_format"] = self._image_format
+
+        if not self._first_iter:
+            req["wait_condition"] = {
+                "action_queue_remaining": self._iter_latency * self._interpolate_factor,
+            }
+
+        return req
+
+    def build_policy_obs(self, robot_obs: Dict[str, Any]) -> Dict[str, Any]:
+        """Build (state_seq_len, state_width) state from the robot obs.
+
+        Layout: [slave, master, ..., phase@phase_col, ..., mask@-1].
+        Master comes from the robot's action queue; phase comes from
+        the scheduler-side tracker, indexed by policy step count.
+        """
+        past_count = self._state_history_size + 1
+
+        slave_seq = np.asarray(robot_obs["slave_state"], dtype=np.float32)
+        slave_seq = np.concatenate(
+            [slave_seq, np.repeat(slave_seq[-1:], self._state_future_size, axis=0)]
+        )
+
+        master_seq = np.asarray(robot_obs["master_state"], dtype=np.float32)
+        master_pad = self._state_seq_len - len(master_seq)
+        if master_pad > 0:
+            master_seq = np.concatenate(
+                [master_seq, np.repeat(master_seq[-1:], master_pad, axis=0)]
+            )
+
+        state = np.zeros((self._state_seq_len, self._state_width), dtype=np.float32)
+        state[:, : self._slave_dim] = slave_seq
+        state[:, self._slave_dim : self._master_end] = master_seq
+
+        if self._has_phase:
+            # Current policy step: queue holds iter_latency pending
+            # steps, so the step executing now is enqueued - latency - 1.
+            cur = self._tracker.enqueued - self._iter_latency - 1
+            offsets = range(-self._state_history_size, self._state_future_size + 1)
+            phase_seq = [
+                self._tracker.phase_at(cur + offset * self._state_step)
+                for offset in offsets
+            ]
+            state[:, self._phase_col] = np.asarray(phase_seq, dtype=np.float32)
+            self._log_phase_transition(phase_seq[self._state_history_size])
+
+        # Mask padded (inpainting) master frames
+        if master_pad > 0:
+            state[self._state_seq_len - master_pad :, -1] = 1.0
+
+        images = robot_obs["images"]
+        if self._image_format is not None and self._image_format.get("encoding") == "jpeg":
+            from robot_bridge.utils.image import decode_jpeg
+            images = {name: decode_jpeg(data) for name, data in images.items()}
+
+        return {
+            "images": {
+                "left_wrist_view": np.asarray(images["left_wrist_view"][-1], dtype=np.uint8),
+                "face_view": np.asarray(images["face_view"][-1], dtype=np.uint8),
+                "right_wrist_view": np.asarray(images["right_wrist_view"][-1], dtype=np.uint8),
+            },
+            "prompt": "",
+            "state": state,
+        }
+
+    def _log_phase_transition(self, current_phase: float):
+        rounded = int(round(current_phase))
+        if rounded != self._last_logged_phase:
+            label = self._phase_labels.get(str(rounded), "")
+            source = "locked" if self._tracker.locked else "model"
+            logger.info(
+                "Phase %s → %d %s(%s)",
+                self._last_logged_phase, rounded,
+                f"({label}) " if label else "", source,
+            )
+            self._last_logged_phase = rounded
+
+    def build_act_request(self, policy_result: Dict[str, Any], robot_obs: Dict[str, Any]) -> Dict[str, Any]:
+        """Skip latency steps, record phases, interpolate, execute.
+
+        Non-blocking: the next get_obs's wait_condition provides the
+        pipeline timing.
+        """
+        actions = np.asarray(policy_result["actions"], dtype=np.float32)
+
+        start = self._iter_latency
+        end = start + self._move_steps
+        master_actions = actions[start:end, self._slave_dim : self._master_end]
+
+        if self._has_phase:
+            self._tracker.append(actions[start:end, self._phase_col])
+
+        # Prepend last known master state as interpolation anchor
+        # (queue tail when future frames were fetched).
+        anchor = np.asarray(robot_obs["master_state"], dtype=np.float32)[-1]
+        interp_input = np.concatenate([[anchor], master_actions])
+
+        if self._interpolate_factor > 1:
+            exec_actions = interpolate_actions(interp_input, self._interpolate_factor)[1:]
+        else:
+            exec_actions = master_actions
+
+        if self._single_step:
+            logger.info("Single-step: press Enter to execute")
+            self._step_event.clear()
+            self._step_event.wait()
+
+        self._first_iter = False
+
+        return {"cmd": "execute", "actions": {"arms": exec_actions}, "blocking": False}

@@ -3,20 +3,20 @@ params:
   # state_history_size / state_future_size / state_step / policy_hz
   # come from the policy server metadata; set here only to override.
   #
-  # mode: sync  = blocking execution, no pipeline latency; future
-  #               master/phase always padded + masked (unknown).
-  #       async = simulates deployment latency (latency_step); the
-  #               next latency_step actions are known → served as
-  #               unmasked future frames.
+  # latency_step: simulated pipeline latency in policy steps.
+  #       0  = synchronous deployment (queue drained before each obs;
+  #            future master/phase padded + masked).
+  #       >0 = async deployment (latency_step actions pending at obs
+  #            time serve as known future; that many predicted steps
+  #            are skipped).
   # master_source / phase_source:
   #       dataset    = ground truth (idealized context)
   #       last_infer = previous model outputs (error accumulation,
   #                    as on the real robot)
-  mode: sync
+  latency_step: 0
   master_source: dataset
   phase_source: dataset
   move_steps: 15
-  latency_step: 4        # async mode only
   image_format:
     size: [224, 224]
     encoding: jpeg

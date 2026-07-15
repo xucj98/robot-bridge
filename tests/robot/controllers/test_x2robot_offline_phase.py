@@ -129,8 +129,8 @@ class FakePlainSm2SmBackend(FakePhaseBackend):
 _PORT = [18700]
 
 
-def _run_case(dataset_dir, out_dir, mode, master_source, phase_source,
-              latency_step=4, backend_cls=FakePhaseBackend):
+def _run_case(dataset_dir, out_dir, master_source, phase_source,
+              latency_step=0, backend_cls=FakePhaseBackend):
     port = _PORT[0]
     _PORT[0] += 2
 
@@ -150,7 +150,6 @@ def _run_case(dataset_dir, out_dir, mode, master_source, phase_source,
         scheduler = OpenPiSmp2SmpOfflineScheduler(
             policy_url=f"ws://127.0.0.1:{port + 1}",
             robot_url=f"ws://127.0.0.1:{port}",
-            mode=mode,
             master_source=master_source,
             phase_source=phase_source,
             move_steps=MOVE,
@@ -174,12 +173,12 @@ def gt_timelines():
     return gt_master, gt_phase
 
 
-def test_sync_dataset(dataset_dir, gt_timelines, tmp_path):
-    """dataset source: GT history/current; sync mode: future padded + masked."""
+def test_latency0_dataset(dataset_dir, gt_timelines, tmp_path):
+    """dataset source: GT history/current; latency 0: future padded + masked."""
     gt_master_t, gt_phase_t = gt_timelines
     n_target = len(gt_master_t)
 
-    backend, metrics = _run_case(dataset_dir, tmp_path, "sync", "dataset", "dataset")
+    backend, metrics = _run_case(dataset_dir, tmp_path, "dataset", "dataset")
     assert backend.received[0].shape == (H + 1 + F, 32)
 
     for k, st in enumerate(backend.received):
@@ -198,13 +197,13 @@ def test_sync_dataset(dataset_dir, gt_timelines, tmp_path):
     assert metrics["aggregate"]["phase_accuracy"] > 0.9
 
 
-def test_async_dataset(dataset_dir, gt_timelines, tmp_path):
-    """async + dataset: known future frames are idealized to GT, unmasked."""
+def test_latency4_dataset(dataset_dir, gt_timelines, tmp_path):
+    """latency 4 + dataset: known future frames are idealized to GT, unmasked."""
     gt_master_t, gt_phase_t = gt_timelines
     n_target = len(gt_master_t)
 
     backend, _ = _run_case(
-        dataset_dir, tmp_path, "async", "dataset", "dataset", latency_step=4
+        dataset_dir, tmp_path, "dataset", "dataset", latency_step=4
     )
     # iter1: 11 of 15 actions drained (4 remain), current=11;
     # future = min(latency=4, F=3) = 3 frames of GT, no padding → no mask
@@ -215,9 +214,9 @@ def test_async_dataset(dataset_dir, gt_timelines, tmp_path):
     assert (st[:, 31] == 0.0).all()
 
 
-def test_sync_last_infer(dataset_dir, tmp_path):
-    """last_infer source: context from previous predictions, future masked."""
-    backend, metrics = _run_case(dataset_dir, tmp_path, "sync", "last_infer", "last_infer")
+def test_latency0_last_infer(dataset_dir, tmp_path):
+    """last_infer source, latency 0: context from previous predictions, future masked."""
+    backend, metrics = _run_case(dataset_dir, tmp_path, "last_infer", "last_infer")
     states = backend.received
 
     for k, st in enumerate(states):
@@ -244,7 +243,7 @@ def test_no_phase_sm2sm(dataset_dir, gt_timelines, tmp_path):
     n_target = len(gt_master_t)
 
     backend, metrics = _run_case(
-        dataset_dir, tmp_path, "sync", "dataset", "dataset",
+        dataset_dir, tmp_path, "dataset", "dataset",
         backend_cls=FakePlainSm2SmBackend,
     )
     for k, st in enumerate(backend.received):
@@ -258,10 +257,10 @@ def test_no_phase_sm2sm(dataset_dir, gt_timelines, tmp_path):
     assert "phase_mae" not in metrics["aggregate"]
 
 
-def test_async_last_infer(dataset_dir, tmp_path):
-    """async: future master comes from the pending action queue."""
+def test_latency4_last_infer(dataset_dir, tmp_path):
+    """latency 4: future master comes from the pending action queue."""
     backend, _ = _run_case(
-        dataset_dir, tmp_path, "async", "last_infer", "last_infer", latency_step=4
+        dataset_dir, tmp_path, "last_infer", "last_infer", latency_step=4
     )
     states = backend.received
 
