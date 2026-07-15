@@ -70,7 +70,9 @@ def interpolate_actions(actions: np.ndarray, factor: int) -> np.ndarray:
 class OpenPiSm2SmSyncScheduler(SchedulerBase):
     """Synchronous scheduler for openpi Pi0 sm2sm mode on X1 Pro.
 
-    All params are provided via config — no openpi dependency at runtime.
+    Training-time parameters (state_history_size, state_future_size,
+    state_step, policy_hz) come from the policy server's metadata by
+    default; config values act as explicit overrides.
 
     Config params:
         state_history_size: number of history frames in state sequence.
@@ -89,11 +91,11 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         self,
         policy_url: str,
         robot_url: str,
-        state_history_size: int = 0,
-        state_future_size: int = 0,
-        state_step: int = 1,
+        state_history_size: int = None,
+        state_future_size: int = None,
+        state_step: int = None,
         move_steps: int = 15,
-        policy_hz: float = 20.0,
+        policy_hz: float = None,
         control_hz: float = 200.0,
         image_format: dict = None,
         debug_iterations: int = 0,
@@ -118,6 +120,10 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         )
 
     def init_state(self):
+        self._state_history_size = self.resolve_param("state_history_size", self._state_history_size)
+        self._state_future_size = self.resolve_param("state_future_size", self._state_future_size)
+        self._state_step = self.resolve_param("state_step", self._state_step)
+        self._policy_hz = float(self.resolve_param("policy_hz", self._policy_hz))
         self._state_seq_len = self._state_history_size + 1 + self._state_future_size
         self._interpolate_factor = int(self._control_hz / self._policy_hz)
         logger.info(

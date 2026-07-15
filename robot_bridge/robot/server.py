@@ -130,13 +130,18 @@ def create_robot_server(
 
             # Built-in commands that need special handling
             if cmd == "get_obs":
-                obs = controller.get_obs(
-                    slave_state_ts=request.get("slave_state_ts"),
-                    master_state_ts=request.get("master_state_ts"),
-                    image_ts=request.get("image_ts"),
-                    image_format=request.get("image_format"),
-                    wait_condition=request.get("wait_condition"),
-                )
+                kwargs = {
+                    "slave_state_ts": request.get("slave_state_ts"),
+                    "master_state_ts": request.get("master_state_ts"),
+                    "image_ts": request.get("image_ts"),
+                    "image_format": request.get("image_format"),
+                    "wait_condition": request.get("wait_condition"),
+                }
+                # Optional extension — only controllers that support it
+                # (e.g. x2robot_offline) accept phase_ts.
+                if "phase_ts" in request:
+                    kwargs["phase_ts"] = request.get("phase_ts")
+                obs = controller.get_obs(**kwargs)
                 return {"status": "ok", "obs": obs}
 
             if cmd == "execute":

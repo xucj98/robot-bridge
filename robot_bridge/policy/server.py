@@ -62,6 +62,8 @@ def create_policy_server(
 
     def handler(request: Dict[str, Any]) -> Dict[str, Any]:
         try:
+            if request.get("cmd") == "get_metadata":
+                return {"status": "ok", "metadata": backend.get_metadata()}
             result = backend.infer(request)
             result["status"] = "ok"
             return result

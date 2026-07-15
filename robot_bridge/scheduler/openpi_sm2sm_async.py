@@ -56,12 +56,12 @@ class OpenPiSm2SmAsyncScheduler(SchedulerBase):
         self,
         policy_url: str,
         robot_url: str,
-        state_history_size: int = 0,
-        state_future_size: int = 0,
-        state_step: int = 1,
+        state_history_size: int = None,
+        state_future_size: int = None,
+        state_step: int = None,
         move_steps: int = 15,
         latency_step: int = 0,
-        policy_hz: float = 20.0,
+        policy_hz: float = None,
         control_hz: float = 100.0,
         image_format: dict = None,
         debug_iterations: int = 0,
@@ -82,6 +82,10 @@ class OpenPiSm2SmAsyncScheduler(SchedulerBase):
         )
 
     def init_state(self):
+        self._state_history_size = self.resolve_param("state_history_size", self._state_history_size)
+        self._state_future_size = self.resolve_param("state_future_size", self._state_future_size)
+        self._state_step = self.resolve_param("state_step", self._state_step)
+        self._policy_hz = float(self.resolve_param("policy_hz", self._policy_hz))
         self._state_seq_len = self._state_history_size + 1 + self._state_future_size
         self._interpolate_factor = int(self._control_hz / self._policy_hz)
         self._first_iter = True

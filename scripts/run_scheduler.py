@@ -50,6 +50,13 @@ def main():
             robot_url=args.robot_url,
             **params,
         )
+    elif scheduler_name == "openpi_smp2smp_offline":
+        from robot_bridge.scheduler.openpi_smp2smp_offline import OpenPiSmp2SmpOfflineScheduler
+        scheduler = OpenPiSmp2SmpOfflineScheduler(
+            policy_url=args.policy_url,
+            robot_url=args.robot_url,
+            **params,
+        )
     elif scheduler_name == "openpi_sm2sm_async_takeover":
         from robot_bridge.scheduler.openpi_sm2sm_async_takeover import OpenPiSm2SmAsyncTakeoverScheduler
         scheduler = OpenPiSm2SmAsyncTakeoverScheduler(

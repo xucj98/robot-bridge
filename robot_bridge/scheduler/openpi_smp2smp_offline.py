@@ -1,0 +1,266 @@
+"""Offline scheduler for openpi smp2smp mode (slave+master+phase).
+
+Designed to run against the ``x2robot_offline`` dataset controller for
+offline evaluation of phase-augmented (key-state) sm2sm checkpoints.
+All training-time parameters (state layout, policy_hz, phase spec)
+come from the policy server's checkpoint metadata; at startup the
+scheduler pushes ``control_hz`` (= policy_hz, no interpolation) and
+the ``key_state`` spec to the robot server via ``configure``, together
+with the context sources.
+
+The mode decides the deployment timing being simulated — in
+particular whether any future actions are known at inference time:
+
+    sync:  execute(blocking=True), no pipeline latency, no action
+           skip.  No future action exists when the observation is
+           taken, so all future master/phase frames are padded +
+           master_mask=1 (inpainting), regardless of source.
+    async: execute(non-blocking); get_obs waits until latency_step
+           actions remain in the queue; the first latency_step
+           predicted steps are skipped (they "execute during
+           inference").  min(latency_step, state_future_size) future
+           frames are known and served unmasked; the rest are padded
+           + masked.
+
+The context sources decide where master/phase values come from
+(handled by the offline controller):
+
+    master_source / phase_source: "dataset" | "last_infer"
+      - dataset:    ground truth from the recorded episode — an
+                    idealized context, isolating the model from its
+                    own estimation errors.  In async mode the known
+                    future frames are idealized to GT as well.
+      - last_infer: previous model outputs (as on the real robot,
+                    where estimation errors accumulate); async future
+                    frames come from the pending action queue.
+
+No interpolation is performed — the offline controller replays the
+dataset at policy_hz, one action per policy step.
+"""
+
+import logging
+from typing import Any, Dict
+
+import numpy as np
+
+from robot_bridge.scheduler.base import SchedulerBase
+
+logger = logging.getLogger(__name__)
+
+
+class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
+    """Offline evaluation scheduler for phase-augmented sm2sm checkpoints.
+
+    Config params:
+        mode: "sync" | "async" (see module docstring).
+        master_source: "dataset" | "last_infer".
+        phase_source: "dataset" | "last_infer".
+        move_steps: predicted steps executed per inference.
+        latency_step: simulated pipeline latency in policy steps
+            (async mode only).
+        image_format: optional image encoding/resize dict.
+        debug_iterations: stop after N iterations (0 = run forever).
+
+    Training-time parameters (state_history_size, state_future_size,
+    state_step, policy_hz, phase layout) come from policy metadata;
+    the state-related ones can be overridden via config.
+    """
+
+    def __init__(
+        self,
+        policy_url: str,
+        robot_url: str,
+        mode: str = "sync",
+        master_source: str = "dataset",
+        phase_source: str = "dataset",
+        move_steps: int = 15,
+        latency_step: int = 4,
+        state_history_size: int = None,
+        state_future_size: int = None,
+        state_step: int = None,
+        policy_hz: float = None,
+        image_format: dict = None,
+        debug_iterations: int = 0,
+    ):
+        if mode not in ("sync", "async"):
+            raise ValueError(f"Invalid mode: {mode}")
+        for name, value in (("master_source", master_source), ("phase_source", phase_source)):
+            if value not in ("dataset", "last_infer"):
+                raise ValueError(f"Invalid {name}: {value}")
+
+        self._mode = mode
+        self._master_source = master_source
+        self._phase_source = phase_source
+        self._move_steps = move_steps
+        self._latency_step = latency_step if mode == "async" else 0
+        self._state_history_size = state_history_size
+        self._state_future_size = state_future_size
+        self._state_step = state_step
+        self._policy_hz = policy_hz
+        self._image_format = image_format
+
+        super().__init__(
+            policy_url=policy_url,
+            robot_url=robot_url,
+            debug_iterations=debug_iterations,
+        )
+
+        self._configure_robot()
+
+    def init_state(self):
+        self._state_history_size = self.resolve_param("state_history_size", self._state_history_size)
+        self._state_future_size = self.resolve_param("state_future_size", self._state_future_size)
+        self._state_step = self.resolve_param("state_step", self._state_step)
+        self._policy_hz = float(self.resolve_param("policy_hz", self._policy_hz))
+        self._state_seq_len = self._state_history_size + 1 + self._state_future_size
+
+        self._slave_dim = self._policy_meta.get("slave_state_dim", 14)
+        self._state_width = self._policy_meta.get("model_action_dim", 32)
+
+        key_state = self._policy_meta.get("key_state")
+        self._has_phase = key_state is not None
+        if self._has_phase:
+            self._phase_col = int(key_state["phase_dim_index"])
+            self._master_end = int(key_state.get("base_sm2sm_dim", 2 * self._slave_dim))
+        else:
+            self._phase_col = None
+            self._master_end = 2 * self._slave_dim
+
+        # Future frames requested from the robot are determined by the
+        # mode alone: in sync deployment no future action is known at
+        # inference time (pad + mask); in async the next latency_step
+        # actions are already committed.  The source only decides their
+        # values (GT vs pending queue).
+        if self._mode == "sync":
+            self._master_future_count = 0
+        else:
+            self._master_future_count = min(self._latency_step, self._state_future_size)
+        self._phase_future_count = self._master_future_count if self._has_phase else 0
+
+        self._first_iter = True
+        logger.info(
+            "mode=%s master_source=%s phase_source=%s seq_len=%d "
+            "master_future=%d phase_future=%d latency_step=%d has_phase=%s",
+            self._mode, self._master_source, self._phase_source, self._state_seq_len,
+            self._master_future_count, self._phase_future_count,
+            self._latency_step, self._has_phase,
+        )
+
+    def _configure_robot(self):
+        """Push control_hz + key_state + context sources to the robot server."""
+        req = {
+            "cmd": "configure",
+            "control_hz": self._policy_hz,
+            "master_source": self._master_source,
+            "phase_source": self._phase_source,
+        }
+        key_state = self._policy_meta.get("key_state")
+        if key_state is not None:
+            req["key_state"] = key_state
+        resp = self._robot_client.call(req)
+        if resp.get("status") != "ok":
+            raise RuntimeError(f"Robot configure failed: {resp}")
+        logger.info("Robot configured: %s", resp.get("applied"))
+
+    # ------------------------------------------------------------------
+    # Build requests (subclass interface)
+    # ------------------------------------------------------------------
+    def build_obs_request(self) -> Dict[str, Any]:
+        dt = self._state_step / self._policy_hz
+        history_ts = [-i * dt for i in range(self._state_history_size, 0, -1)] + [0.0]
+
+        req = {
+            "cmd": "get_obs",
+            "slave_state_ts": history_ts,
+            "master_state_ts": history_ts + [(i + 1) * dt for i in range(self._master_future_count)],
+            "image_ts": [0.0],
+        }
+        if self._has_phase:
+            req["phase_ts"] = history_ts + [(i + 1) * dt for i in range(self._phase_future_count)]
+
+        if self._image_format is not None:
+            req["image_format"] = self._image_format
+
+        if self._mode == "async" and not self._first_iter:
+            req["wait_condition"] = {"action_queue_remaining": self._latency_step}
+
+        return req
+
+    def build_policy_obs(self, robot_obs: Dict[str, Any]) -> Dict[str, Any]:
+        """Build (state_seq_len, state_width) state from the robot obs.
+
+        Layout: [slave, master, ..., phase@phase_col, ..., mask@-1].
+        Frames whose master is padded (not served by the robot) are
+        marked with mask=1, matching the training-time random_drop
+        augmentation.
+        """
+        past_count = self._state_history_size + 1
+
+        slave_seq = np.asarray(robot_obs["slave_state"], dtype=np.float32)
+        slave_seq = np.concatenate(
+            [slave_seq, np.repeat(slave_seq[-1:], self._state_future_size, axis=0)]
+        )
+
+        master_seq = np.asarray(robot_obs["master_state"], dtype=np.float32)
+        master_pad = self._state_seq_len - len(master_seq)
+        if master_pad > 0:
+            master_seq = np.concatenate(
+                [master_seq, np.repeat(master_seq[-1:], master_pad, axis=0)]
+            )
+
+        state = np.zeros((self._state_seq_len, self._state_width), dtype=np.float32)
+        state[:, : self._slave_dim] = slave_seq
+        state[:, self._slave_dim : self._master_end] = master_seq
+
+        if self._has_phase:
+            phase_seq = np.asarray(robot_obs["phase"], dtype=np.float32).reshape(-1)
+            phase_pad = self._state_seq_len - len(phase_seq)
+            if phase_pad > 0:
+                phase_seq = np.concatenate(
+                    [phase_seq, np.repeat(phase_seq[-1:], phase_pad)]
+                )
+            state[:, self._phase_col] = phase_seq
+
+        # Mask padded (inpainting) master frames
+        if master_pad > 0:
+            state[past_count + self._master_future_count :, -1] = 1.0
+
+        images = robot_obs["images"]
+        if self._image_format is not None and self._image_format.get("encoding") == "jpeg":
+            from robot_bridge.utils.image import decode_jpeg
+            images = {name: decode_jpeg(data) for name, data in images.items()}
+
+        return {
+            "images": {
+                "left_wrist_view": np.asarray(images["left_wrist_view"][-1], dtype=np.uint8),
+                "face_view": np.asarray(images["face_view"][-1], dtype=np.uint8),
+                "right_wrist_view": np.asarray(images["right_wrist_view"][-1], dtype=np.uint8),
+            },
+            "prompt": "",
+            "state": state,
+        }
+
+    def build_act_request(self, policy_result: Dict[str, Any], robot_obs: Dict[str, Any]) -> Dict[str, Any]:
+        """Extract master (+phase) predictions; no interpolation.
+
+        Async mode skips the first latency_step predictions (they
+        "execute during inference") and queues non-blocking; sync mode
+        executes the full chunk blocking.
+        """
+        actions = np.asarray(policy_result["actions"], dtype=np.float32)
+
+        start = self._latency_step
+        end = start + self._move_steps
+        master_actions = actions[start:end, self._slave_dim : self._master_end]
+
+        exec_actions: Dict[str, Any] = {"arms": master_actions}
+        if self._has_phase:
+            exec_actions["phase"] = actions[start:end, self._phase_col]
+
+        self._first_iter = False
+
+        return {
+            "cmd": "execute",
+            "actions": exec_actions,
+            "blocking": self._mode == "sync",
+        }

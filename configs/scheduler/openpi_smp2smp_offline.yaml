@@ -1,0 +1,24 @@
+scheduler: openpi_smp2smp_offline
+params:
+  # state_history_size / state_future_size / state_step / policy_hz
+  # come from the policy server metadata; set here only to override.
+  #
+  # mode: sync  = blocking execution, no pipeline latency; future
+  #               master/phase always padded + masked (unknown).
+  #       async = simulates deployment latency (latency_step); the
+  #               next latency_step actions are known → served as
+  #               unmasked future frames.
+  # master_source / phase_source:
+  #       dataset    = ground truth (idealized context)
+  #       last_infer = previous model outputs (error accumulation,
+  #                    as on the real robot)
+  mode: sync
+  master_source: dataset
+  phase_source: dataset
+  move_steps: 15
+  latency_step: 4        # async mode only
+  image_format:
+    size: [224, 224]
+    encoding: jpeg
+    quality: 90
+  debug_iterations: 0

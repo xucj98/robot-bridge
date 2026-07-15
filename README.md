@@ -41,8 +41,10 @@ python scripts/run_policy_server.py \
     --host 0.0.0.0 \
     --port 8000 \
     --overrides \
-        params.policy_config=config-name \
         params.policy_dir=/path/to/checkpoint/
+# 训练配置从 checkpoint 的 metadata/ 自动加载；
+# 老 checkpoint（无 metadata）需额外给 params.policy_config 和 params.policy_hz
+
 ```
 
 ### 2. Robot Server（机器人，sdk_robot 环境）

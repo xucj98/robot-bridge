@@ -1,7 +1,10 @@
 backend: openpi
 params:
-  policy_config: config_name
   policy_dir: /path/to/checkpoint/
+  # Fallback training fps for legacy checkpoints without dataset
+  # metadata; the checkpoint metadata wins on conflict (with a warning).
+  policy_hz: 20.0
+  # policy_config: training config name, only for legacy checkpoints
   default_prompt: ""
 env_map:
   params.policy_config: RB_OPENPI_POLICY_CONFIG

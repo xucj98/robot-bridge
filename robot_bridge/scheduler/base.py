@@ -78,7 +78,45 @@ class SchedulerBase:
             policy_url, robot_url,
         )
 
+        self._policy_meta = self._fetch_policy_metadata()
+
         self.init_state()
+
+    def _fetch_policy_metadata(self) -> Dict[str, Any]:
+        """Query the policy server for training-time metadata.
+
+        Returns ``{}`` if the policy server has no metadata (e.g. mock
+        backend or an older server without get_metadata support).
+        """
+        try:
+            resp = self._policy_client.call({"cmd": "get_metadata"})
+        except Exception as e:
+            logger.warning("get_metadata failed: %s", e)
+            return {}
+        if resp.get("status") != "ok":
+            logger.warning("get_metadata not supported by policy server: %s", resp)
+            return {}
+        meta = resp.get("metadata") or {}
+        if meta:
+            logger.info("Policy metadata: %s", meta)
+        return meta
+
+    def resolve_param(self, name: str, config_value, default=None):
+        """Resolve a parameter: config override > policy metadata > default.
+
+        Config values are explicit overrides, so they win.  Raises if
+        the parameter is nowhere to be found and no default is given.
+        """
+        if config_value is not None:
+            return config_value
+        if name in self._policy_meta:
+            return self._policy_meta[name]
+        if default is not None:
+            return default
+        raise ValueError(
+            f"Parameter {name!r} not in scheduler config and policy server "
+            "provided no metadata for it."
+        )
 
     # ------------------------------------------------------------------
     # Subclass interface
