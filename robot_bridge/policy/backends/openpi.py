@@ -50,6 +50,12 @@ class OpenPiBackend(PolicyBackend):
         try:
             cfg = _checkpoint_metadata.load_train_config(policy_dir)
             logger.info("Loaded train config from checkpoint metadata: %s", policy_dir)
+            if policy_config and policy_config != cfg.name:
+                logger.warning(
+                    "Config policy_config=%r differs from the checkpoint's saved "
+                    "config %r — using the checkpoint metadata.",
+                    policy_config, cfg.name,
+                )
         except FileNotFoundError:
             if not policy_config:
                 raise ValueError(
