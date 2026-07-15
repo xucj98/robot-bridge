@@ -5,16 +5,17 @@
 #
 # 用法:
 #   RB_POLICY_PY=/path/to/python/for/policy \
-#   RB_OPENPI_POLICY_CONFIG=config-name \
 #   RB_OPENPI_POLICY_DIR=/path/to/checkpoint \
 #   bash scripts/tests/test_pi0_mock_e2e.sh
+#
+# 老 checkpoint（无 metadata）需额外设置 RB_OPENPI_POLICY_CONFIG
 
 export RB_LOG_LEVEL=${RB_LOG_LEVEL:-DEBUG}
 
 set -uo pipefail
 
-if [ -z "${RB_OPENPI_POLICY_CONFIG:-}" ] || [ -z "${RB_OPENPI_POLICY_DIR:-}" ]; then
-    echo "Error: RB_OPENPI_POLICY_CONFIG and RB_OPENPI_POLICY_DIR are required"
+if [ -z "${RB_OPENPI_POLICY_DIR:-}" ]; then
+    echo "Error: RB_OPENPI_POLICY_DIR is required"
     exit 1
 fi
 
@@ -25,7 +26,7 @@ cd "$(dirname "$0")/../../.."
 cleanup() { kill %1 %2 2>/dev/null || true; wait 2>/dev/null || true; }
 trap cleanup EXIT
 
-echo "=== Pi0 Policy Server (config=$RB_OPENPI_POLICY_CONFIG) ==="
+echo "=== Pi0 Policy Server (dir=$RB_OPENPI_POLICY_DIR) ==="
 $RB_POLICY_PY scripts/run_policy_server.py \
     --config configs/policy_backends/openpi.yaml \
     --port 8000 &

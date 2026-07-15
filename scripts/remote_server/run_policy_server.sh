@@ -7,8 +7,8 @@
 # Env vars (on the target machine):
 #   RB_POLICY_PORT             — listen port (default: 8000)
 #   RB_POLICY_PY               — python executable (default: \$HOME/Projects/openpi/.venv/bin/python)
-#   RB_OPENPI_POLICY_CONFIG    — openpi config name
 #   RB_OPENPI_POLICY_DIR       — checkpoint directory
+#   RB_OPENPI_POLICY_CONFIG    — openpi config name（仅老 checkpoint 需要）
 #
 # Env vars (locally, for SSH):
 #   RB_POLICY_SSH  — SSH target (required, e.g. xr@192.168.31.51)

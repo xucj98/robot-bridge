@@ -12,7 +12,6 @@
 #   └──────────────────┴──────────────────┘
 #
 # 用法:
-#   RB_OPENPI_POLICY_CONFIG=pick_sm2sm \
 #   RB_OPENPI_POLICY_DIR=/path/to/checkpoint \
 #   RB_POLICY_SSH=xr@192.168.31.51 \
 #   RB_ROBOT_SSH=xr@192.168.31.174 \
@@ -21,8 +20,10 @@
 #   bash scripts/tests/test_pi0_x1pro_takeover_e2e.sh
 #
 # 必填环境变量:
-#   RB_OPENPI_POLICY_CONFIG — openpi config 名
 #   RB_OPENPI_POLICY_DIR    — checkpoint 目录路径
+#
+# 可选环境变量:
+#   RB_OPENPI_POLICY_CONFIG — openpi config 名（仅老 checkpoint 需要）
 #   RB_POLICY_SSH           — policy server SSH target
 #   RB_ROBOT_SSH            — slave server SSH target
 #   RB_MASTER_SSH           — master server SSH target

@@ -27,8 +27,9 @@
     echo "source ~/.robot_bridge_env.sh" >> ~/.profile
     
     echo "export RB_REPO=\$HOME/Projects/robot-bridge" >> ~/.robot_bridge_env.sh
-    echo "export RB_OPENPI_POLICY_CONFIG=<config-name>" >> ~/.robot_bridge_env.sh
     echo "export RB_OPENPI_POLICY_DIR=<policy-dir>" >> ~/.robot_bridge_env.sh
+    # 老 checkpoint（无 metadata/ 目录）才需要:
+    # echo "export RB_OPENPI_POLICY_CONFIG=<config-name>" >> ~/.robot_bridge_env.sh
     echo "export RB_POLICY_PORT=8946" >> ~/.robot_bridge_env.sh
     
 3. run policy server 
