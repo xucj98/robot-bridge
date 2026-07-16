@@ -396,11 +396,22 @@ class X2RobotOfflineController(RobotControllerBase):
         self._total_target_frames = len(self._source_timeline)
 
         self._phase_timeline = None
+        self._prompt = None
         if self._key_state is not None:
             boundaries = tuple(
                 min(b, len(self._frames) - 1) for b in self._episode_boundaries[ep_path]
             )
             self._phase_timeline = _phase_ids_for_indices(self._source_timeline, boundaries)
+            prompt_rel = self._key_state.get("prompt_relative_path")
+            if prompt_rel:
+                prompt_path = Path(ep_path) / prompt_rel
+                if prompt_path.is_file():
+                    self._prompt = prompt_path.read_text().strip()
+                else:
+                    logger.warning(
+                        "Episode %s has no prompt file (%s) — scheduler falls "
+                        "back to its default prompt", self._ep_name, prompt_rel,
+                    )
 
         self._current_frame = 0
         self._queue.clear()
@@ -615,6 +626,9 @@ class X2RobotOfflineController(RobotControllerBase):
 
             from robot_bridge.utils.image import process_images
             result["images"] = process_images(images, image_format)
+
+        if self._prompt is not None:
+            result["prompt"] = self._prompt
 
         status = "ep_init" if self._ep_init else "running"
         self._ep_init = False

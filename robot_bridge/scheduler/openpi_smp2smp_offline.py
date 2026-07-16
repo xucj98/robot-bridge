@@ -56,6 +56,10 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
             (0 = synchronous; see module docstring).
         master_source: "dataset" | "last_infer".
         phase_source: "dataset" | "last_infer".
+        prompt: fallback prompt for episodes without a prompt file
+            (default: first training prompt from metadata; "" for
+            promptless checkpoints).  The episode's own prompt (served
+            by the offline controller) always wins.
         move_steps: predicted steps executed per inference.
         image_format: optional image encoding/resize dict.
         debug_iterations: stop after N iterations (0 = run forever).
@@ -72,6 +76,7 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
         latency_step: int = 0,
         master_source: str = "dataset",
         phase_source: str = "dataset",
+        prompt: str = None,
         move_steps: int = 15,
         state_history_size: int = None,
         state_future_size: int = None,
@@ -88,6 +93,7 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
 
         self._master_source = master_source
         self._phase_source = phase_source
+        self._prompt_config = prompt
         self._move_steps = move_steps
         self._latency_step = latency_step
         self._state_history_size = state_history_size
@@ -130,6 +136,12 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
         # pending queue).  latency_step = 0 → no known future.
         self._master_future_count = min(self._latency_step, self._state_future_size)
         self._phase_future_count = self._master_future_count if self._has_phase else 0
+
+        prompts = self._policy_meta.get("prompts") or []
+        if self._prompt_config is not None:
+            self._default_prompt = self._prompt_config
+        else:
+            self._default_prompt = prompts[0] if prompts else ""
 
         self._first_iter = True
         logger.info(
@@ -229,7 +241,7 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
                 "face_view": np.asarray(images["face_view"][-1], dtype=np.uint8),
                 "right_wrist_view": np.asarray(images["right_wrist_view"][-1], dtype=np.uint8),
             },
-            "prompt": "",
+            "prompt": robot_obs.get("prompt") or self._default_prompt,
             "state": state,
         }
 

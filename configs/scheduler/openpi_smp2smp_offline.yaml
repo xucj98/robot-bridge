@@ -13,6 +13,8 @@ params:
   #       dataset    = ground truth (idealized context)
   #       last_infer = previous model outputs (error accumulation,
   #                    as on the real robot)
+  # prompt: episode 缺 prompt 文件时的回退值，默认取 metadata prompts
+  #       列表的第一个；episode 自带的 prompt（anno/prompt.txt）优先。
   latency_step: 0
   master_source: dataset
   phase_source: dataset

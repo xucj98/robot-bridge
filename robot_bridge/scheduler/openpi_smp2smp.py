@@ -22,8 +22,11 @@ Plain sm2sm checkpoints (no key_state metadata) degrade automatically:
 no phase column is written and the tracker is unused.
 
 Keyboard:
-    0-9    — manually set the phase (one-shot correction; rewrites
+    0-9    — digit input: set the phase (one-shot correction; rewrites
              the tracker history, model predictions take over again)
+             or select a prompt, depending on the digit mode
+    p      — toggle digit mode between phase and prompt input (only
+             when the checkpoint has both)
     l      — toggle phase lock (ignore model phase, feed manual value)
     [ / ]  — decrease / increase latency_step at runtime
     s      — toggle single-step mode (Enter releases each execute)
@@ -54,6 +57,8 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         move_steps: predicted steps executed per inference.
         control_hz: robot control frequency (Hz) for interpolation.
         initial_phase: phase fed before the first prediction.
+        prompt: initial prompt (default: first training prompt from
+            metadata; "" for promptless checkpoints).
         image_format: optional image encoding/resize dict.
         debug_iterations: stop after N iterations (0 = run forever).
 
@@ -70,6 +75,7 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         move_steps: int = 15,
         control_hz: float = 100.0,
         initial_phase: float = 0.0,
+        prompt: str = None,
         state_history_size: int = None,
         state_future_size: int = None,
         state_step: int = None,
@@ -84,6 +90,7 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         self._move_steps = move_steps
         self._control_hz = control_hz
         self._initial_phase = initial_phase
+        self._prompt_config = prompt
         self._state_history_size = state_history_size
         self._state_future_size = state_future_size
         self._state_step = state_step
@@ -127,6 +134,19 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         self._tracker = PhaseTracker(initial_phase=self._initial_phase)
         self._last_logged_phase = None
 
+        self._prompts = list(self._policy_meta.get("prompts") or [])
+        if self._prompt_config is not None:
+            self._prompt = self._prompt_config
+        else:
+            self._prompt = self._prompts[0] if self._prompts else ""
+        # Digit keys (0-9) set the phase or select a prompt; `p`
+        # toggles between the two when the checkpoint has both.
+        self._digit_mode = "phase" if self._has_phase else "prompt"
+        if self._prompts:
+            for i, prompt in enumerate(self._prompts):
+                marker = "*" if prompt == self._prompt else " "
+                logger.info("Prompt %d%s %s", i, marker, prompt)
+
         self._first_iter = True
         self._iter_latency = self._latency_step
         logger.info(
@@ -139,19 +159,52 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
     # Keyboard interaction
     # ------------------------------------------------------------------
     def setup_keyboard_handlers(self, kl: KeyboardListener):
-        if self._has_phase:
+        if self._has_phase or self._prompts:
             for digit in range(10):
-                kl.register(str(digit), lambda d=digit: self._set_phase(d))
+                kl.register(str(digit), lambda d=digit: self._on_digit(d))
+        if self._has_phase:
             kl.register("l", self._toggle_phase_lock)
+        if self._has_phase and self._prompts:
+            kl.register("p", self._toggle_digit_mode)
         kl.register("[", lambda: self._adjust_latency(-1))
         kl.register("]", lambda: self._adjust_latency(+1))
         kl.register("s", self._on_key_s)
         kl.register("enter", self._step_event.set)
         kl.register("r", self._toggle_recording)
+        digit_help = ""
+        if self._has_phase and self._prompts:
+            digit_help = "0-9=%s  p=switch-digit-mode  l=phase-lock  " % self._digit_mode
+        elif self._has_phase:
+            digit_help = "0-9=phase  l=phase-lock  "
+        elif self._prompts:
+            digit_help = "0-9=prompt  "
         logger.info(
             "Keyboard: %s[/]=latency  s=single-step  Enter=next  r=record",
-            "0-9=phase  l=phase-lock  " if self._has_phase else "",
+            digit_help,
         )
+
+    def _on_digit(self, digit: int):
+        if self._digit_mode == "prompt":
+            self._set_prompt(digit)
+        else:
+            self._set_phase(digit)
+
+    def _toggle_digit_mode(self):
+        self._digit_mode = "prompt" if self._digit_mode == "phase" else "phase"
+        logger.info("Digit keys (0-9) now set the %s", self._digit_mode)
+        if self._digit_mode == "prompt":
+            for i, prompt in enumerate(self._prompts):
+                marker = "*" if prompt == self._prompt else " "
+                logger.info("Prompt %d%s %s", i, marker, prompt)
+
+    def _set_prompt(self, index: int):
+        if index >= len(self._prompts):
+            logger.warning(
+                "No prompt %d (checkpoint has %d prompts)", index, len(self._prompts)
+            )
+            return
+        self._prompt = self._prompts[index]
+        logger.info("Prompt → %d: %s", index, self._prompt)
 
     def _set_phase(self, phase: int):
         self._tracker.override(float(phase))
@@ -260,7 +313,7 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
                 "face_view": np.asarray(images["face_view"][-1], dtype=np.uint8),
                 "right_wrist_view": np.asarray(images["right_wrist_view"][-1], dtype=np.uint8),
             },
-            "prompt": "",
+            "prompt": self._prompt,
             "state": state,
         }
 

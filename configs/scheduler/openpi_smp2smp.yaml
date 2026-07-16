@@ -6,8 +6,10 @@ params:
   # latency_step: pipeline latency in policy steps (0 = synchronous
   # behaviour).  Adjustable at runtime with [ / ].
   #
-  # Keyboard: 0-9=set phase  l=phase lock  [/]=latency  s=single-step
-  #           Enter=next step  r=record
+  # prompt: 初始 prompt，默认取 metadata prompts 列表的第一个。
+  #
+  # Keyboard: 0-9=set phase/prompt  p=switch digit mode  l=phase lock
+  #           [/]=latency  s=single-step  Enter=next step  r=record
   latency_step: 4
   move_steps: 15
   control_hz: 100.0

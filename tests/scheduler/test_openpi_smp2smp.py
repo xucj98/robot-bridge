@@ -85,6 +85,8 @@ KEY_STATE = {
     "phase_labels": {"0": "a", "1": "b"},
 }
 
+TRAINING_PROMPTS = ["pour tea", "observe and pour tea"]
+
 
 @pytest.fixture(scope="module")
 def dataset_dir(tmp_path_factory):
@@ -127,6 +129,7 @@ class FakePhaseBackend(PolicyBackend):
 
     def __init__(self):
         self.received = []
+        self.received_prompts = []
 
     def get_metadata(self):
         return {
@@ -135,12 +138,14 @@ class FakePhaseBackend(PolicyBackend):
             "slave_state_dim": 14, "action_dim": 29,
             "action_horizon": HORIZON, "model_action_dim": 32,
             "policy_hz": SOURCE_FPS,
+            "prompts": TRAINING_PROMPTS,
             "key_state": KEY_STATE,
         }
 
     def infer(self, obs):
         state = np.asarray(obs["state"], dtype=np.float32)
         self.received.append(state.copy())
+        self.received_prompts.append(obs.get("prompt"))
         cur = state[H]
         actions = np.zeros((HORIZON, 29), dtype=np.float32)
         for j in range(HORIZON):
@@ -212,3 +217,18 @@ def test_smp2smp_e2e(dataset_dir, tmp_path):
         k_phase = st[H, 28] / 0.1  # phase index+5
         k_master = (st[H, 14] - cur0_master) / 0.001
         np.testing.assert_allclose(k_phase, k_master, atol=1e-2)
+
+    # Default prompt = first training prompt from metadata.
+    assert backend.received_prompts[0] == TRAINING_PROMPTS[0]
+
+    # Digit-mode toggle: p switches 0-9 between phase and prompt input.
+    assert scheduler._digit_mode == "phase"
+    scheduler._toggle_digit_mode()
+    scheduler._on_digit(1)
+    assert scheduler._prompt == TRAINING_PROMPTS[1]
+    scheduler._on_digit(9)  # out of range → warn, unchanged
+    assert scheduler._prompt == TRAINING_PROMPTS[1]
+    scheduler._toggle_digit_mode()
+    scheduler._on_digit(3)  # back to phase input
+    assert scheduler._tracker.phase_at(0) == 3.0
+    assert scheduler._prompt == TRAINING_PROMPTS[1]

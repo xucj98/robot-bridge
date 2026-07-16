@@ -107,6 +107,8 @@ class OpenPiBackend(PolicyBackend):
             key_state: phase/key-state spec from the training dataset
                 (phase_dim_index, ordered_key_frame_specs,
                 annotation_relative_path, phase_labels, ...).
+            prompts: distinct training prompts in first-appearance
+                order (absent for promptless checkpoints).
         """
         meta: Dict[str, Any] = {}
         data_cfg = self._train_config.data
@@ -137,6 +139,15 @@ class OpenPiBackend(PolicyBackend):
                 meta["image_resolutions"] = resolutions
             key_state = datasets[0].get("key_state")
             if key_state is not None:
+                # Distinct training prompts in first-appearance order —
+                # the scheduler's 0-9 prompt selection indexes this list.
+                prompts = []
+                for ep in key_state.get("episodes") or []:
+                    prompt = ep.get("prompt")
+                    if prompt and prompt not in prompts:
+                        prompts.append(prompt)
+                if prompts:
+                    meta["prompts"] = prompts
                 # Drop the bulky per-episode list — schedulers/controllers
                 # resolve episodes from raw annotations instead.
                 meta["key_state"] = {k: v for k, v in key_state.items() if k != "episodes"}

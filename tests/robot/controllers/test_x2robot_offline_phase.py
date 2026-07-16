@@ -35,9 +35,13 @@ KEY_STATE = {
     "phase_dim_index": 28,
     "base_sm2sm_dim": 28,
     "annotation_relative_path": "anno/subtask_human.json",
+    "prompt_relative_path": "anno/prompt.txt",
     "ordered_key_frame_specs": [["0", 0], ["1", 0]],
     "phase_labels": {"0": "a", "1": "b"},
 }
+
+EPISODE_PROMPT = "pour tea with the right arm"
+TRAINING_PROMPTS = ["metadata fallback prompt", EPISODE_PROMPT]
 
 
 def _gt_master_value(src_idx):
@@ -71,6 +75,7 @@ def dataset_dir(tmp_path_factory):
     (ep / "anno" / "subtask_human.json").write_text(
         json.dumps({"0": [0], "1": [PHASE_SWITCH_SRC]})
     )
+    (ep / "anno" / "prompt.txt").write_text(EPISODE_PROMPT + "\n")
 
     for name in ["left", "face", "right"]:
         w = cv2.VideoWriter(
@@ -100,6 +105,7 @@ class FakePhaseBackend(PolicyBackend):
     def __init__(self):
         self.received = []
         self.received_image_shapes = []
+        self.received_prompts = []
 
     def get_metadata(self):
         return {
@@ -109,6 +115,7 @@ class FakePhaseBackend(PolicyBackend):
             "action_horizon": HORIZON, "model_action_dim": 32,
             "policy_hz": TARGET_FPS,
             "image_resolutions": IMAGE_RESOLUTIONS,
+            "prompts": TRAINING_PROMPTS,
             "key_state": KEY_STATE,
         }
 
@@ -118,6 +125,7 @@ class FakePhaseBackend(PolicyBackend):
         self.received_image_shapes.append(
             {k: np.asarray(v).shape for k, v in obs["images"].items()}
         )
+        self.received_prompts.append(obs.get("prompt"))
         cur = state[H]  # current frame row
         actions = np.zeros((HORIZON, 29), dtype=np.float32)
         for j in range(HORIZON):
@@ -128,11 +136,12 @@ class FakePhaseBackend(PolicyBackend):
 
 
 class FakePlainSm2SmBackend(FakePhaseBackend):
-    """sm2sm model without phase: no key_state, 28-dim actions."""
+    """sm2sm model without phase: no key_state/prompts, 28-dim actions."""
 
     def get_metadata(self):
         meta = super().get_metadata()
         del meta["key_state"]
+        del meta["prompts"]
         meta["action_dim"] = 28
         return meta
 
@@ -200,6 +209,9 @@ def test_latency0_dataset(dataset_dir, gt_timelines, tmp_path):
     # each camera arrives stretched to its training resolution.
     for name, (h, w) in IMAGE_RESOLUTIONS.items():
         assert backend.received_image_shapes[0][name] == (h, w, 3)
+
+    # The episode's own prompt file wins over the metadata prompt list.
+    assert backend.received_prompts[0] == EPISODE_PROMPT
 
     for k, st in enumerate(backend.received):
         cur = MOVE * k
@@ -272,6 +284,8 @@ def test_no_phase_sm2sm(dataset_dir, gt_timelines, tmp_path):
         np.testing.assert_allclose(st[: H + 1, 14], gt_master_t[idxs], atol=1e-4)
         assert (st[:, 28] == 0.0).all()  # phase column untouched = padding
         assert (st[H + 1:, 31] == 1.0).all()
+    # No key_state → no prompt file read, no metadata prompts → ""
+    assert backend.received_prompts[0] == ""
     assert "robot_mae" in metrics["aggregate"]
     assert "phase_accuracy" not in metrics["aggregate"]
     assert "phase_mae" not in metrics["aggregate"]

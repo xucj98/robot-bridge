@@ -70,6 +70,9 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
             "left_wrist_view": np.ndarray,
             "right_wrist_view": np.ndarray,
         },
+        "prompt": str,                 # 可选；x2robot_offline 在 key_state 配置了
+                                       # prompt_relative_path 且 episode 有 prompt
+                                       # 文件时返回当前 episode 的 prompt
     }
 }
 ```

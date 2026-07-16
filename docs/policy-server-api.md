@@ -69,6 +69,10 @@ metadata 内容取决于 backend；openpi backend 从 checkpoint 的 `metadata/`
         "left_wrist_view": [240, 320],  # 推理时复现同样的拉伸
         "right_wrist_view": [240, 320],
     },
+    "prompts": [                      # 训练集中出现过的 prompt（去重，按首次
+        "Use the right arm ...",      # 出现排序）；scheduler 键盘 0-9 按此索引
+        "Move the left arm ...",      # 选择。无 prompt 模型时省略
+    ],
     "key_state": {...},               # phase 标注 spec（无 phase 模型时省略）
 }
 ```
