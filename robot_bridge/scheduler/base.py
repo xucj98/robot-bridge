@@ -118,6 +118,37 @@ class SchedulerBase:
             "provided no metadata for it."
         )
 
+    def resolve_image_format(self, image_format):
+        """Inject per-camera training resolutions from policy metadata.
+
+        The LeRobot conversion resizes each camera stream to the
+        training resolution WITHOUT preserving aspect ratio (e.g. a
+        16:9 face view stretched to 320x240); the policy's own input
+        transform then does an aspect-preserving pad-resize.  To
+        reproduce the training-time pixels, the robot must apply the
+        same per-camera stretch, so the metadata resolutions override
+        any configured size (with a warning on conflict).
+
+        Returns the (possibly new) image_format dict; unchanged when
+        the checkpoint metadata has no ``image_resolutions`` (legacy
+        checkpoints — set ``size`` manually in the scheduler config
+        to match the training resolution).
+        """
+        resolutions = self._policy_meta.get("image_resolutions")
+        if not resolutions:
+            return image_format
+        sizes = {name: [int(hw[0]), int(hw[1])] for name, hw in resolutions.items()}
+        fmt = dict(image_format) if image_format is not None else {}
+        configured = fmt.get("size")
+        if configured is not None and configured != sizes:
+            logger.warning(
+                "Config image size %s differs from the checkpoint's training "
+                "resolutions %s — using the checkpoint values.",
+                configured, sizes,
+            )
+        fmt["size"] = sizes
+        return fmt
+
     # ------------------------------------------------------------------
     # Subclass interface
     # ------------------------------------------------------------------

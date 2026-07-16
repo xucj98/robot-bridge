@@ -44,6 +44,34 @@ Policy Server 运行在 GPU 机器上，加载 VLA 策略模型，提供推理�
 }
 ```
 
+### `get_metadata` — 查询训练时元数据
+
+**请求**：`{"cmd": "get_metadata"}`
+
+**响应**：`{"status": "ok", "metadata": {...}}`
+
+metadata 内容取决于 backend；openpi backend 从 checkpoint 的 `metadata/` 目录读取，
+字段缺失时省略（scheduler 侧按 config > metadata > 默认值解析）：
+
+```python
+{
+    "mode": "sm2sm",                  # x2robot policy mode
+    "state_history_size": 3,          # state 序列布局
+    "state_future_size": 3,
+    "state_step": 1,
+    "slave_state_dim": 14,
+    "action_dim": 29,                 # 数据 action 维度（含 phase 时 = 28 + 1）
+    "action_horizon": 30,             # 模型预测步数
+    "model_action_dim": 32,           # 模型 state/action 宽度
+    "policy_hz": 15.0,                # 训练数据集帧率
+    "image_resolutions": {            # 各相机训练 LeRobot 分辨率 [H, W]，
+        "face_view": [240, 320],      # 转换时为非等比拉伸，scheduler 需在
+        "left_wrist_view": [240, 320],  # 推理时复现同样的拉伸
+        "right_wrist_view": [240, 320],
+    },
+    "key_state": {...},               # phase 标注 spec（无 phase 模型时省略）
+}
+```
 
 ---
 

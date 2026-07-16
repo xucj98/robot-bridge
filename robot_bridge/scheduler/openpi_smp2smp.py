@@ -107,6 +107,7 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         self._policy_hz = float(self.resolve_param("policy_hz", self._policy_hz))
         self._state_seq_len = self._state_history_size + 1 + self._state_future_size
         self._interpolate_factor = int(self._control_hz / self._policy_hz)
+        self._image_format = self.resolve_image_format(self._image_format)
         self._action_horizon = self._policy_meta.get("action_horizon", 20)
 
         self._slave_dim = self._policy_meta.get("slave_state_dim", 14)

@@ -88,6 +88,7 @@ class OpenPiSm2SmAsyncScheduler(SchedulerBase):
         self._policy_hz = float(self.resolve_param("policy_hz", self._policy_hz))
         self._state_seq_len = self._state_history_size + 1 + self._state_future_size
         self._interpolate_factor = int(self._control_hz / self._policy_hz)
+        self._image_format = self.resolve_image_format(self._image_format)
         self._first_iter = True
         logger.info(
             "state_history_size=%d, state_future_size=%d, latency_step=%d, interpolate_factor=%d",

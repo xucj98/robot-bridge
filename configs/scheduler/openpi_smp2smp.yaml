@@ -12,8 +12,9 @@ params:
   move_steps: 15
   control_hz: 100.0
   initial_phase: 0.0
+  # image size 不要写死：按训练 LeRobot 分辨率逐相机拉伸（复现转换时的
+  # 非等比 resize），由 checkpoint metadata 的 image_resolutions 提供。
   image_format:
-    size: [224, 224]
     encoding: jpeg
     quality: 90
   debug_iterations: 0

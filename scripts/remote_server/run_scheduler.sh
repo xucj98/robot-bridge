@@ -6,6 +6,8 @@
 #
 # Env vars (on the target machine):
 #   RB_SCHEDULER_PY    — python executable (default: ~/Projects/robot-bridge/.venv/bin/python)
+#
+# Env vars (on the local machine):
 #   RB_POLICY_URL      — policy server WebSocket URL
 #   RB_ROBOT_URL       — robot server WebSocket URL
 #   RB_MASTER_URL      — master server WebSocket URL
@@ -25,4 +27,4 @@ set -uo pipefail
 CONFIG=${1:-configs/scheduler/openpi_sm2sm_async_takeover.yaml}
 
 exec ssh -t "$RB_SCHEDULER_SSH" \
-    "bash -lc 'cd \${RB_REPO:-\$HOME/Projects/robot-bridge} && \${RB_SCHEDULER_PY:-\$HOME/Projects/robot-bridge/.venv/bin/python} scripts/run_scheduler.py --config $CONFIG'"
+    "bash -lc 'cd \${RB_REPO:-\$HOME/Projects/robot-bridge} && \${RB_SCHEDULER_PY:-\$HOME/Projects/robot-bridge/.venv/bin/python} scripts/run_scheduler.py --config $CONFIG --policy-url $RB_POLICY_URL --robot-url $RB_ROBOT_URL --master-url $RB_MASTER_URL'"

@@ -83,12 +83,23 @@ def dataset_dir(tmp_path_factory):
     return root
 
 
+# Per-camera training resolutions [H, W] — face deliberately non-square
+# to verify the per-camera stretch from metadata overrides the config
+# image_format size.
+IMAGE_RESOLUTIONS = {
+    "face_view": [24, 48],
+    "left_wrist_view": [24, 32],
+    "right_wrist_view": [24, 32],
+}
+
+
 class FakePhaseBackend(PolicyBackend):
     """Echo-style policy: master pred = current master + 0.001*(j+1),
     phase pred = current phase.  Records every state it receives."""
 
     def __init__(self):
         self.received = []
+        self.received_image_shapes = []
 
     def get_metadata(self):
         return {
@@ -97,12 +108,16 @@ class FakePhaseBackend(PolicyBackend):
             "slave_state_dim": 14, "action_dim": 29,
             "action_horizon": HORIZON, "model_action_dim": 32,
             "policy_hz": TARGET_FPS,
+            "image_resolutions": IMAGE_RESOLUTIONS,
             "key_state": KEY_STATE,
         }
 
     def infer(self, obs):
         state = np.asarray(obs["state"], dtype=np.float32)
         self.received.append(state.copy())
+        self.received_image_shapes.append(
+            {k: np.asarray(v).shape for k, v in obs["images"].items()}
+        )
         cur = state[H]  # current frame row
         actions = np.zeros((HORIZON, 29), dtype=np.float32)
         for j in range(HORIZON):
@@ -180,6 +195,11 @@ def test_latency0_dataset(dataset_dir, gt_timelines, tmp_path):
 
     backend, metrics = _run_case(dataset_dir, tmp_path, "dataset", "dataset")
     assert backend.received[0].shape == (H + 1 + F, 32)
+
+    # Metadata image_resolutions override the config size [32, 32]:
+    # each camera arrives stretched to its training resolution.
+    for name, (h, w) in IMAGE_RESOLUTIONS.items():
+        assert backend.received_image_shapes[0][name] == (h, w, 3)
 
     for k, st in enumerate(backend.received):
         cur = MOVE * k

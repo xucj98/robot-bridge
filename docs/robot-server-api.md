@@ -23,6 +23,7 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
     "master_state_ts": [offset, ...],   # 可选，时间戳偏移列表（秒）
     "image_ts": [offset, ...],          # 可选，时间戳偏移列表（秒）
     "phase_ts": [offset, ...],          # 可选，仅支持 phase 的 controller（如 x2robot_offline）
+    "image_format": {...},              # 可选，图像 resize / 编码格式，见下
     "wait_condition": {"action_queue_remaining": N},  # 可选，等待条件
 }
 ```
@@ -39,6 +40,22 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 | `{"action_queue_remaining": N}` | 等待动作队列中剩余（`ts > now`）的 action 数 ≤ N 时返回 |
 
 此机制使 scheduler 可以用单次原子请求完成"等待执行时机 + 获取观测"，避免分开轮询的时钟抖动。
+
+**`image_format`**（可选）：控制返回图像的 resize 与编码：
+
+```python
+{
+    "size": [H, W],              # 或 {"face_view": [H, W], ...} 按相机分别指定，
+                                 # 未列出的相机不 resize；resize 为非等比拉伸
+    "encoding": "jpeg",          # "jpeg" / "raw"（默认），jpeg 时 images 值为 list[bytes]
+    "quality": 90,               # jpeg 质量 1-100
+}
+```
+
+按相机的 `size` dict 用于复现训练管线：转 LeRobot 数据集时每路相机被非等比拉伸到
+训练分辨率（如 16:9 的 face 拉到 320x240），scheduler 从 policy checkpoint metadata
+的 `image_resolutions` 取得各相机训练分辨率后逐相机下发，openpi 输入变换再做保持
+宽高比的 pad-resize 到 224，使推理像素与训练一致。
 
 **响应**：
 

@@ -110,6 +110,7 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
         self._state_step = self.resolve_param("state_step", self._state_step)
         self._policy_hz = float(self.resolve_param("policy_hz", self._policy_hz))
         self._state_seq_len = self._state_history_size + 1 + self._state_future_size
+        self._image_format = self.resolve_image_format(self._image_format)
 
         self._slave_dim = self._policy_meta.get("slave_state_dim", 14)
         self._state_width = self._policy_meta.get("model_action_dim", 32)

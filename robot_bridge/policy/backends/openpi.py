@@ -99,6 +99,11 @@ class OpenPiBackend(PolicyBackend):
             action_dim: data action dim (e.g. 29 = 28 + phase).
             action_horizon: model prediction horizon (policy steps).
             policy_hz: training dataset frame rate (policy step rate).
+            image_resolutions: ``{view_name: [H, W]}`` — the per-camera
+                resolution of the training LeRobot dataset.  The
+                conversion resizes raw frames to this without
+                preserving aspect ratio, so schedulers must apply the
+                same stretch at inference time.
             key_state: phase/key-state spec from the training dataset
                 (phase_dim_index, ordered_key_frame_specs,
                 annotation_relative_path, phase_labels, ...).
@@ -122,6 +127,14 @@ class OpenPiBackend(PolicyBackend):
             fps = datasets[0].get("fps")
             if fps is not None:
                 meta["policy_hz"] = float(fps)
+            features = datasets[0].get("features") or {}
+            resolutions = {
+                name: [int(spec["shape"][0]), int(spec["shape"][1])]
+                for name, spec in features.items()
+                if spec.get("dtype") in ("video", "image")
+            }
+            if resolutions:
+                meta["image_resolutions"] = resolutions
             key_state = datasets[0].get("key_state")
             if key_state is not None:
                 # Drop the bulky per-episode list — schedulers/controllers
