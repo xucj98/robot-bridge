@@ -1,0 +1,173 @@
+"""Tests for the scheduler control plane (JSON WebSocket + web page)
+and the get_log ring buffer.
+
+Reuses the offline-controller e2e harness: a real scheduler instance
+(no run loop needed — the control server only touches get_status /
+control_actions / log_clients) with real policy/robot servers behind
+it, exercised through a plain JSON WebSocket client exactly like the
+browser page.
+"""
+
+import json
+import logging
+import threading
+import time
+import urllib.request
+
+import numpy as np
+import pytest
+
+from robot_bridge.policy.server import create_policy_server
+from robot_bridge.robot.controllers.x2robot_offline import X2RobotOfflineController
+from robot_bridge.robot.server import create_robot_server
+from robot_bridge.scheduler.control import ControlServer
+from robot_bridge.scheduler.openpi_smp2smp import OpenPiSmp2SmpScheduler
+from robot_bridge.utils.logging import configure_logging, get_recent_logs
+
+from tests.scheduler.test_openpi_smp2smp import FakePhaseBackend, dataset_dir  # noqa: F401
+
+PORT = 18800
+
+
+def test_ring_buffer_captures_logs():
+    configure_logging()
+    logging.getLogger("robot_bridge.test").info("ring-buffer-probe-1")
+    logging.getLogger("robot_bridge.test").info("ring-buffer-probe-2")
+    lines = get_recent_logs(50)
+    assert any("ring-buffer-probe-2" in l for l in lines)
+    # tail semantics
+    assert get_recent_logs(1)[-1] == lines[-1]
+    assert len(get_recent_logs(1)) == 1
+
+
+class PromptedBackend(FakePhaseBackend):
+    def get_metadata(self):
+        meta = super().get_metadata()
+        meta["prompts"] = ["pour tea", "observe and pour tea"]
+        return meta
+
+
+@pytest.fixture(scope="module")
+def control_stack(dataset_dir, tmp_path_factory):
+    configure_logging()
+    controller = X2RobotOfflineController({
+        "dataset_dir": str(dataset_dir),
+        "output_dir": str(tmp_path_factory.mktemp("ctrl_out")),
+    })
+    robot_server = create_robot_server(controller, host="127.0.0.1", port=PORT)
+    backend = PromptedBackend()
+    policy_server = create_policy_server(backend, host="127.0.0.1", port=PORT + 1)
+    for srv in (robot_server, policy_server):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    time.sleep(0.5)
+
+    scheduler = OpenPiSmp2SmpScheduler(
+        policy_url=f"ws://127.0.0.1:{PORT + 1}",
+        robot_url=f"ws://127.0.0.1:{PORT}",
+        control_hz=20.0,
+    )
+    control = ControlServer(scheduler, host="127.0.0.1", port=PORT + 2)
+    control.start()
+    time.sleep(0.3)
+
+    yield scheduler
+
+    control.stop()
+    robot_server.shutdown()
+    policy_server.shutdown()
+
+
+class JsonControlClient:
+    """Speaks the same protocol as the browser page."""
+
+    def __init__(self, port):
+        import websockets.sync.client
+        self._ws = websockets.sync.client.connect(f"ws://127.0.0.1:{port}/ws")
+        self._id = 0
+
+    def call(self, req):
+        self._id += 1
+        req["id"] = self._id
+        self._ws.send(json.dumps(req))
+        resp = json.loads(self._ws.recv(timeout=10))
+        assert resp["id"] == self._id
+        return resp
+
+    def close(self):
+        self._ws.close()
+
+
+def test_control_status_and_actions(control_stack):
+    scheduler = control_stack
+    c = JsonControlClient(PORT + 2)
+    try:
+        resp = c.call({"cmd": "status"})
+        assert resp["status"] == "ok"
+        state = resp["state"]
+        assert state["scheduler"] == "OpenPiSmp2SmpScheduler"
+        assert state["has_phase"] is True
+        assert state["prompts"] == ["pour tea", "observe and pour tea"]
+        assert state["prompt"] == "pour tea"
+        assert state["latency_step"] == 4
+
+        # actions drive the same methods as the keyboard
+        assert c.call({"cmd": "action", "name": "set_prompt",
+                       "args": {"index": 1}})["status"] == "ok"
+        assert c.call({"cmd": "action", "name": "adjust_latency",
+                       "args": {"delta": -1}})["status"] == "ok"
+        assert c.call({"cmd": "action", "name": "set_phase",
+                       "args": {"phase": 3}})["status"] == "ok"
+
+        state = c.call({"cmd": "status"})["state"]
+        assert state["prompt"] == "observe and pour tea"
+        assert state["latency_step"] == 3
+        assert scheduler._tracker.phase_at(0) == 3.0
+
+        # unknown action → error, connection stays usable
+        assert c.call({"cmd": "action", "name": "nope"})["status"] == "error"
+        assert c.call({"cmd": "status"})["status"] == "ok"
+    finally:
+        c.close()
+
+
+def test_control_get_log_local_and_proxied(control_stack):
+    c = JsonControlClient(PORT + 2)
+    try:
+        logging.getLogger("robot_bridge.test").info("control-log-probe")
+        resp = c.call({"cmd": "get_log", "target": "scheduler", "lines": 100})
+        assert resp["status"] == "ok"
+        assert any("control-log-probe" in l for l in resp["lines"])
+
+        # proxied through the scheduler's policy/robot clients
+        for target in ("policy", "robot"):
+            resp = c.call({"cmd": "get_log", "target": target, "lines": 50})
+            assert resp["status"] == "ok", resp
+            assert isinstance(resp["lines"], list)
+
+        resp = c.call({"cmd": "get_log", "target": "master"})
+        assert resp["status"] == "error"  # no master client on this scheduler
+    finally:
+        c.close()
+
+
+def test_control_serves_operator_page(control_stack):
+    with urllib.request.urlopen(f"http://127.0.0.1:{PORT + 2}/", timeout=5) as r:
+        body = r.read().decode()
+        assert r.headers["Content-Type"].startswith("text/html")
+    assert "robot-bridge 控制台" in body
+
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        urllib.request.urlopen(f"http://127.0.0.1:{PORT + 2}/nope", timeout=5)
+    assert exc_info.value.code == 404
+
+
+def test_robot_server_get_log_cmd(control_stack):
+    """get_log over the msgpack transport (robot/policy servers)."""
+    from robot_bridge.transport.websocket import WebSocketClient
+    client = WebSocketClient(url=f"ws://127.0.0.1:{PORT}")
+    try:
+        resp = client.call({"cmd": "get_log", "lines": 10})
+        assert resp["status"] == "ok"
+        assert isinstance(resp["lines"], list) and len(resp["lines"]) <= 10
+    finally:
+        client.close()

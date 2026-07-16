@@ -99,6 +99,7 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
         control_hz: float = 200.0,
         image_format: dict = None,
         debug_iterations: int = 0,
+        control_port: int = None,
         **kwargs,
     ):
         self._state_history_size = state_history_size
@@ -117,6 +118,7 @@ class OpenPiSm2SmSyncScheduler(SchedulerBase):
             policy_url=policy_url,
             robot_url=robot_url,
             debug_iterations=debug_iterations,
+            control_port=control_port,
         )
 
     def init_state(self):

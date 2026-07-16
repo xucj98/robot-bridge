@@ -19,5 +19,7 @@ set -uo pipefail
 
 : "${RB_MASTER_SSH:?RB_MASTER_SSH is required (e.g. xr@192.168.31.118)}"
 
+# Runs inside a remote tmux session (rb_master): ssh disconnects no
+# longer kill the server; rerunning this script reattaches.
 exec ssh -t "$RB_MASTER_SSH" \
-    "bash -lc 'cd \${RB_REPO:-\$HOME/Projects/robot-bridge} && \${RB_MASTER_PY:-\$HOME/Projects/sdk_robot/.venv/bin/python} scripts/run_robot_server.py --config configs/robot_controllers/x1pro_master.yaml'"
+    "bash -lc 'cd \${RB_REPO:-\$HOME/Projects/robot-bridge} && exec bash scripts/remote_server/_tmux_run.sh rb_master \${RB_MASTER_PY:-\$HOME/Projects/sdk_robot/.venv/bin/python} scripts/run_robot_server.py --config configs/robot_controllers/x1pro_master.yaml'"

@@ -84,6 +84,7 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
         policy_hz: float = None,
         image_format: dict = None,
         debug_iterations: int = 0,
+        control_port: int = None,
     ):
         if latency_step < 0:
             raise ValueError(f"Invalid latency_step: {latency_step}")
@@ -106,6 +107,7 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
             policy_url=policy_url,
             robot_url=robot_url,
             debug_iterations=debug_iterations,
+            control_port=control_port,
         )
 
         self._configure_robot()

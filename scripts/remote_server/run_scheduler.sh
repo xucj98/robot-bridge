@@ -26,5 +26,10 @@ set -uo pipefail
 
 CONFIG=${1:-configs/scheduler/openpi_sm2sm_async_takeover.yaml}
 
+# Runs inside a remote tmux session (rb_scheduler): ssh disconnects no
+# longer kill the scheduler; rerunning this script reattaches.  The
+# keyboard shortcuts work inside the tmux pane as before.
+# The control web UI is enabled here (interactive deployment entry
+# point); port from the target machine's RB_CONTROL_PORT, default 8088.
 exec ssh -t "$RB_SCHEDULER_SSH" \
-    "bash -lc 'cd \${RB_REPO:-\$HOME/Projects/robot-bridge} && \${RB_SCHEDULER_PY:-\$HOME/Projects/robot-bridge/.venv/bin/python} scripts/run_scheduler.py --config $CONFIG --policy-url $RB_POLICY_URL --robot-url $RB_ROBOT_URL --master-url $RB_MASTER_URL'"
+    "bash -lc 'cd \${RB_REPO:-\$HOME/Projects/robot-bridge} && exec bash scripts/remote_server/_tmux_run.sh rb_scheduler \${RB_SCHEDULER_PY:-\$HOME/Projects/robot-bridge/.venv/bin/python} scripts/run_scheduler.py --config $CONFIG --policy-url $RB_POLICY_URL --robot-url $RB_ROBOT_URL --master-url $RB_MASTER_URL --control-port \${RB_CONTROL_PORT:-8088}'"

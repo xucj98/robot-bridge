@@ -82,6 +82,7 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         policy_hz: float = None,
         image_format: dict = None,
         debug_iterations: int = 0,
+        control_port: int = None,
     ):
         if latency_step < 0:
             raise ValueError(f"Invalid latency_step: {latency_step}")
@@ -105,6 +106,7 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
             policy_url=policy_url,
             robot_url=robot_url,
             debug_iterations=debug_iterations,
+            control_port=control_port,
         )
 
     def init_state(self):
@@ -230,6 +232,37 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         else:
             logger.info("Single-step OFF — continuous execution")
             self._step_event.set()
+
+    # ------------------------------------------------------------------
+    # Control plane (same methods as the keyboard shortcuts)
+    # ------------------------------------------------------------------
+    def get_status(self) -> Dict[str, Any]:
+        status = super().get_status()
+        status.update({
+            "latency_step": self._latency_step,
+            "single_step": self._single_step,
+            "prompt": self._prompt,
+            "prompts": self._prompts,
+            "has_phase": self._has_phase,
+            "phase": self._last_logged_phase,
+            "phase_locked": self._tracker.locked if self._has_phase else False,
+            "phase_labels": self._phase_labels,
+        })
+        return status
+
+    def control_actions(self) -> Dict[str, Any]:
+        actions = super().control_actions()
+        actions.update({
+            "adjust_latency": lambda args: self._adjust_latency(int(args["delta"])),
+            "toggle_single_step": lambda args: self._on_key_s(),
+            "step": lambda args: self._step_event.set(),
+        })
+        if self._has_phase:
+            actions["set_phase"] = lambda args: self._set_phase(int(args["phase"]))
+            actions["toggle_phase_lock"] = lambda args: self._toggle_phase_lock()
+        if self._prompts:
+            actions["set_prompt"] = lambda args: self._set_prompt(int(args["index"]))
+        return actions
 
     # ------------------------------------------------------------------
     # Build requests (subclass interface)

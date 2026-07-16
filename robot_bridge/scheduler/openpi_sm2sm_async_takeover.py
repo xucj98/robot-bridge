@@ -97,6 +97,26 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
             self._pending_mode = mode
             logger.info("Pending mode switch: %s → %s (takes effect at next iteration)", self._mode, mode)
 
+    # ------------------------------------------------------------------
+    # Control plane (same methods as the keyboard shortcuts)
+    # ------------------------------------------------------------------
+    def get_status(self) -> Dict[str, Any]:
+        status = super().get_status()
+        status.update({
+            "mode": self._mode,
+            "pending_mode": self._pending_mode,
+            "modes": ["idle", "teleop", "autonomous"],
+        })
+        return status
+
+    def control_actions(self) -> Dict[str, Any]:
+        actions = super().control_actions()
+        actions.update({
+            "set_mode": lambda args: self._set_pending(str(args["mode"])),
+            "homing": lambda args: self._homing(),
+        })
+        return actions
+
     def _homing(self):
         """Trigger slave + master homing in parallel (runs in a thread)."""
         def _call(client, name):
@@ -250,6 +270,8 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
         )
         self._master_udp_server.start()
 
+        self._start_control()
+
         logger.info("Scheduler started. Current mode: %s", self._mode)
 
         try:
@@ -263,6 +285,7 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
                     ok = self._autonomous_step()
                     if ok:
                         iteration += 1
+                        self._iteration = iteration
                         if self._debug_iterations > 0 and iteration >= self._debug_iterations:
                             logger.info("Reached %d iterations, stopping.", iteration)
                             break
@@ -274,6 +297,7 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
         except KeyboardInterrupt:
             logger.info("Interrupted by user.")
         finally:
+            self._stop_control()
             # Cleanup
             if self._mode == "teleop":
                 self._exit_teleop()

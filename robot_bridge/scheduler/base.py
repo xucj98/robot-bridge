@@ -65,8 +65,12 @@ class SchedulerBase:
         policy_url: str,
         robot_url: str,
         debug_iterations: int = 0,
+        control_port: int = None,
     ):
         self._debug_iterations = debug_iterations
+        self._control_port = control_port
+        self._control_server = None
+        self._iteration = 0
 
         self._policy_client = WebSocketClient(url=policy_url)
         self._robot_client = WebSocketClient(url=robot_url)
@@ -200,6 +204,48 @@ class SchedulerBase:
         pass
 
     # ------------------------------------------------------------------
+    # Control plane (web UI / remote clients)
+    # ------------------------------------------------------------------
+    def get_status(self) -> Dict[str, Any]:
+        """Status snapshot for the control UI.  Extend in subclass."""
+        return {
+            "scheduler": type(self).__name__,
+            "iteration": self._iteration,
+            "recording": self._is_recording(),
+        }
+
+    def control_actions(self) -> Dict[str, Any]:
+        """Named actions invokable from the control UI.
+
+        Maps action name to a callable taking an args dict.  These
+        must be the same methods the keyboard shortcuts call, so both
+        interfaces drive one code path.  Extend in subclass.
+        """
+        return {
+            "toggle_recording": lambda args: self._toggle_recording(),
+        }
+
+    def log_clients(self) -> Dict[str, Any]:
+        """Transport clients usable as remote ``get_log`` targets."""
+        clients = {"policy": self._policy_client, "robot": self._robot_client}
+        master = getattr(self, "_master_client", None)
+        if master is not None:
+            clients["master"] = master
+        return clients
+
+    def _start_control(self):
+        if self._control_port is None:
+            return
+        from robot_bridge.scheduler.control import ControlServer
+        self._control_server = ControlServer(self, port=self._control_port)
+        self._control_server.start()
+
+    def _stop_control(self):
+        if self._control_server is not None:
+            self._control_server.stop()
+            self._control_server = None
+
+    # ------------------------------------------------------------------
     # Recording helpers (used by subclass keyboard handlers)
     # ------------------------------------------------------------------
     def _toggle_recording(self):
@@ -268,6 +314,8 @@ class SchedulerBase:
         self.setup_keyboard_handlers(self._keyboard)
         self._keyboard.start()
 
+        self._start_control()
+
         logger.info("Starting scheduler loop")
 
         try:
@@ -320,6 +368,7 @@ class SchedulerBase:
                     continue
 
                 iteration += 1
+                self._iteration = iteration
                 elapsed = time.time() - t0
                 logger.debug(
                     "iter=%d  obs=%.3fs  infer=%.3fs  exec=%.3fs  total=%.3fs  shape=%s",
@@ -338,6 +387,7 @@ class SchedulerBase:
         except KeyboardInterrupt:
             logger.info("Interrupted by user.")
         finally:
+            self._stop_control()
             # Stop keyboard listener
             if self._keyboard is not None:
                 self._keyboard.stop()

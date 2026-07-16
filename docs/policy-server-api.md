@@ -44,6 +44,15 @@ Policy Server 运行在 GPU 机器上，加载 VLA 策略模型，提供推理�
 }
 ```
 
+### `get_log` — 查询最近日志
+
+**请求**：`{"cmd": "get_log", "lines": 200}`
+
+**响应**：`{"status": "ok", "lines": [str, ...]}`
+
+返回进程内环形缓冲（最近 2000 行）中的最后 N 行格式化日志。robot server 支持同名命令。
+scheduler 的 control UI 通过此命令远程查看各 server 日志。
+
 ### `get_metadata` — 查询训练时元数据
 
 **请求**：`{"cmd": "get_metadata"}`

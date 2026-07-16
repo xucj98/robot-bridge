@@ -113,7 +113,7 @@ clone_or_update sdk_robot "${sdk_robot_repo}"
 
 echo "Installing system packages"
 printf '${sudo_password}\\n' | sudo -S -p '' env DEBIAN_FRONTEND=noninteractive apt-get update
-printf '${sudo_password}\\n' | sudo -S -p '' env DEBIAN_FRONTEND=noninteractive apt-get install -y python3.12-venv curl
+printf '${sudo_password}\\n' | sudo -S -p '' env DEBIAN_FRONTEND=noninteractive apt-get install -y python3.12-venv curl tmux
 
 echo "Creating sdk_robot virtualenv"
 cd "\$HOME/Projects/sdk_robot"

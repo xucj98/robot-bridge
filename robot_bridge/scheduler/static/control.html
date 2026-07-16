@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>robot-bridge 控制台</title>
+<style>
+  :root {
+    --bg: #14171c; --panel: #1d2229; --border: #2c333d;
+    --text: #d8dee6; --dim: #7d8794; --accent: #3b82f6;
+    --ok: #22c55e; --warn: #f59e0b; --danger: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 15px;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 16px; background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 10;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); }
+  .dot.on { background: var(--ok); }
+  .spacer { flex: 1; }
+  .meta { color: var(--dim); font-size: 13px; }
+  main { padding: 16px; max-width: 900px; margin: 0 auto; }
+  section {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px 16px; margin-bottom: 14px;
+  }
+  section h2 {
+    margin: 0 0 10px; font-size: 13px; color: var(--dim);
+    font-weight: 600; letter-spacing: .05em;
+  }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button {
+    background: #262d37; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 16px; font-size: 15px; cursor: pointer;
+    transition: background .1s;
+  }
+  button:hover { background: #303945; }
+  button:active { transform: translateY(1px); }
+  button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger.active { background: var(--danger); border-color: var(--danger); }
+  button.big { padding: 14px 22px; font-size: 17px; }
+  button:disabled { opacity: .4; cursor: default; }
+  .phase-btn { min-width: 52px; text-align: center; }
+  .phase-btn small { display: block; font-size: 10px; color: var(--dim); margin-top: 2px; }
+  button.active small { color: #dbeafe; }
+  .prompt-btn { text-align: left; width: 100%; }
+  .kv { color: var(--dim); font-size: 13px; margin-right: 6px; }
+  .val { font-variant-numeric: tabular-nums; min-width: 2ch; display: inline-block; text-align: center; }
+  #record-btn.active { animation: pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity: .65; } }
+  /* debug */
+  #debug-panels { display: none; }
+  #debug-panels.show { display: block; }
+  .log-tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+  .log-tabs button { padding: 6px 12px; font-size: 13px; }
+  pre.log {
+    background: #0d1014; border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px; font-size: 12px; line-height: 1.5; height: 320px;
+    overflow: auto; white-space: pre-wrap; word-break: break-all;
+    font-family: ui-monospace, Consolas, monospace; color: #b6c2cf; margin: 0;
+  }
+  #toast {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+    background: var(--danger); color: #fff; padding: 8px 16px; border-radius: 8px;
+    font-size: 14px; display: none; z-index: 20;
+  }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="conn-dot"></span>
+  <h1 id="sched-name">robot-bridge</h1>
+  <span class="spacer"></span>
+  <span class="meta">迭代 <span id="iteration">-</span></span>
+</header>
+
+<main>
+  <section id="sec-mode" style="display:none">
+    <h2>模式</h2>
+    <div class="row" id="mode-btns"></div>
+  </section>
+
+  <section id="sec-record">
+    <h2>录制</h2>
+    <div class="row">
+      <button id="record-btn" class="big danger" onclick="action('toggle_recording')">● 开始录制</button>
+      <button id="homing-btn" class="big" style="display:none"
+              onclick="if(confirm('确认执行 homing（主从臂回零）？')) action('homing')">⌂ Homing</button>
+    </div>
+  </section>
+
+  <section id="sec-phase" style="display:none">
+    <h2>Phase（阶段）<span class="kv" id="phase-cur"></span></h2>
+    <div class="row" id="phase-btns"></div>
+    <div class="row" style="margin-top:8px">
+      <button id="phase-lock-btn" onclick="action('toggle_phase_lock')">🔒 锁定 phase</button>
+    </div>
+  </section>
+
+  <section id="sec-prompt" style="display:none">
+    <h2>Prompt（任务指令）</h2>
+    <div id="prompt-btns" style="display:flex; flex-direction:column; gap:8px"></div>
+  </section>
+
+  <section id="sec-exec" style="display:none">
+    <h2>执行控制</h2>
+    <div class="row">
+      <span class="kv">latency_step</span>
+      <button onclick="action('adjust_latency', {delta: -1})">−</button>
+      <span class="val" id="latency-val">-</span>
+      <button onclick="action('adjust_latency', {delta: 1})">＋</button>
+      <span style="width:20px"></span>
+      <button id="single-step-btn" onclick="action('toggle_single_step')">单步模式</button>
+      <button id="step-btn" onclick="action('step')" disabled>下一步 ▶</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>调试</h2>
+    <div class="row">
+      <button id="debug-btn" onclick="toggleDebug()">显示日志</button>
+    </div>
+    <div id="debug-panels">
+      <div class="log-tabs" id="log-tabs"></div>
+      <pre class="log" id="log-view">(加载中…)</pre>
+    </div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+let ws = null, nextId = 1, pending = {}, state = {};
+let debugOn = false, logTarget = "scheduler";
+const LOG_TARGETS = ["scheduler", "policy", "robot", "master"];
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => { document.getElementById("conn-dot").classList.add("on"); pollStatus(); };
+  ws.onclose = () => {
+    document.getElementById("conn-dot").classList.remove("on");
+    setTimeout(connect, 1500);
+  };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    const cb = pending[msg.id];
+    if (cb) { delete pending[msg.id]; cb(msg); }
+  };
+}
+
+function call(req) {
+  return new Promise((resolve) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return resolve(null);
+    req.id = nextId++;
+    pending[req.id] = resolve;
+    ws.send(JSON.stringify(req));
+  });
+}
+
+async function action(name, args) {
+  const resp = await call({cmd: "action", name, args: args || {}});
+  if (resp && resp.status !== "ok") toast(resp.message || "操作失败");
+  refreshStatus();
+}
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg; el.style.display = "block";
+  setTimeout(() => { el.style.display = "none"; }, 3000);
+}
+
+async function refreshStatus() {
+  const resp = await call({cmd: "status"});
+  if (!resp || resp.status !== "ok") return;
+  state = resp.state;
+  render();
+}
+
+function pollStatus() {
+  refreshStatus();
+  if (ws && ws.readyState === WebSocket.OPEN) setTimeout(pollStatus, 500);
+}
+
+function setShown(id, shown) {
+  document.getElementById(id).style.display = shown ? "" : "none";
+}
+
+function render() {
+  const s = state;
+  document.getElementById("sched-name").textContent = s.scheduler || "robot-bridge";
+  document.getElementById("iteration").textContent = s.iteration ?? "-";
+
+  // recording
+  const rec = document.getElementById("record-btn");
+  rec.classList.toggle("active", !!s.recording);
+  rec.textContent = s.recording ? "■ 停止录制（录制中）" : "● 开始录制";
+
+  // takeover modes
+  const hasModes = Array.isArray(s.modes);
+  setShown("sec-mode", hasModes);
+  document.getElementById("homing-btn").style.display = hasModes ? "" : "none";
+  if (hasModes) {
+    const names = {idle: "空闲", teleop: "遥操作", autonomous: "自主运行"};
+    const box = document.getElementById("mode-btns");
+    box.innerHTML = "";
+    for (const m of s.modes) {
+      const b = document.createElement("button");
+      b.className = "big" + (s.mode === m ? " active" : "");
+      b.textContent = names[m] || m;
+      if (s.pending_mode === m && s.mode !== m) b.textContent += " …";
+      b.onclick = () => action("set_mode", {mode: m});
+      box.appendChild(b);
+    }
+  }
+
+  // phase
+  setShown("sec-phase", !!s.has_phase);
+  if (s.has_phase) {
+    const labels = s.phase_labels || {};
+    const box = document.getElementById("phase-btns");
+    box.innerHTML = "";
+    const n = Math.max(Object.keys(labels).length, (s.phase ?? 0) + 1);
+    for (let i = 0; i < Math.min(Math.max(n, 2), 10); i++) {
+      const b = document.createElement("button");
+      b.className = "phase-btn" + (s.phase === i ? " active" : "");
+      b.innerHTML = `${i}<small>${labels[String(i)] || ""}</small>`;
+      b.onclick = () => action("set_phase", {phase: i});
+      box.appendChild(b);
+    }
+    document.getElementById("phase-cur").textContent =
+      s.phase != null ? `当前: ${s.phase}` : "";
+    const lock = document.getElementById("phase-lock-btn");
+    lock.classList.toggle("active", !!s.phase_locked);
+    lock.textContent = s.phase_locked ? "🔒 已锁定（点击解锁）" : "🔓 锁定 phase";
+  }
+
+  // prompts
+  const hasPrompts = Array.isArray(s.prompts) && s.prompts.length > 0;
+  setShown("sec-prompt", hasPrompts);
+  if (hasPrompts) {
+    const box = document.getElementById("prompt-btns");
+    box.innerHTML = "";
+    s.prompts.forEach((p, i) => {
+      const b = document.createElement("button");
+      b.className = "prompt-btn" + (s.prompt === p ? " active" : "");
+      b.textContent = `${i}. ${p}`;
+      b.onclick = () => action("set_prompt", {index: i});
+      box.appendChild(b);
+    });
+  }
+
+  // execution control (smp2smp)
+  const hasExec = "latency_step" in s;
+  setShown("sec-exec", hasExec);
+  if (hasExec) {
+    document.getElementById("latency-val").textContent = s.latency_step;
+    const ss = document.getElementById("single-step-btn");
+    ss.classList.toggle("active", !!s.single_step);
+    ss.textContent = s.single_step ? "单步模式（开）" : "单步模式";
+    document.getElementById("step-btn").disabled = !s.single_step;
+  }
+}
+
+// ---- debug logs ----
+function toggleDebug() {
+  debugOn = !debugOn;
+  document.getElementById("debug-panels").classList.toggle("show", debugOn);
+  document.getElementById("debug-btn").textContent = debugOn ? "隐藏日志" : "显示日志";
+  if (debugOn) { renderLogTabs(); pollLog(); }
+}
+
+function renderLogTabs() {
+  const box = document.getElementById("log-tabs");
+  box.innerHTML = "";
+  for (const t of LOG_TARGETS) {
+    const b = document.createElement("button");
+    b.className = logTarget === t ? "active" : "";
+    b.textContent = t;
+    b.onclick = () => { logTarget = t; renderLogTabs(); pollLog(true); };
+    box.appendChild(b);
+  }
+}
+
+let logTimer = null;
+async function pollLog(immediate) {
+  if (logTimer) { clearTimeout(logTimer); logTimer = null; }
+  if (!debugOn) return;
+  const resp = await call({cmd: "get_log", target: logTarget, lines: 300});
+  const view = document.getElementById("log-view");
+  if (resp && resp.status === "ok") {
+    const atBottom = view.scrollTop + view.clientHeight >= view.scrollHeight - 30;
+    view.textContent = resp.lines.join("\n") || "(暂无日志)";
+    if (atBottom || immediate) view.scrollTop = view.scrollHeight;
+  } else if (resp) {
+    view.textContent = `(获取失败: ${resp.message})`;
+  }
+  logTimer = setTimeout(pollLog, 2000);
+}
+
+connect();
+</script>
+</body>
+</html>

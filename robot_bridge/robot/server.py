@@ -159,6 +159,10 @@ def create_robot_server(
             if cmd == "is_recording":
                 return {"status": "ok", "recording": controller.is_recording()}
 
+            if cmd == "get_log":
+                from robot_bridge.utils.logging import get_recent_logs
+                return {"status": "ok", "lines": get_recent_logs(request.get("lines", 200))}
+
             # Dispatch to handle_{cmd} method on the controller
             handler_method = getattr(controller, f"handle_{cmd}", None)
             if handler_method is not None:

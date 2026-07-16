@@ -64,6 +64,9 @@ def create_policy_server(
         try:
             if request.get("cmd") == "get_metadata":
                 return {"status": "ok", "metadata": backend.get_metadata()}
+            if request.get("cmd") == "get_log":
+                from robot_bridge.utils.logging import get_recent_logs
+                return {"status": "ok", "lines": get_recent_logs(request.get("lines", 200))}
             result = backend.infer(request)
             result["status"] = "ok"
             return result

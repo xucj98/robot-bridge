@@ -24,6 +24,9 @@ def main():
     p.add_argument("--robot-url", default=os.environ.get("RB_ROBOT_URL", "ws://127.0.0.1:9946"))
     p.add_argument("--master-url", default=os.environ.get("RB_MASTER_URL", "ws://127.0.0.1:9948"),
                     help="Master server URL (for takeover scheduler)")
+    p.add_argument("--control-port", type=int, default=0,
+                    help="Control UI / API port (default 0 = disabled; "
+                         "run_scheduler.sh enables it)")
     p.add_argument("--overrides", nargs="*", default=[], help="Config overrides: key=value (YAML-parsed)")
     args = p.parse_args()
 
@@ -35,6 +38,7 @@ def main():
 
     scheduler_name = config["scheduler"]
     params = config.get("params", {})
+    params["control_port"] = args.control_port or None
 
     if scheduler_name == "openpi_sm2sm_sync":
         from robot_bridge.scheduler.openpi_sm2sm_sync import OpenPiSm2SmSyncScheduler
