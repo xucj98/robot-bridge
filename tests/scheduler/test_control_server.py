@@ -109,6 +109,10 @@ def test_control_status_and_actions(control_stack):
         assert state["prompts"] == ["pour tea", "observe and pour tea"]
         assert state["prompt"] == "pour tea"
         assert state["latency_step"] == 4
+        assert state["single_step"] is True  # always starts paused
+        assert state["digit_mode"] == "phase"
+        for name in ("homing", "press_digit", "toggle_digit_mode", "step"):
+            assert name in state["actions"]
 
         # actions drive the same methods as the keyboard
         assert c.call({"cmd": "action", "name": "set_prompt",
@@ -123,9 +127,36 @@ def test_control_status_and_actions(control_stack):
         assert state["latency_step"] == 3
         assert scheduler._tracker.phase_at(0) == 3.0
 
+        # press_digit follows the scheduler-side digit mode (terminal parity)
+        assert c.call({"cmd": "action", "name": "press_digit",
+                       "args": {"digit": 5}})["status"] == "ok"
+        assert scheduler._tracker.phase_at(0) == 5.0  # digit_mode=phase
+        assert c.call({"cmd": "action", "name": "toggle_digit_mode"})["status"] == "ok"
+        assert c.call({"cmd": "action", "name": "press_digit",
+                       "args": {"digit": 0}})["status"] == "ok"
+        state = c.call({"cmd": "status"})["state"]
+        assert state["digit_mode"] == "prompt"
+        assert state["prompt"] == "pour tea"  # digit selected prompt 0
+
         # unknown action → error, connection stays usable
         assert c.call({"cmd": "action", "name": "nope"})["status"] == "error"
         assert c.call({"cmd": "status"})["status"] == "ok"
+
+        # homing = task reset request: forces pause, sets the pending
+        # flag (executed at the next iteration start by the loop)
+        scheduler._single_step = False
+        assert c.call({"cmd": "action", "name": "homing"})["status"] == "ok"
+        state = c.call({"cmd": "status"})["state"]
+        assert state["homing_pending"] is True
+        assert state["single_step"] is True
+        assert scheduler._step_event.is_set()  # releases a paused chunk for dropping
+        # the loop-side reset (not running here) — exercise it directly
+        scheduler._tracker.append([7.0])
+        scheduler._do_homing()
+        assert scheduler._homing_requested is False
+        assert scheduler._first_iter is True
+        assert scheduler._tracker.enqueued == 0  # fresh tracker
+        assert scheduler._tracker.phase_at(0) == 0.0  # back to initial_phase
     finally:
         c.close()
 

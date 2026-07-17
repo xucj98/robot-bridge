@@ -186,6 +186,9 @@ def test_smp2smp_e2e(dataset_dir, tmp_path):
             initial_phase=0.0,
             image_format={"size": [32, 32], "encoding": "jpeg", "quality": 90},
         )
+        # The scheduler always starts paused (single-step); release it
+        # for the automated run.
+        scheduler._single_step = False
         scheduler.run()
     finally:
         robot_server.shutdown()

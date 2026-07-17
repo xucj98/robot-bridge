@@ -98,9 +98,12 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         self._policy_hz = policy_hz
         self._image_format = image_format
 
-        # Interactive state
-        self._single_step = False
+        # Interactive state.  Always start paused (single-step mode):
+        # nothing executes until the operator releases the first step
+        # or turns single-step off.
+        self._single_step = True
         self._step_event = threading.Event()
+        self._homing_requested = False
 
         super().__init__(
             policy_url=policy_url,
@@ -156,6 +159,9 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
             self._latency_step, self._state_seq_len, self._interpolate_factor,
             self._has_phase, self._action_horizon,
         )
+        if self._single_step:
+            logger.info("Starting PAUSED (single-step) — press Enter / UI 下一步 to "
+                        "execute, s to switch to continuous execution")
 
     # ------------------------------------------------------------------
     # Keyboard interaction
@@ -173,6 +179,7 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         kl.register("s", self._on_key_s)
         kl.register("enter", self._step_event.set)
         kl.register("r", self._toggle_recording)
+        kl.register("h", self._homing)
         digit_help = ""
         if self._has_phase and self._prompts:
             digit_help = "0-9=%s  p=switch-digit-mode  l=phase-lock  " % self._digit_mode
@@ -181,7 +188,7 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         elif self._prompts:
             digit_help = "0-9=prompt  "
         logger.info(
-            "Keyboard: %s[/]=latency  s=single-step  Enter=next  r=record",
+            "Keyboard: %s[/]=latency  s=single-step  Enter=next  r=record  h=homing",
             digit_help,
         )
 
@@ -233,6 +240,44 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
             logger.info("Single-step OFF — continuous execution")
             self._step_event.set()
 
+    def _homing(self):
+        """Request homing = task reset (keyboard/UI thread).
+
+        Only sets flags: the actual robot call and pipeline reset run
+        in the scheduler thread at the next iteration start
+        (:meth:`_do_homing`), so no in-flight state is mutated
+        concurrently.  Forces pause first; a chunk waiting at the
+        single-step gate is released and dropped.
+        """
+        self._single_step = True
+        self._homing_requested = True
+        logger.info("Homing requested — pausing; runs at next iteration start")
+        self._step_event.set()
+
+    def _do_homing(self):
+        """Execute homing and reset the pipeline (scheduler thread).
+
+        Homing is a task reset: the phase restarts from initial_phase,
+        step alignment restarts (fresh tracker, first_iter), and the
+        scheduler stays paused until the operator releases the first
+        step of the new task.
+        """
+        logger.info("Homing: moving robot to home pose...")
+        try:
+            resp = self._robot_client.call({"cmd": "homing"})
+            if resp.get("status") == "ok":
+                logger.info("Homing complete")
+            else:
+                logger.error("Homing failed: %s", resp)
+        except Exception as e:
+            logger.error("Homing error: %s", e)
+
+        self._tracker = PhaseTracker(initial_phase=self._initial_phase)
+        self._last_logged_phase = None
+        self._first_iter = True
+        self._homing_requested = False
+        logger.info("Pipeline reset — paused; press Enter / UI 下一步 to start")
+
     # ------------------------------------------------------------------
     # Control plane (same methods as the keyboard shortcuts)
     # ------------------------------------------------------------------
@@ -247,6 +292,8 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
             "phase": self._last_logged_phase,
             "phase_locked": self._tracker.locked if self._has_phase else False,
             "phase_labels": self._phase_labels,
+            "digit_mode": self._digit_mode,
+            "homing_pending": self._homing_requested,
         })
         return status
 
@@ -256,18 +303,29 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
             "adjust_latency": lambda args: self._adjust_latency(int(args["delta"])),
             "toggle_single_step": lambda args: self._on_key_s(),
             "step": lambda args: self._step_event.set(),
+            "homing": lambda args: self._homing(),
         })
         if self._has_phase:
             actions["set_phase"] = lambda args: self._set_phase(int(args["phase"]))
             actions["toggle_phase_lock"] = lambda args: self._toggle_phase_lock()
         if self._prompts:
             actions["set_prompt"] = lambda args: self._set_prompt(int(args["index"]))
+        if self._has_phase or self._prompts:
+            # Same digit-key state machine as the terminal (`p` toggle).
+            actions["press_digit"] = lambda args: self._on_digit(int(args["digit"]))
+        if self._has_phase and self._prompts:
+            actions["toggle_digit_mode"] = lambda args: self._toggle_digit_mode()
         return actions
 
     # ------------------------------------------------------------------
     # Build requests (subclass interface)
     # ------------------------------------------------------------------
     def build_obs_request(self) -> Dict[str, Any]:
+        # Pending homing runs here — the iteration start, in the
+        # scheduler thread, before any new observation is taken.
+        if self._homing_requested:
+            self._do_homing()
+
         # Snapshot latency for this iteration — the keyboard may change
         # it between calls; obs/act of one iteration must agree.
         self._iter_latency = self._latency_step
@@ -387,10 +445,21 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         else:
             exec_actions = master_actions
 
+        # A pending homing invalidates this chunk — it was computed
+        # from pre-homing observations.  Checked both before and after
+        # the single-step gate (`h` may be pressed while waiting there;
+        # _homing sets the step event to release the gate).
+        if self._homing_requested:
+            logger.info("Dropping computed chunk (homing pending)")
+            return None
+
         if self._single_step:
             logger.info("Single-step: press Enter to execute")
             self._step_event.clear()
             self._step_event.wait()
+            if self._homing_requested:
+                logger.info("Dropping computed chunk (homing pending)")
+                return None
 
         self._first_iter = False
 

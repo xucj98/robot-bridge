@@ -58,6 +58,12 @@ class TimestampedBuffer:
             if len(self._timestamps) > self._maxlen * 2:
                 self._trim()
 
+    def clear(self):
+        """Drop all entries (back to the fresh-start empty state)."""
+        with self._lock:
+            self._timestamps.clear()
+            self._data.clear()
+
     def latest_ts(self) -> Optional[float]:
         with self._lock:
             if not self._timestamps:

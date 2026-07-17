@@ -608,6 +608,14 @@ class X1ProController(RobotControllerBase):
         )
         self.execute(actions={"arms": actions}, blocking=True)
 
+        # Homing is a task reset: drop the commanded-action history so
+        # master_state queries fall back to the measured slave pose —
+        # exactly the fresh-start state.  Without this the queue tail
+        # (commanded zero pose + gripper open/close ramp) would be
+        # served as an out-of-distribution master context.
+        self._action_queue.clear()
+        logger.info("Homing done, action queue cleared")
+
     def shutdown(self):
         """Stop all child processes and threads."""
         # Stop recording if in progress

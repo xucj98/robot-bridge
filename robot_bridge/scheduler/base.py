@@ -212,6 +212,7 @@ class SchedulerBase:
             "scheduler": type(self).__name__,
             "iteration": self._iteration,
             "recording": self._is_recording(),
+            "actions": sorted(self.control_actions().keys()),
         }
 
     def control_actions(self) -> Dict[str, Any]:
@@ -357,8 +358,13 @@ class SchedulerBase:
                     time.sleep(0.1)
                     continue
 
-                # 4. Execute actions
+                # 4. Execute actions.  None = the subclass dropped this
+                # chunk (e.g. a pipeline reset was requested while the
+                # chunk was being computed) — skip straight to the next
+                # iteration.
                 act_req = self.build_act_request(policy_result, robot_obs)
+                if act_req is None:
+                    continue
                 t_exec = time.time()
                 resp = self._robot_client.call(act_req)
                 t_exec_end = time.time()

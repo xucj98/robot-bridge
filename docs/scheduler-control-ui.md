@@ -36,6 +36,17 @@ http://<scheduler-host>:8088/
 | 调试 | 总是 | scheduler / policy / robot / master 四路日志查看 |
 
 UI 操作与终端快捷键调用**同一组方法**，两边可以混用；状态每 0.5s 刷新。
+**UI 页面也支持与终端相同的快捷键**（0-9 / p / l / [ ] / s / Enter / r / h，
+数字键经 `press_digit` 走 scheduler 侧同一状态机，phase/prompt 模式与终端一致，
+页面顶部有当前数字模式指示）。
+
+smp2smp scheduler **启动即暂停**（单步模式）：第一条动作要按 Enter（或 UI
+"下一步"）放行，或按 s 切到连续执行。
+
+**homing = 任务重置**（快捷键 h，UI 有确认框）：请求后立即强制暂停并丢弃
+飞行中的预测 chunk（它基于 homing 前的观测，直接执行会导致机器人摆回原轨迹），
+实际的 homing 调用与管线重置发生在主循环的下一次迭代起点——phase 回到
+initial_phase、步数对齐重建、prompt 保留；完成后保持暂停，按 Enter 开始新任务。
 
 ## JSON 协议
 
@@ -67,12 +78,17 @@ policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理�
 |--------|------|-----------|
 | `toggle_recording` | — | 所有 |
 | `set_mode` | `{"mode": "idle"/"teleop"/"autonomous"}` | takeover |
-| `homing` | — | takeover |
+| `homing` | — | takeover（主+从）、smp2smp（从臂） |
 | `set_phase` | `{"phase": 0-9}` | smp2smp（带 phase 模型） |
 | `toggle_phase_lock` | — | smp2smp（带 phase 模型） |
 | `set_prompt` | `{"index": N}` | smp2smp（带 prompt 模型） |
+| `press_digit` | `{"digit": 0-9}` | smp2smp（按 digit_mode 设 phase 或选 prompt） |
+| `toggle_digit_mode` | — | smp2smp（phase+prompt 模型） |
 | `adjust_latency` | `{"delta": ±1}` | smp2smp |
 | `toggle_single_step` / `step` | — | smp2smp |
+
+`status` 返回的 `actions` 字段是当前 scheduler 注册的动作名列表，UI 据此
+决定按钮显示与快捷键绑定。
 
 ## 远端 tmux 会话
 

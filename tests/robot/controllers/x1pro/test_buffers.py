@@ -128,6 +128,27 @@ def test_empty_buffer():
         pass
 
 
+def test_clear():
+    buf = TimestampedBuffer(maxlen=10)
+    buf.append(1.0, "a")
+    buf.append(2.0, "b")
+    buf.clear()
+
+    # identical to a fresh buffer: empty queries + ValueError on lookup
+    assert buf.latest_ts() is None
+    assert buf.latest() is None
+    assert buf.count_after(0.0) == 0
+    try:
+        buf.lookup_nearest(1.0)
+        assert False, "should raise ValueError after clear"
+    except ValueError:
+        pass
+
+    # usable again after clear
+    buf.append(3.0, "c")
+    assert buf.latest() == (3.0, "c")
+
+
 def test_single_element():
     buf = TimestampedBuffer(maxlen=10)
     buf.append(1.0, "a")
@@ -512,6 +533,7 @@ def main():
     print("=== Edge case tests ===")
     tests = [
         ("test_empty_buffer", test_empty_buffer),
+        ("test_clear", test_clear),
         ("test_single_element", test_single_element),
         ("test_exact_match", test_exact_match),
         ("test_equidistant", test_equidistant),
