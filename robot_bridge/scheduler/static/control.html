@@ -56,6 +56,14 @@
   .val { font-variant-numeric: tabular-nums; min-width: 2ch; display: inline-block; text-align: center; }
   #record-btn.active { animation: pulse 1.2s infinite; }
   @keyframes pulse { 50% { opacity: .65; } }
+  kbd {
+    display: inline-block; margin-left: 8px; padding: 1px 6px;
+    font-size: 11px; font-family: ui-monospace, Consolas, monospace;
+    color: var(--dim); background: rgba(0,0,0,.25);
+    border: 1px solid var(--border); border-radius: 4px;
+    vertical-align: 1px;
+  }
+  button.active kbd { color: #dbeafe; border-color: rgba(255,255,255,.35); }
   /* debug */
   #debug-panels { display: none; }
   #debug-panels.show { display: block; }
@@ -115,12 +123,12 @@
     <h2>执行控制</h2>
     <div class="row">
       <span class="kv">latency_step</span>
-      <button onclick="action('adjust_latency', {delta: -1})">−</button>
+      <button onclick="action('adjust_latency', {delta: -1})">−<kbd>[</kbd></button>
       <span class="val" id="latency-val">-</span>
-      <button onclick="action('adjust_latency', {delta: 1})">＋</button>
+      <button onclick="action('adjust_latency', {delta: 1})">＋<kbd>]</kbd></button>
       <span style="width:20px"></span>
-      <button id="single-step-btn" onclick="action('toggle_single_step')">单步模式</button>
-      <button id="step-btn" onclick="action('step')" disabled>下一步 ▶</button>
+      <button id="single-step-btn" onclick="action('toggle_single_step')">单步模式<kbd>S</kbd></button>
+      <button id="step-btn" onclick="action('step')" disabled>下一步 ▶<kbd>Enter</kbd></button>
     </div>
   </section>
 
@@ -192,12 +200,16 @@ document.addEventListener("keydown", (e) => {
   const s = state, acts = s.actions || [];
   const k = e.key;
   if (/^[0-9]$/.test(k)) {
-    if (Array.isArray(s.modes)) {
+    if (acts.includes("press_digit")) {
+      action("press_digit", {digit: +k});
+    } else if (Array.isArray(s.modes)) {
+      // legacy sm2sm takeover: digits switch modes
       const m = s.modes[+k];
       if (m) action("set_mode", {mode: m});
-    } else if (acts.includes("press_digit")) {
-      action("press_digit", {digit: +k});
     }
+  } else if ({i: "idle", t: "teleop", a: "autonomous"}[k] &&
+             Array.isArray(s.modes) && acts.includes("set_mode")) {
+    action("set_mode", {mode: {i: "idle", t: "teleop", a: "autonomous"}[k]});
   } else if (k === "p" && acts.includes("toggle_digit_mode")) {
     action("toggle_digit_mode");
   } else if (k === "l" && acts.includes("toggle_phase_lock")) {
@@ -241,7 +253,7 @@ function render() {
   // recording
   const rec = document.getElementById("record-btn");
   rec.classList.toggle("active", !!s.recording);
-  rec.textContent = s.recording ? "■ 停止录制（录制中）" : "● 开始录制";
+  rec.innerHTML = (s.recording ? "■ 停止录制（录制中）" : "● 开始录制") + "<kbd>R</kbd>";
 
   // takeover modes
   const hasModes = Array.isArray(s.modes);
@@ -249,7 +261,7 @@ function render() {
   const homingBtn = document.getElementById("homing-btn");
   homingBtn.style.display = (s.actions || []).includes("homing") ? "" : "none";
   homingBtn.disabled = !!s.homing_pending;
-  homingBtn.textContent = s.homing_pending ? "⌂ Homing…" : "⌂ Homing";
+  homingBtn.innerHTML = (s.homing_pending ? "⌂ Homing…" : "⌂ Homing") + "<kbd>H</kbd>";
 
   // digit-mode chip (phase + prompt models: which one 0-9 targets)
   const chip = document.getElementById("digit-mode-chip");
@@ -261,16 +273,20 @@ function render() {
   }
   if (hasModes) {
     const names = {idle: "空闲", teleop: "遥操作", autonomous: "自主运行"};
+    // smp2smp takeover: i/t/a; legacy sm2sm takeover (digits free): 0/1/2
+    const keyed = (s.actions || []).includes("press_digit");
+    const keys = {idle: "I", teleop: "T", autonomous: "A"};
     const box = document.getElementById("mode-btns");
     box.innerHTML = "";
-    for (const m of s.modes) {
+    s.modes.forEach((m, idx) => {
       const b = document.createElement("button");
       b.className = "big" + (s.mode === m ? " active" : "");
-      b.textContent = names[m] || m;
-      if (s.pending_mode === m && s.mode !== m) b.textContent += " …";
+      let label = names[m] || m;
+      if (s.pending_mode === m && s.mode !== m) label += " …";
+      b.innerHTML = label + `<kbd>${keyed ? (keys[m] || "") : idx}</kbd>`;
       b.onclick = () => action("set_mode", {mode: m});
       box.appendChild(b);
-    }
+    });
   }
 
   // phase
@@ -291,7 +307,7 @@ function render() {
       s.phase != null ? `当前: ${s.phase}` : "";
     const lock = document.getElementById("phase-lock-btn");
     lock.classList.toggle("active", !!s.phase_locked);
-    lock.textContent = s.phase_locked ? "🔒 已锁定（点击解锁）" : "🔓 锁定 phase";
+    lock.innerHTML = (s.phase_locked ? "🔒 已锁定（点击解锁）" : "🔓 锁定 phase") + "<kbd>L</kbd>";
   }
 
   // prompts
@@ -316,7 +332,7 @@ function render() {
     document.getElementById("latency-val").textContent = s.latency_step;
     const ss = document.getElementById("single-step-btn");
     ss.classList.toggle("active", !!s.single_step);
-    ss.textContent = s.single_step ? "单步模式（开）" : "单步模式";
+    ss.innerHTML = (s.single_step ? "单步模式（开）" : "单步模式") + "<kbd>S</kbd>";
     document.getElementById("step-btn").disabled = !s.single_step;
   }
 }

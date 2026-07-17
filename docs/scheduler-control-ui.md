@@ -28,7 +28,7 @@ http://<scheduler-host>:8088/
 
 | 区块 | 显示条件 | 功能 |
 |------|---------|------|
-| 模式 | takeover scheduler | 空闲 / 遥操作 / 自主运行 切换，homing |
+| 模式 | takeover scheduler | 空闲 / 遥操作 / 自主运行 切换（快捷键 i/t/a） |
 | 录制 | 总是 | 开始/停止录制（录制中红色脉冲） |
 | Phase | 模型带 key_state | 0-9 阶段按钮（含标注名）、phase 锁定 |
 | Prompt | 模型带 prompts | 任务指令列表选择 |
@@ -46,7 +46,16 @@ smp2smp scheduler **启动即暂停**（单步模式）：第一条动作要按 
 **homing = 任务重置**（快捷键 h，UI 有确认框）：请求后立即强制暂停并丢弃
 飞行中的预测 chunk（它基于 homing 前的观测，直接执行会导致机器人摆回原轨迹），
 实际的 homing 调用与管线重置发生在主循环的下一次迭代起点——phase 回到
-initial_phase、步数对齐重建、prompt 保留；完成后保持暂停，按 Enter 开始新任务。
+initial_phase、phase 锁定清除、步数对齐重建、prompt 保留；完成后保持暂停，
+按 Enter 开始新任务。
+
+**手动 phase 切换立即生效**：按下 0-9 时若有一条用旧 phase 上下文推理中的
+chunk，它会被丢弃（epoch 机制），旧 phase 的预测不会进入 phase 历史；代价
+是切换后机器人有零点几秒的动作暂停（队列残余走完、新推理接上）。
+
+**takeover 的模式切换保留 phase 与锁定**：teleop/idle → autonomous 时，
+接管前的 phase（或期间手动设置的值）作为新任务上下文的种子，锁定状态原样
+保留；与 homing 的"全量重置"语义区分。
 
 ## JSON 协议
 
@@ -77,8 +86,8 @@ policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理�
 | action | args | scheduler |
 |--------|------|-----------|
 | `toggle_recording` | — | 所有 |
-| `set_mode` | `{"mode": "idle"/"teleop"/"autonomous"}` | takeover |
-| `homing` | — | takeover（主+从）、smp2smp（从臂） |
+| `set_mode` | `{"mode": "idle"/"teleop"/"autonomous"}` | takeover 系列 |
+| `homing` | — | takeover（主+从并行）、smp2smp（从臂） |
 | `set_phase` | `{"phase": 0-9}` | smp2smp（带 phase 模型） |
 | `toggle_phase_lock` | — | smp2smp（带 phase 模型） |
 | `set_prompt` | `{"index": N}` | smp2smp（带 prompt 模型） |

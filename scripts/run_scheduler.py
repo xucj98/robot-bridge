@@ -68,6 +68,14 @@ def main():
             robot_url=args.robot_url,
             **params,
         )
+    elif scheduler_name == "openpi_smp2smp_takeover":
+        from robot_bridge.scheduler.openpi_smp2smp_takeover import OpenPiSmp2SmpTakeoverScheduler
+        scheduler = OpenPiSmp2SmpTakeoverScheduler(
+            policy_url=args.policy_url,
+            robot_url=args.robot_url,
+            master_url=args.master_url,
+            **params,
+        )
     elif scheduler_name == "openpi_sm2sm_async_takeover":
         from robot_bridge.scheduler.openpi_sm2sm_async_takeover import OpenPiSm2SmAsyncTakeoverScheduler
         scheduler = OpenPiSm2SmAsyncTakeoverScheduler(

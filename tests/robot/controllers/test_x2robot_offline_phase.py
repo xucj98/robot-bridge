@@ -216,12 +216,12 @@ def test_latency0_dataset(dataset_dir, gt_timelines, tmp_path):
     for k, st in enumerate(backend.received):
         cur = MOVE * k
         idxs = np.clip(np.arange(cur - H, cur + 1), 0, n_target - 1)
-        # history + current: GT master/phase
+        # history + current: GT master
         np.testing.assert_allclose(st[: H + 1, 14], gt_master_t[idxs], atol=1e-4)
-        np.testing.assert_allclose(st[: H + 1, 28], gt_phase_t[idxs], atol=1e-6)
+        # phase: one scalar per window = current frame's GT phase
+        np.testing.assert_allclose(st[:, 28], gt_phase_t[min(cur, n_target - 1)], atol=1e-6)
         # sync: future unknown → padded with current + masked
         np.testing.assert_allclose(st[H + 1:, 14], st[H, 14], atol=1e-6)
-        np.testing.assert_allclose(st[H + 1:, 28], st[H, 28], atol=1e-6)
         assert (st[H + 1:, 31] == 1.0).all()
         assert (st[: H + 1, 31] == 0.0).all()
         np.testing.assert_allclose(st[: H + 1, 0], gt_master_t[idxs] + 1000.0, atol=1e-4)
@@ -242,7 +242,8 @@ def test_latency4_dataset(dataset_dir, gt_timelines, tmp_path):
     st = backend.received[1]
     idxs = np.clip(np.arange(11 - H, 11 + F + 1), 0, n_target - 1)
     np.testing.assert_allclose(st[:, 14], gt_master_t[idxs], atol=1e-4)
-    np.testing.assert_allclose(st[:, 28], gt_phase_t[idxs], atol=1e-6)
+    # phase: single scalar = current frame's GT phase
+    np.testing.assert_allclose(st[:, 28], gt_phase_t[11], atol=1e-6)
     assert (st[:, 31] == 0.0).all()
 
 

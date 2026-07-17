@@ -1,4 +1,8 @@
-"""Tests for the real-robot smp2smp scheduler and its PhaseTracker.
+"""Tests for the real-robot smp2smp scheduler.
+
+The phase is a single scalar (one phase per sample window, matching
+the openpi training pipeline) with a lock and an override epoch for
+invalidating chunks inferred from a stale phase.
 
 The e2e test uses the x2robot_offline controller as a stand-in robot
 (it implements the same action-queue/wait_condition semantics as
@@ -18,55 +22,7 @@ from robot_bridge.policy.server import create_policy_server
 from robot_bridge.robot.controllers.x2robot_offline import X2RobotOfflineController
 from robot_bridge.robot.server import create_robot_server
 from robot_bridge.scheduler.openpi_smp2smp import OpenPiSmp2SmpScheduler
-from robot_bridge.scheduler.phase_tracker import PhaseTracker
 from robot_bridge.transport.websocket import WebSocketClient
-
-# ----------------------------------------------------------------------
-# PhaseTracker unit tests
-# ----------------------------------------------------------------------
-
-def test_tracker_seed_and_indexing():
-    t = PhaseTracker(initial_phase=2.0)
-    assert t.enqueued == 0
-    assert t.phase_at(-5) == 2.0
-    assert t.phase_at(0) == 2.0  # nothing enqueued yet
-
-    t.append([0.1, 0.2, 0.3])
-    assert t.enqueued == 3
-    assert t.phase_at(0) == pytest.approx(0.1)
-    assert t.phase_at(2) == pytest.approx(0.3)
-    assert t.phase_at(10) == pytest.approx(0.3)  # clamp to newest
-    assert t.phase_at(-1) == 2.0  # before first prediction
-
-
-def test_tracker_override_rewrites_history():
-    t = PhaseTracker()
-    t.append([0.1, 0.2, 0.3])
-    t.override(5.0)
-    assert t.phase_at(0) == 5.0
-    assert t.phase_at(2) == 5.0
-    assert t.phase_at(-1) == 5.0  # seed rewritten too
-    # subsequent model predictions take over again
-    t.append([1.5])
-    assert t.phase_at(3) == pytest.approx(1.5)
-
-
-def test_tracker_lock():
-    t = PhaseTracker()
-    t.append([1.0])
-    assert t.toggle_lock() is True  # pins current phase (1.0)
-    t.append([7.0, 8.0])
-    assert t.phase_at(1) == 1.0
-    assert t.phase_at(2) == 1.0
-    assert t.toggle_lock() is False
-    t.append([7.0])
-    assert t.phase_at(3) == 7.0
-    # override then lock feeds the manual value
-    t.override(3.0)
-    t.toggle_lock()
-    t.append([9.0])
-    assert t.phase_at(4) == 3.0
-
 
 # ----------------------------------------------------------------------
 # E2E with offline controller as stand-in robot
@@ -155,6 +111,63 @@ class FakePhaseBackend(PolicyBackend):
         return {"actions": actions}
 
 
+class FakePlainSm2SmBackend(FakePhaseBackend):
+    """sm2sm model without phase: no key_state, 28-dim actions."""
+
+    def get_metadata(self):
+        meta = super().get_metadata()
+        del meta["key_state"]
+        meta["action_dim"] = 28
+        return meta
+
+    def infer(self, obs):
+        result = super().infer(obs)
+        return {"actions": result["actions"][:, :28]}
+
+
+def test_smp2smp_no_phase_e2e(dataset_dir, tmp_path):
+    """Plain sm2sm checkpoint: phase column stays 0 (= padding), the
+    tracker is unused, master pipeline works as usual."""
+    port = 18770
+    controller = X2RobotOfflineController({
+        "dataset_dir": str(dataset_dir),
+        "output_dir": str(tmp_path),
+    })
+    robot_server = create_robot_server(controller, host="127.0.0.1", port=port)
+    backend = FakePlainSm2SmBackend()
+    policy_server = create_policy_server(backend, host="127.0.0.1", port=port + 1)
+    for srv in (robot_server, policy_server):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    time.sleep(0.5)
+
+    cfg_client = WebSocketClient(url=f"ws://127.0.0.1:{port}")
+    assert cfg_client.call({"cmd": "configure", "master_source": "last_infer"})["status"] == "ok"
+    cfg_client.close()
+
+    try:
+        scheduler = OpenPiSmp2SmpScheduler(
+            policy_url=f"ws://127.0.0.1:{port + 1}",
+            robot_url=f"ws://127.0.0.1:{port}",
+            latency_step=LATENCY,
+            move_steps=MOVE,
+            control_hz=SOURCE_FPS,
+        )
+        assert scheduler._has_phase is False
+        scheduler._single_step = False
+        scheduler.run()
+    finally:
+        robot_server.shutdown()
+        policy_server.shutdown()
+
+    states = backend.received
+    assert states[0].shape == (H + 1 + F, 32)
+    # phase column untouched (= padding), master chain advances
+    for st in states:
+        assert (st[:, 28] == 0.0).all()
+    cur0_master = states[0][H, 14]
+    np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 15, atol=1e-4)
+
+
 def test_smp2smp_e2e(dataset_dir, tmp_path):
     port = 18760
     controller = X2RobotOfflineController({
@@ -200,11 +213,15 @@ def test_smp2smp_e2e(dataset_dir, tmp_path):
     # iter0: nothing enqueued → phase all initial (0)
     np.testing.assert_allclose(states[0][:, 28], 0.0, atol=1e-6)
 
-    # iter0 predictions: phase_j = 0.1*(j+1); enqueued rows j=4..18
-    # → tracker[k] = 0.1*(k+5).
-    # iter1: enqueued=15, cur = 15-4-1 = 10 → window idx 7..13.
-    expected_phase = np.array([0.1 * (k + 5) for k in range(7, 14)], dtype=np.float32)
-    np.testing.assert_allclose(states[1][:, 28], expected_phase, atol=1e-5)
+    # iter0 = fresh autonomous start: training-style drop-master —
+    # master := current slave on every row, all rows masked
+    np.testing.assert_allclose(states[0][:, 14], states[0][H, 0], atol=1e-6)
+    assert (states[0][:, 31] == 1.0).all()
+
+    # iter0 predictions: phase_j = 0.1*(j+1); the scalar phase advances
+    # to the step executing at the next obs (chunk index end-latency-1
+    # = 14 → 0.1*15 = 1.5), filled into every row of the window.
+    np.testing.assert_allclose(states[1][:, 28], 1.5, atol=1e-5)
 
     # master window: controller executed 11 steps (queue drained to 4),
     # current master = 11th executed = cur0 + 0.001*15; future from queue.
@@ -214,12 +231,15 @@ def test_smp2smp_e2e(dataset_dir, tmp_path):
     # future fully served from queue (min(4,3)=3) → no mask
     assert (states[1][:, 31] == 0.0).all()
 
-    # tracker/master step alignment: phase and master describe the same
-    # policy steps (both echo chains advance in lockstep)
+    # phase/master step alignment: both echo chains advance 15 steps
+    # per chunk, so the scalar phase and the current master describe
+    # the same policy step
+    # (atol: master values sit at ~1e3 since iter0 anchors at the
+    # slave pose, so float32 rounding accumulates in the echo chain)
     for st in states[2:4]:
-        k_phase = st[H, 28] / 0.1  # phase index+5
+        k_phase = st[H, 28] / 0.1
         k_master = (st[H, 14] - cur0_master) / 0.001
-        np.testing.assert_allclose(k_phase, k_master, atol=1e-2)
+        np.testing.assert_allclose(k_phase, k_master, atol=0.1)
 
     # Default prompt = first training prompt from metadata.
     assert backend.received_prompts[0] == TRAINING_PROMPTS[0]
@@ -233,5 +253,5 @@ def test_smp2smp_e2e(dataset_dir, tmp_path):
     assert scheduler._prompt == TRAINING_PROMPTS[1]
     scheduler._toggle_digit_mode()
     scheduler._on_digit(3)  # back to phase input
-    assert scheduler._tracker.phase_at(0) == 3.0
+    assert scheduler._phase == 3.0
     assert scheduler._prompt == TRAINING_PROMPTS[1]

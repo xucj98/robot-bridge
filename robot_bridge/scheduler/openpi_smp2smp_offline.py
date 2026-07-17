@@ -13,7 +13,7 @@ pipeline latency in policy steps:
 
     latency_step = 0: synchronous deployment.  Each observation is
         taken after the queue fully drains; no future action exists,
-        so all future master/phase frames are padded + master_mask=1
+        so all future master frames are padded + master_mask=1
         (inpainting); no predicted steps are skipped.
     latency_step > 0: asynchronous deployment.  get_obs waits until
         latency_step actions remain in the queue; the first
@@ -33,6 +33,10 @@ The context sources decide where master/phase values come from
       - last_infer: previous model outputs (as on the real robot,
                     where estimation errors accumulate); future
                     frames come from the pending action queue.
+
+The phase is a single scalar per sample window (matching the openpi
+training pipeline): only the current frame's phase is queried and it
+fills every row of the state.
 
 No interpolation is performed — the offline controller replays the
 dataset at policy_hz, one action per policy step.
@@ -137,7 +141,6 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
         # are known.  The source only decides their values (GT vs
         # pending queue).  latency_step = 0 → no known future.
         self._master_future_count = min(self._latency_step, self._state_future_size)
-        self._phase_future_count = self._master_future_count if self._has_phase else 0
 
         prompts = self._policy_meta.get("prompts") or []
         if self._prompt_config is not None:
@@ -145,7 +148,7 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
         else:
             self._default_prompt = prompts[0] if prompts else ""
 
-        self._first_iter = True
+        self._auto_starting = True
         logger.info(
             "latency_step=%d master_source=%s phase_source=%s seq_len=%d "
             "future_known=%d has_phase=%s",
@@ -183,12 +186,14 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
             "image_ts": [0.0],
         }
         if self._has_phase:
-            req["phase_ts"] = history_ts + [(i + 1) * dt for i in range(self._phase_future_count)]
+            # One phase per sample window (matching the training
+            # pipeline): only the current frame's phase is queried.
+            req["phase_ts"] = [0.0]
 
         if self._image_format is not None:
             req["image_format"] = self._image_format
 
-        if not self._first_iter:
+        if not self._auto_starting:
             req["wait_condition"] = {"action_queue_remaining": self._latency_step}
 
         return req
@@ -220,13 +225,9 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
         state[:, self._slave_dim : self._master_end] = master_seq
 
         if self._has_phase:
-            phase_seq = np.asarray(robot_obs["phase"], dtype=np.float32).reshape(-1)
-            phase_pad = self._state_seq_len - len(phase_seq)
-            if phase_pad > 0:
-                phase_seq = np.concatenate(
-                    [phase_seq, np.repeat(phase_seq[-1:], phase_pad)]
-                )
-            state[:, self._phase_col] = phase_seq
+            # Single scalar filled into every row, matching training.
+            phase = float(np.asarray(robot_obs["phase"]).reshape(-1)[0])
+            state[:, self._phase_col] = phase
 
         # Mask padded (inpainting) master frames
         if master_pad > 0:
@@ -263,7 +264,7 @@ class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
         if self._has_phase:
             exec_actions["phase"] = actions[start:end, self._phase_col]
 
-        self._first_iter = False
+        self._auto_starting = False
 
         return {
             "cmd": "execute",

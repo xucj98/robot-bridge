@@ -104,6 +104,7 @@ robot-bridge/
 │   │   ├── base.py                 # SchedulerBase（抽象）
 │   │   ├── openpi_sm2sm_sync.py    # sm2sm 调度器（状态序列、插值）
 │   │   ├── openpi_smp2smp.py       # sm2sm+phase 真机调度器（PhaseTracker、键盘交互）
+│   │   ├── openpi_smp2smp_takeover.py # smp2smp + 接管（idle/teleop/autonomous）
 │   │   └── openpi_smp2smp_offline.py  # sm2sm+phase 离线评估调度器
 │   ├── schema.py                   # schema 校验 / 生成
 │   └── config.py                   # YAML 配置加载 + CLI 覆盖

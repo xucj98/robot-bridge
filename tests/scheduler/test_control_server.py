@@ -125,12 +125,13 @@ def test_control_status_and_actions(control_stack):
         state = c.call({"cmd": "status"})["state"]
         assert state["prompt"] == "observe and pour tea"
         assert state["latency_step"] == 3
-        assert scheduler._tracker.phase_at(0) == 3.0
+        assert state["phase"] == 3  # UI reads the scalar directly
+        assert scheduler._phase == 3.0
 
         # press_digit follows the scheduler-side digit mode (terminal parity)
         assert c.call({"cmd": "action", "name": "press_digit",
                        "args": {"digit": 5}})["status"] == "ok"
-        assert scheduler._tracker.phase_at(0) == 5.0  # digit_mode=phase
+        assert scheduler._phase == 5.0  # digit_mode=phase
         assert c.call({"cmd": "action", "name": "toggle_digit_mode"})["status"] == "ok"
         assert c.call({"cmd": "action", "name": "press_digit",
                        "args": {"digit": 0}})["status"] == "ok"
@@ -151,12 +152,13 @@ def test_control_status_and_actions(control_stack):
         assert state["single_step"] is True
         assert scheduler._step_event.is_set()  # releases a paused chunk for dropping
         # the loop-side reset (not running here) — exercise it directly
-        scheduler._tracker.append([7.0])
+        scheduler._phase = 7.0
+        scheduler._phase_locked = True
         scheduler._do_homing()
         assert scheduler._homing_requested is False
-        assert scheduler._first_iter is True
-        assert scheduler._tracker.enqueued == 0  # fresh tracker
-        assert scheduler._tracker.phase_at(0) == 0.0  # back to initial_phase
+        assert scheduler._auto_starting is True
+        assert scheduler._phase == 0.0          # back to initial_phase
+        assert scheduler._phase_locked is False  # task reset clears the lock
     finally:
         c.close()
 

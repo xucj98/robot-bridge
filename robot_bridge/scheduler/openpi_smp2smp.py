@@ -14,17 +14,21 @@ robot's queue.  ``latency_step`` is the single timing parameter:
 
 Phase ownership: the master history is a physical quantity and stays
 in the robot's action queue (queried via ``master_state_ts``); the
-phase is a pure policy concept and is tracked scheduler-side by a
-:class:`PhaseTracker` — one value per enqueued policy step, aligned
-to the action queue by step count.
+phase is a pure policy concept kept scheduler-side as a **single
+scalar** (the openpi training pipeline writes one phase value per
+sample window — no per-step phase variation), filled into every row
+of the state.  After each executed chunk, the scalar advances to the
+prediction of the step that will be executing at the next observation
+(chunk index ``end - latency - 1``); a manual override that lands
+while a chunk is being inferred invalidates that chunk (epoch check).
 
 Plain sm2sm checkpoints (no key_state metadata) degrade automatically:
-no phase column is written and the tracker is unused.
+no phase column is written.
 
 Keyboard:
-    0-9    — digit input: set the phase (one-shot correction; rewrites
-             the tracker history, model predictions take over again)
-             or select a prompt, depending on the digit mode
+    0-9    — digit input: set the phase (one-shot correction; model
+             predictions take over again) or select a prompt,
+             depending on the digit mode
     p      — toggle digit mode between phase and prompt input (only
              when the checkpoint has both)
     l      — toggle phase lock (ignore model phase, feed manual value)
@@ -42,7 +46,6 @@ import numpy as np
 
 from robot_bridge.scheduler.base import SchedulerBase
 from robot_bridge.scheduler.openpi_sm2sm_sync import interpolate_actions
-from robot_bridge.scheduler.phase_tracker import PhaseTracker
 from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
@@ -136,7 +139,13 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
             self._master_end = 2 * self._slave_dim
             self._phase_labels = {}
 
-        self._tracker = PhaseTracker(initial_phase=self._initial_phase)
+        # Phase state: a single scalar (the training pipeline writes
+        # one phase per sample window), plus a lock and an override
+        # epoch for invalidating chunks inferred from a stale phase.
+        self._phase = float(self._initial_phase)
+        self._phase_locked = False
+        self._context_epoch = 0
+        self._iter_context_epoch = 0
         self._last_logged_phase = None
 
         self._prompts = list(self._policy_meta.get("prompts") or [])
@@ -152,7 +161,7 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
                 marker = "*" if prompt == self._prompt else " "
                 logger.info("Prompt %d%s %s", i, marker, prompt)
 
-        self._first_iter = True
+        self._auto_starting = True
         self._iter_latency = self._latency_step
         logger.info(
             "latency_step=%d seq_len=%d interpolate_factor=%d has_phase=%s horizon=%d",
@@ -212,16 +221,31 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
                 "No prompt %d (checkpoint has %d prompts)", index, len(self._prompts)
             )
             return
+        if self._prompts[index] == self._prompt:
+            return
         self._prompt = self._prompts[index]
+        self._context_epoch += 1
         logger.info("Prompt → %d: %s", index, self._prompt)
+        # Same staleness rule as a phase change: a chunk inferred with
+        # the old prompt is dropped; release the single-step gate.
+        self._step_event.set()
 
     def _set_phase(self, phase: int):
-        self._tracker.override(float(phase))
+        self._phase = float(phase)
+        self._context_epoch += 1
         label = self._phase_labels.get(str(phase), "")
         logger.info("Manual phase → %d %s", phase, f"({label})" if label else "")
+        # A chunk inferred from the pre-override context is now stale;
+        # release the single-step gate so it gets dropped and the next
+        # inference picks up the new phase immediately.
+        self._step_event.set()
 
     def _toggle_phase_lock(self):
-        self._tracker.toggle_lock()
+        self._phase_locked = not self._phase_locked
+        logger.info(
+            "Phase lock %s (phase=%.2f)",
+            "ON" if self._phase_locked else "OFF", self._phase,
+        )
 
     def _adjust_latency(self, delta: int):
         max_latency = max(0, self._action_horizon - self._move_steps)
@@ -255,13 +279,28 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         self._step_event.set()
 
     def _do_homing(self):
-        """Execute homing and reset the pipeline (scheduler thread).
+        """Execute homing and reset the task (scheduler thread).
 
         Homing is a task reset: the phase restarts from initial_phase,
-        step alignment restarts (fresh tracker, first_iter), and the
-        scheduler stays paused until the operator releases the first
-        step of the new task.
+        the lock is cleared, the next iteration is a fresh autonomous
+        start (auto_starting), and the scheduler stays paused until
+        the operator releases the first step of the new task.
         """
+        self._call_homing()
+        # Task reset: phase back to initial, lock cleared, next
+        # iteration is a fresh autonomous start.  Prompt and latency
+        # are kept.
+        self._phase = float(self._initial_phase)
+        self._phase_locked = False
+        self._context_epoch += 1
+        self._auto_starting = True
+        self._last_logged_phase = None
+        self._homing_requested = False
+        logger.info("Task reset — paused; press Enter / UI 下一步 to start")
+
+    def _call_homing(self):
+        """The homing robot call itself.  The takeover subclass
+        overrides this to home the master arm as well."""
         logger.info("Homing: moving robot to home pose...")
         try:
             resp = self._robot_client.call({"cmd": "homing"})
@@ -272,11 +311,15 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         except Exception as e:
             logger.error("Homing error: %s", e)
 
-        self._tracker = PhaseTracker(initial_phase=self._initial_phase)
-        self._last_logged_phase = None
-        self._first_iter = True
-        self._homing_requested = False
-        logger.info("Pipeline reset — paused; press Enter / UI 下一步 to start")
+    def _chunk_invalidated(self) -> bool:
+        """True when the chunk being computed must be dropped instead
+        of executed: a pending homing, or a context change (manual
+        phase/prompt) that landed after this chunk's inputs were read
+        — its actions belong to the old context.  Subclasses may add
+        conditions (e.g. a pending mode switch away from autonomous)."""
+        if self._homing_requested:
+            return True
+        return self._context_epoch != self._iter_context_epoch
 
     # ------------------------------------------------------------------
     # Control plane (same methods as the keyboard shortcuts)
@@ -289,8 +332,8 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
             "prompt": self._prompt,
             "prompts": self._prompts,
             "has_phase": self._has_phase,
-            "phase": self._last_logged_phase,
-            "phase_locked": self._tracker.locked if self._has_phase else False,
+            "phase": int(round(self._phase)) if self._has_phase else None,
+            "phase_locked": self._phase_locked,
             "phase_labels": self._phase_labels,
             "digit_mode": self._digit_mode,
             "homing_pending": self._homing_requested,
@@ -338,17 +381,22 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         req = {
             "cmd": "get_obs",
             "slave_state_ts": history_ts,
-            "master_state_ts": history_ts + future_ts,
             "image_ts": [0.0],
         }
 
-        if self._image_format is not None:
-            req["image_format"] = self._image_format
-
-        if not self._first_iter:
+        # First autonomous iteration (startup, post-homing, or a
+        # takeover mode switch into auto): the robot queue holds no
+        # policy actions, so no master is requested at all — the state
+        # is built in training's drop-master form (master := current
+        # slave, mask=1) instead of relying on robot-side fallbacks.
+        if not self._auto_starting:
+            req["master_state_ts"] = history_ts + future_ts
             req["wait_condition"] = {
                 "action_queue_remaining": self._iter_latency * self._interpolate_factor,
             }
+
+        if self._image_format is not None:
+            req["image_format"] = self._image_format
 
         return req
 
@@ -356,42 +404,48 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         """Build (state_seq_len, state_width) state from the robot obs.
 
         Layout: [slave, master, ..., phase@phase_col, ..., mask@-1].
-        Master comes from the robot's action queue; phase comes from
-        the scheduler-side tracker, indexed by policy step count.
+        Master comes from the robot's action queue; the phase is the
+        scheduler-side scalar, filled into every row.  On the first
+        autonomous iteration no master exists — the state takes
+        training's drop-master form (master := current slave, mask=1
+        on every row).
         """
-        past_count = self._state_history_size + 1
-
         slave_seq = np.asarray(robot_obs["slave_state"], dtype=np.float32)
         slave_seq = np.concatenate(
             [slave_seq, np.repeat(slave_seq[-1:], self._state_future_size, axis=0)]
         )
 
-        master_seq = np.asarray(robot_obs["master_state"], dtype=np.float32)
-        master_pad = self._state_seq_len - len(master_seq)
-        if master_pad > 0:
-            master_seq = np.concatenate(
-                [master_seq, np.repeat(master_seq[-1:], master_pad, axis=0)]
-            )
-
         state = np.zeros((self._state_seq_len, self._state_width), dtype=np.float32)
         state[:, : self._slave_dim] = slave_seq
-        state[:, self._slave_dim : self._master_end] = master_seq
+
+        if "master_state" in robot_obs:
+            master_seq = np.asarray(robot_obs["master_state"], dtype=np.float32)
+            master_pad = self._state_seq_len - len(master_seq)
+            if master_pad > 0:
+                master_seq = np.concatenate(
+                    [master_seq, np.repeat(master_seq[-1:], master_pad, axis=0)]
+                )
+            state[:, self._slave_dim : self._master_end] = master_seq
+            # Mask padded (inpainting) master frames
+            if master_pad > 0:
+                state[self._state_seq_len - master_pad :, -1] = 1.0
+        else:
+            # Training-style drop-master: every row's master is the
+            # current slave pose, all rows masked.
+            current_slave = slave_seq[self._state_history_size]
+            state[:, self._slave_dim : self._master_end] = current_slave
+            state[:, -1] = 1.0
+
+        # Snapshot the context epoch together with the inputs — if a
+        # manual phase/prompt change lands while this chunk is being
+        # inferred, the chunk's context is stale and it is dropped at
+        # act time.
+        self._iter_context_epoch = self._context_epoch
 
         if self._has_phase:
-            # Current policy step: queue holds iter_latency pending
-            # steps, so the step executing now is enqueued - latency - 1.
-            cur = self._tracker.enqueued - self._iter_latency - 1
-            offsets = range(-self._state_history_size, self._state_future_size + 1)
-            phase_seq = [
-                self._tracker.phase_at(cur + offset * self._state_step)
-                for offset in offsets
-            ]
-            state[:, self._phase_col] = np.asarray(phase_seq, dtype=np.float32)
-            self._log_phase_transition(phase_seq[self._state_history_size])
-
-        # Mask padded (inpainting) master frames
-        if master_pad > 0:
-            state[self._state_seq_len - master_pad :, -1] = 1.0
+            # One phase for the whole window.
+            state[:, self._phase_col] = self._phase
+            self._log_phase_transition(self._phase)
 
         images = robot_obs["images"]
         if self._image_format is not None and self._image_format.get("encoding") == "jpeg":
@@ -412,7 +466,7 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         rounded = int(round(current_phase))
         if rounded != self._last_logged_phase:
             label = self._phase_labels.get(str(rounded), "")
-            source = "locked" if self._tracker.locked else "model"
+            source = "locked" if self._phase_locked else "model"
             logger.info(
                 "Phase %s → %d %s(%s)",
                 self._last_logged_phase, rounded,
@@ -432,12 +486,14 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         end = start + self._move_steps
         master_actions = actions[start:end, self._slave_dim : self._master_end]
 
-        if self._has_phase:
-            self._tracker.append(actions[start:end, self._phase_col])
-
         # Prepend last known master state as interpolation anchor
-        # (queue tail when future frames were fetched).
-        anchor = np.asarray(robot_obs["master_state"], dtype=np.float32)[-1]
+        # (queue tail when future frames were fetched).  On the first
+        # autonomous iteration there is no master — the robot rests at
+        # the measured slave pose, so anchor there.
+        if "master_state" in robot_obs:
+            anchor = np.asarray(robot_obs["master_state"], dtype=np.float32)[-1]
+        else:
+            anchor = np.asarray(robot_obs["slave_state"], dtype=np.float32)[-1]
         interp_input = np.concatenate([[anchor], master_actions])
 
         if self._interpolate_factor > 1:
@@ -445,22 +501,31 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         else:
             exec_actions = master_actions
 
-        # A pending homing invalidates this chunk — it was computed
-        # from pre-homing observations.  Checked both before and after
-        # the single-step gate (`h` may be pressed while waiting there;
-        # _homing sets the step event to release the gate).
-        if self._homing_requested:
-            logger.info("Dropping computed chunk (homing pending)")
+        # A stale context (pending homing/mode switch, or a manual
+        # phase override that landed mid-inference) invalidates this
+        # chunk.  Checked both before and after the single-step gate
+        # (the request may arrive while waiting there; requesters set
+        # the step event to release the gate).
+        if self._chunk_invalidated():
+            logger.info("Dropping computed chunk (stale context)")
             return None
 
         if self._single_step:
             logger.info("Single-step: press Enter to execute")
             self._step_event.clear()
             self._step_event.wait()
-            if self._homing_requested:
-                logger.info("Dropping computed chunk (homing pending)")
+            if self._chunk_invalidated():
+                logger.info("Dropping computed chunk (stale context)")
                 return None
 
-        self._first_iter = False
+        # Advance the phase to the prediction of the step that will be
+        # executing at the next observation (end - latency - 1); only
+        # for chunks that actually execute — a dropped chunk never
+        # touches the phase.  While locked, the manual value stays.
+        if self._has_phase and not self._phase_locked:
+            cur_at_next_obs = max(end - self._iter_latency - 1, start)
+            self._phase = float(actions[cur_at_next_obs, self._phase_col])
+
+        self._auto_starting = False
 
         return {"cmd": "execute", "actions": {"arms": exec_actions}, "blocking": False}

@@ -307,9 +307,81 @@ class SchedulerBase:
     # ------------------------------------------------------------------
     # Main loop
     # ------------------------------------------------------------------
-    def run(self):
-        iteration = 0
+    def run_iteration(self) -> str:
+        """One obs → infer → act cycle.
 
+        Shared by the plain run loop and mode-machine subclasses
+        (takeover schedulers call this only while in autonomous mode).
+
+        Returns:
+            "ok"    — cycle completed, actions queued.
+            "skip"  — the subclass dropped this chunk (build_act_request
+                      returned None, e.g. a pipeline reset is pending).
+            "retry" — retryable failure (already logged); caller should
+                      back off briefly.
+            "stop"  — the data source is exhausted; stop the loop.
+        """
+        t0 = time.time()
+
+        # 1. Get observation from robot
+        obs_req = self.build_obs_request()
+        t_obs = time.time()
+        resp = self._robot_client.call(obs_req)
+        t_obs_end = time.time()
+        if resp.get("status") != "ok":
+            logger.error("get_obs failed: %s", resp)
+            return "retry"
+
+        robot_obs = resp["obs"]
+
+        # Handle offline dataset controller status (optional)
+        ds_status = robot_obs.get("offline_dataset_status")
+        if ds_status is not None:
+            if ds_status == "dataset_done":
+                logger.info("Dataset exhausted, stopping.")
+                return "stop"
+            if ds_status == "ep_init":
+                logger.info("Episode boundary detected, reinitializing scheduler state.")
+                self.init_state()
+
+        # 2. Build policy input
+        policy_obs = self.build_policy_obs(robot_obs)
+
+        # 3. Infer
+        t_infer = time.time()
+        policy_result = self._policy_client.call(policy_obs)
+        t_infer_end = time.time()
+
+        if policy_result.get("status") != "ok":
+            logger.error("Policy inference failed: %s", policy_result.get("error"))
+            return "retry"
+
+        # 4. Execute actions.  None = the subclass dropped this chunk
+        # (e.g. a pipeline reset was requested while the chunk was
+        # being computed).
+        act_req = self.build_act_request(policy_result, robot_obs)
+        if act_req is None:
+            return "skip"
+        t_exec = time.time()
+        resp = self._robot_client.call(act_req)
+        t_exec_end = time.time()
+        if resp.get("status") != "ok":
+            logger.error("execute failed: %s", resp)
+            return "retry"
+
+        elapsed = time.time() - t0
+        logger.debug(
+            "iter=%d  obs=%.3fs  infer=%.3fs  exec=%.3fs  total=%.3fs  shape=%s",
+            self._iteration + 1,
+            t_obs_end - t_obs,
+            t_infer_end - t_infer,
+            t_exec_end - t_exec,
+            elapsed,
+            {k: v.shape for k, v in act_req.get("actions", {}).items()},
+        )
+        return "ok"
+
+    def run(self):
         # Start keyboard listener
         self._keyboard = KeyboardListener()
         self.setup_keyboard_handlers(self._keyboard)
@@ -321,72 +393,17 @@ class SchedulerBase:
 
         try:
             while True:
-                t0 = time.time()
-
-                # 1. Get observation from robot
-                obs_req = self.build_obs_request()
-                t_obs = time.time()
-                resp = self._robot_client.call(obs_req)
-                t_obs_end = time.time()
-                if resp.get("status") != "ok":
-                    logger.error("get_obs failed: %s", resp)
+                result = self.run_iteration()
+                if result == "stop":
+                    break
+                if result == "retry":
                     time.sleep(0.1)
                     continue
-
-                robot_obs = resp["obs"]
-
-                # Handle offline dataset controller status (optional)
-                ds_status = robot_obs.get("offline_dataset_status")
-                if ds_status is not None:
-                    if ds_status == "dataset_done":
-                        logger.info("Dataset exhausted, stopping.")
-                        break
-                    if ds_status == "ep_init":
-                        logger.info("Episode boundary detected, reinitializing scheduler state.")
-                        self.init_state()
-
-                # 2. Build policy input
-                policy_obs = self.build_policy_obs(robot_obs)
-
-                # 3. Infer
-                t_infer = time.time()
-                policy_result = self._policy_client.call(policy_obs)
-                t_infer_end = time.time()
-
-                if policy_result.get("status") != "ok":
-                    logger.error("Policy inference failed: %s", policy_result.get("error"))
-                    time.sleep(0.1)
+                if result == "skip":
                     continue
 
-                # 4. Execute actions.  None = the subclass dropped this
-                # chunk (e.g. a pipeline reset was requested while the
-                # chunk was being computed) — skip straight to the next
-                # iteration.
-                act_req = self.build_act_request(policy_result, robot_obs)
-                if act_req is None:
-                    continue
-                t_exec = time.time()
-                resp = self._robot_client.call(act_req)
-                t_exec_end = time.time()
-                if resp.get("status") != "ok":
-                    logger.error("execute failed: %s", resp)
-                    time.sleep(0.1)
-                    continue
-
-                iteration += 1
-                self._iteration = iteration
-                elapsed = time.time() - t0
-                logger.debug(
-                    "iter=%d  obs=%.3fs  infer=%.3fs  exec=%.3fs  total=%.3fs  shape=%s",
-                    iteration,
-                    t_obs_end - t_obs,
-                    t_infer_end - t_infer,
-                    t_exec_end - t_exec,
-                    elapsed,
-                    {k: v.shape for k, v in act_req.get("actions", {}).items()},
-                )
-
-                if self._debug_iterations > 0 and iteration >= self._debug_iterations:
+                self._iteration += 1
+                if self._debug_iterations > 0 and self._iteration >= self._debug_iterations:
                     logger.info("Reached %d iterations, stopping.", self._debug_iterations)
                     break
 

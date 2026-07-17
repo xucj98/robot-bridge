@@ -59,7 +59,7 @@ tmux send-keys -t "$SESSION:0.0" "bash $SERVER_DIR/run_policy_server.sh" Enter
 tmux send-keys -t "$SLAVE_PANE" "bash $SERVER_DIR/run_x1pro_server.sh" Enter
 tmux send-keys -t "$MASTER_PANE" "bash $SERVER_DIR/run_x1pro_master_server.sh" Enter
 sleep 2
-tmux send-keys -t "$SCHED_PANE" "bash $SERVER_DIR/run_scheduler.sh configs/scheduler/openpi_smp2smp.yaml" Enter
+tmux send-keys -t "$SCHED_PANE" "bash $SERVER_DIR/run_scheduler.sh configs/scheduler/openpi_smp2smp_takeover.yaml" Enter
 
 tmux select-pane -t "$SCHED_PANE"
 tmux attach -t "$SESSION"
