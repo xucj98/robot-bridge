@@ -5,10 +5,10 @@ z=0.1m / z=0.3m, and emits a 20-step action chunk that linearly moves
 toward the target at 0.5 m/s.  Left arm, rotations, and gripper are
 held at their current values.
 
-The output shape is (20, 28) to match the sm2sm scheduler convention:
-columns 0:14 = slave (mirrored from current state), columns 14:28 =
-master (the actual command).  The scheduler extracts [:, 14:28] and
-interpolates to control frequency.
+The output shape is (20, 28) to match the sm2sm data layout consumed
+by the openpi scheduler: columns 0:14 = slave (mirrored from current
+state), columns 14:28 = master (the actual command).  The scheduler
+extracts [:, 14:28] and interpolates to control frequency.
 """
 
 import logging

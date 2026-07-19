@@ -40,6 +40,7 @@ Keyboard:
     s      — toggle single-step mode (Enter releases each execute)
     Enter  — release next step in single-step mode
     r      — toggle recording
+    h      — homing (slave task reset; phase back to initial)
 """
 
 import logging

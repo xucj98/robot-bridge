@@ -1,5 +1,7 @@
 # Scheduler 控制面与操作 Web UI
 
+> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+
 面向数据采集员的操作界面 + 面向开发者的远程调试通道。scheduler 进程内嵌一个
 control server（HTTP 页面 + JSON WebSocket 同端口），浏览器打开即用，无需在
 操作机器上部署任何东西。

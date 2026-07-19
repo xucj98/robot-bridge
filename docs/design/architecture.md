@@ -46,7 +46,7 @@
 
 **职责**:
 - 直接加载 Pi0 模型 checkpoint（不需要 openpi 的 `serve_policy.py`）
-- 接收 obs dict，调用 `backend.infer(obs)`，返回 actions
+- 响应 `infer`：obs dict 交给 `backend.infer(obs)`，返回 actions（显式 `cmd`，未知命令报错）
 - 响应 `get_metadata`：返回 checkpoint 的训练期 metadata（见下文自动配置）
 - 无状态 — 不含业务逻辑
 
@@ -75,7 +75,7 @@ python scripts/run_policy_server.py \
 - 响应 `get_obs`: 按时间戳查询相机图像 / 双臂末端位姿 / 夹爪；支持 `wait_condition`（如 `action_queue_remaining`）在同一次调用里先等待再观测
 - 响应 `execute`: 接收动作序列，打上时间戳压入执行队列
 - controller 拥有执行队列与执行线程/进程，以 `control_hz` 逐帧执行，不阻塞观测采集（x1pro 的具体三进程结构见 [X1 Pro Server](x1pro-server.md)）
-- 同时监听 UDP 端口（= TCP 端口 + 1）接收 teleop 状态流
+- 若 controller 实现了 `on_udp`（目前仅 x1pro 从端），同时监听 UDP 端口（= TCP 端口 + 1）接收 teleop 状态流；其他 controller 不开 UDP 监听
 
 **Controller 接口**（`robot/controllers/base.py`）:
 ```python
@@ -219,7 +219,7 @@ Takeover 调度器（`openpi_takeover`）连接第三个服务 `--master-url`（
 
 | 参数 | 示例值 | 说明 |
 |------|-----|------|
-| `policy_mode` | `sm2sm` | slave+master → slave+master |
+| `mode` | `sm2sm` | slave+master → slave+master |
 | `action_horizon` | 30 | 模型一次预测 30 步 |
 | `action_dim` | 28 | slave(14) + master(14) |
 | `state_history_size` | 3 | 状态序列包含 3 帧历史 |

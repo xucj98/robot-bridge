@@ -1,5 +1,7 @@
 # Robot Server 接口文档
 
+> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+
 ## 概述
 
 Robot Server 运行在机器人设备上，提供观测采集和动作执行服务。客户端通过 WebSocket 发送命令 dict，服务端返回结果 dict。
@@ -11,6 +13,12 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 ## 通用接口
 
 所有请求都带 `"cmd"` 字段。所有响应都带 `"status"` 字段（`"ok"` / `"error"`）。
+
+**命令分发约定**：命令 `xxx` 由 controller 的 `handle_xxx(request)` 方法服务，
+`handle_` 前缀就是全部的远程命令面——没有前缀的方法是进程内 API，永远不可远程
+调用。基类为所有命令提供了包装（含 ndarray 编解码等 marshalling），controller
+通常只实现普通方法。controller 未实现的可选能力（如 mock 不支持录制）返回
+`{"status": "error", ...}`。唯一的 server 级命令是 `get_log`。
 
 ### `get_obs` — 获取观测
 
@@ -27,6 +35,10 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
     "wait_condition": {"action_queue_remaining": N},  # 可选，等待条件
 }
 ```
+
+除 `cmd` 外的所有请求字段原样转发给 controller 的 `get_obs`，因此 controller
+特有的扩展参数（如 `phase_ts`）不需要 server 支持；发给不支持该参数的
+controller（或拼错参数名）会得到明确的错误响应，而不是被静默忽略。
 
 所有 `*_ts` 参数都是**时间戳偏移列表**，相对于服务端所有相关 buffer 的最新公共时间戳（`latest_ts`）。偏移为负表示过去，为正表示未来。
 
@@ -73,6 +85,8 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
         "prompt": str,                 # 可选；x2robot_offline 在 key_state 配置了
                                        # prompt_relative_path 且 episode 有 prompt
                                        # 文件时返回当前 episode 的 prompt
+        "obs_lag_ms": float,           # 诊断字段（x1pro / x1pro_master）：
+                                       # 观测滞后 now - latest_ts（毫秒）
     }
 }
 ```
@@ -126,6 +140,10 @@ scheduler 启动时下发部署级参数（如 `control_hz`、从 policy checkpo
 `key_state` spec），避免在 controller 配置里重复维护。controller 未收到 configure 时使用
 自身 config/默认值。x2robot_offline 要求 configure 在第一次 `get_obs`/`execute` 之前到达。
 
+**x1pro 拒绝运行时修改 `control_hz`**：该值在启动时已固化进动作时间戳步长和
+exec worker 进程，运行时只改一半会静默半生效，所以与当前值不同的 `control_hz`
+直接返回 error（在 robot config 里配置）。
+
 ### `is_idle` — 查询执行状态
 
 **请求**：
@@ -142,6 +160,14 @@ scheduler 启动时下发部署级参数（如 `control_hz`、从 policy checkpo
 
 `idle=True` 表示动作队列中没有未来（`ts > now`）的 action。
 
+### `homing` — 回零位（任务复位）
+
+**请求**：`{"cmd": "homing"}`　　**响应**：`{"status": "ok"}`
+
+阻塞执行回零。x1pro：张开夹爪 → 双臂回零位 → 闭合夹爪，随后清空动作队列
+（任务复位语义——master 历史回落到实测 slave 位姿）；x1pro_master：TOPPRA
+对齐到零位。
+
 ### `start_recording` — 开始录制
 
 **请求**：
@@ -149,7 +175,8 @@ scheduler 启动时下发部署级参数（如 `control_hz`、从 policy checkpo
 ```python
 {
     "cmd": "start_recording",
-    "episode_name": str,     # 可选，episode 目录名（默认自动生成）
+    "episode_name": str,     # 可选，episode 目录名（默认自动生成 episode_YYYYMMDD_HHMMSS）
+    "record_dir": str,       # 可选，录制根目录（默认见 controller 配置）
 }
 ```
 
@@ -159,7 +186,11 @@ scheduler 启动时下发部署级参数（如 `control_hz`、从 policy checkpo
 {"status": "ok", "episode_dir": str}
 ```
 
-开始录制一个新 episode。Recorder 在 controller 内部以独立线程运行，按 head camera 帧率采样所有传感器数据，写入 JSON + H264 MP4 文件。录制独立于控制模式（VR 遥操或推理），无需 scheduler 额外干预。
+开始录制一个新 episode。x1pro 的实现是在 recorder 容器内启动
+`ros2 bag record`（`docker exec ex001-recorder-1 ... ros2 bag record -o <dir>
+--topics ...`），录制固定的 topic 清单（双臂末端位姿/关节、夹爪、头部、升降、
+里程计、三路压缩图像、控制指令等，见 `X1ProController._RECORD_TOPICS`）。
+录制独立于控制模式（遥操或推理），无需 scheduler 额外干预。
 
 如果 controller 不支持录制（如 MockRobotController），返回错误。
 
@@ -174,10 +205,15 @@ scheduler 启动时下发部署级参数（如 `control_hz`、从 policy checkpo
 **响应**：
 
 ```python
-{"status": "ok", "episode_dir": str, "frames": int, "duration": float}
+{"status": "ok", "episode_dir": str, "duration": float}
 ```
 
-停止录制，关闭 ffmpeg 编码器，写入 JSON 文件。返回录制的帧数和时长（秒）。如果当前未在录制，返回 `frames=0, duration=0.0`。
+停止录制。x1pro 通过第二个 `docker exec` 向容器内的 `ros2 bag record` 进程发
+SIGINT，使其优雅退出并写出 `metadata.yaml`。返回 episode 目录和时长（秒）。
+如果当前未在录制，返回 `episode_dir=None, duration=0.0`。
+
+录制产物是标准 ROS2 bag 目录（`.mcap`/`.db3` + `metadata.yaml`）；转训练数据
+格式见 `scripts/mcap_to_training.py` 与 [data-collection-format.md](data-collection-format.md)。
 
 ### `is_recording` — 查询录制状态
 
@@ -223,12 +259,11 @@ controller: x1pro
 params:
   sdk_url: x2://192.168.31.174:50051
   control_hz: 100.0
-  recorder:
-    output_dir: /home/xr/recordings
-    fps: 30.0
+  # recorder: {output_dir: /home/xr/bagfiles/bags}  # 可选，录制根目录
 ```
 
-`params.recorder` 段可选。如果配置了，controller 会创建内部 Recorder 实例，server 支持 `start_recording` / `stop_recording` 命令。`fps` 应与 camera 采集频率一致（默认 30）。
+`params.recorder.output_dir` 可选，指定 `start_recording` 的默认根目录
+（默认 `/home/xr/bagfiles/bags`，为 recorder 容器内路径）。
 
 **`get_obs` 请求示例**：
 
@@ -283,38 +318,9 @@ params:
 
 每个 action step 的 14 维格式同 `slave_state`：`[left_pose(6), left_gripper(1), right_pose(6), right_gripper(1)]`。
 
-**录制输出格式**：
-
-每个 episode 一个目录，包含：
-
-| 文件 | 说明 |
-|------|------|
-| `data.json` | 所有状态字段（每帧一个 dict），顶层含 `name`、`parse_version`（`robot-bridge-v260630`）、`total`、`fps` |
-| `faceImg.mp4` | 头部相机 H264，1280×720，30fps |
-| `leftImg.mp4` | 左腕相机 H264，640×480，30fps |
-| `rightImg.mp4` | 右腕相机 H264，640×480，30fps |
-
-JSON 每帧字段：
-
-| 字段 | 维度 | 说明 |
-|------|------|------|
-| `timestamp` | 1 | head camera header stamp（秒） |
-| `follow/master_{left,right}_position` | 3 | 末端位置 xyz |
-| `follow/master_{left,right}_rotation` | 3 | 欧拉角（intrinsic xyz） |
-| `follow/master_{left,right}_joint_position` | 7 | arm(6) + gripper(1) 关节角度 |
-| `follow/master_{left,right}_joint_velocity` | 7 | arm(6) + gripper(1) 关节速度 |
-| `follow/master_{left,right}_joint_effort` | 7 | arm(6) + gripper(1) 关节力矩 |
-| `follow/master_{left,right}_gripper` | 1 | 夹爪位置（单值） |
-| `head_rotation` | 2 | [pitch, yaw] |
-| `head_pitch` | 3 | [pos, vel, eff] |
-| `head_yaw` | 3 | [pos, vel, eff] |
-| `lifting_mechanism_position` | 1 | 升降机构位置 |
-| `car_pose_odom_position` | 3 | 底盘里程计位置 |
-| `car_pose_odom_rotation` | 3 | 底盘里程计欧拉角 |
-| `car_pose_odom` | 3 | 相对第一帧的 [Δx, Δy, Δyaw] |
-| `velocity_decomposed_odom` | 3 | [linear.x, linear.y, angular.z] |
-
-注意：master arm 的 joint 数据全部填 0（action queue 只提供末端位姿 + 夹爪）。
+**录制输出**：标准 ROS2 bag 目录（mcap + `metadata.yaml`）。录制的 topic 清单、
+转训练格式（`<episode>.json` + 三路 MP4）的完整定义见
+[data-collection-format.md](data-collection-format.md)。
 
 > X1 Pro 的具体代码设计和验证结果见 [x1pro-server.md](../design/x1pro-server.md)。
 

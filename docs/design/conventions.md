@@ -41,8 +41,12 @@ RB_SCHEDULER_PY 曾存在，后被并入每机一份的通用变量。）
 policy/robot server：薄，无业务逻辑     controller：设备抽象      scheduler：任务语义
 ```
 
-- **server 只做分发**。robot server 对未知 cmd 依次尝试 `handle_{cmd}` 方法、
-  同名方法直调——新增设备命令不改 server。server 不解释任何业务字段。
+- **server 只做分发，`handle_` 前缀就是全部的远程命令面**。命令 `xxx` 由
+  controller 的 `handle_xxx(request)` 服务；没有前缀的方法是进程内 API，永远
+  不可远程调用（判例：曾经的"同名方法直调" fallback 让 `{"cmd": "shutdown"}`
+  能远程拆掉真机控制器，已删）。marshalling（ndarray 转换、响应包装）在基类
+  的 `handle_` 包装里，不在 server——新增设备命令不改 server，命令面
+  `grep 'def handle_'` 一眼可数。server 不解释任何业务字段。
 - **controller 拥有硬件细节**：SDK 封装、流采集、时间戳缓冲、执行队列、
   录制。它对外输出统一格式（14 维 `[pose_l, gripper_l, pose_r, gripper_r]`），
   硬件细节不外泄；但**不做任务级换算**。
@@ -73,11 +77,14 @@ policy/robot server：薄，无业务逻辑     controller：设备抽象      s
 ## 4. 端口与网络
 
 - 每个 server 拥有 TCP 端口 P 和 UDP 端口 P+1（`run_robot_server.py` 自动推导）。
-  UDP 监听只在 controller 真正覆写 `handle_udp` 时才绑定。
+  UDP 监听只在 controller 真正覆写 `on_udp` 时才绑定。
 - **进程自己的监听端口自己挑，绝不从别人的端口空间推导**。scheduler 收 master
   推流用临时端口（bind 0），经 `start_state_push` 告知对方。判例：曾把该端口
   推导为 master TCP+1，与同机 master server 冲突且静默吞包。
 - teleop 状态流走 UDP（可容丢包、低延迟），RPC 一律 WebSocket。
+- **代码默认端口不承诺互通**：server 侧默认（policy 8000 / robot 9000）与
+  scheduler 侧默认 URL（8946/9946/9948）各自独立，裸默认值连不上是预期的。
+  实际部署一律经 `RB_*` 环境变量注入端口（§1 的环境变量层）。
 
 ## 5. 命名
 
@@ -93,6 +100,11 @@ policy/robot server：薄，无业务逻辑     controller：设备抽象      s
 偶然细节（如 host:port 寻址）烧进签名；错误抽象比重复代码贵。MQTT 到来时再从
 UDP + MQTT 一起提炼推送接口；WebRTC 到来时再定义流接口。同理，功能默认值、
 配置项也不为想象中的需求预留。
+
+已知的待抽 seam：**master 本质是输入设备而非执行器**（`x1pro_master` 的
+`get_obs` 只服务 `master_state_ts`，对其余观测字段直接报错），但"输入设备"
+目前只有它一个实例——等 VR master 落地再决定是否从 `RobotControllerBase`
+里拆出输入设备接口，现在按它的形状抽大概率抽错。
 
 ## 7. 测试与启动脚本的边界
 

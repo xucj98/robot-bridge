@@ -5,7 +5,7 @@
 > [x1pro-server.md](x1pro-server.md) 与代码。与提案不同的落地细节：
 > transport 为 `websocket.py`/`udp.py`/`codec.py`（无 base 类）；
 > `TimestampedBuffer` 是 `append`（单调）与 `insert`（乱序）并存而非改造 append；
-> 无 `--udp-port` 参数（UDP=TCP+1，且仅 controller 覆写 `handle_udp` 才监听）；
+> 无 `--udp-port` 参数（UDP=TCP+1，且仅 controller 覆写 `on_udp`——现名，提案中叫 `handle_udp`——才监听）；
 > scheduler 收 master 推流用**临时端口**（经 `start_state_push` 告知），不占任何
 > server 的 TCP+1；退出 teleop 是 `set_mode("idle")` 而非 `end_pose`；
 > `ros2_container` 是代码常量非配置项；scheduler 落地为

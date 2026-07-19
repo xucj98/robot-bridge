@@ -104,5 +104,5 @@ class KeyboardListener:
             try:
                 termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
             except Exception:
-                pass
+                logger.exception("Failed to restore terminal settings")
             logger.info("KeyboardListener stopped")

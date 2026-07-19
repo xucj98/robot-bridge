@@ -11,7 +11,7 @@ with three modes:
     reports raw 0-1 button travel).  No policy calls.
   - **autonomous** (key a): runs the parent's policy loop.
 
-Entering autonomous is a pipeline re-entry (``_reset_pipeline``):
+Entering autonomous is a fresh autonomous start (``_enter_autonomous``):
 
   - the **phase is kept** — the phase from before the takeover (or a
     manual 0-9 override made in any mode) seeds the fresh tracker;
@@ -127,6 +127,9 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         actions["set_mode"] = lambda args: self._set_pending(str(args["mode"]))
         actions["set_gripper_map"] = lambda args: self._set_gripper_map(args)
         return actions
+
+    def log_clients(self) -> Dict[str, Any]:
+        return {**super().log_clients(), "master": self._master_client}
 
     def _set_gripper_map(self, args: Dict[str, Any]):
         if "scale" in args:
@@ -309,13 +312,10 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         )
 
     # ------------------------------------------------------------------
-    # Main loop (mode machine around run_iteration)
+    # Main loop (mode machine around the shared lifecycle)
     # ------------------------------------------------------------------
-    def run(self):
-        self._keyboard = KeyboardListener()
-        self.setup_keyboard_handlers(self._keyboard)
-        self._keyboard.start()
-
+    def _startup(self):
+        super()._startup()
         self._master_state_listener = UDPServer(
             handler=self._on_master_state,
             host="0.0.0.0",
@@ -323,10 +323,27 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         )
         self._master_state_listener.start()
 
-        self._start_control()
+    def _shutdown(self):
+        # Stop the teleop path first so no master packets flow while
+        # closing; leave the master in idle regardless of mode (it may
+        # be in gravity comp from a previous crashed run).
+        if self._mode == "teleop":
+            self._exit_teleop()  # stops state push + sets master idle
+        else:
+            try:
+                self._master_client.call({"cmd": "set_mode", "mode": "idle"})
+            except Exception as e:
+                logger.warning("Master set_mode(idle) on shutdown failed: %s", e)
 
+        if self._master_state_listener is not None:
+            self._master_state_listener.shutdown()
+        self._slave_udp_client.close()
+        self._master_client.close()
+        super()._shutdown()
+
+    def run(self):
+        self._startup()
         logger.info("Scheduler started. Current mode: %s", self._mode)
-
         try:
             while True:
                 # Process pending mode transition (snapshot to keep the
@@ -345,17 +362,7 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
                     self._do_homing()
 
                 if self._mode == "autonomous":
-                    result = self.run_iteration()
-                    if result == "stop":
-                        break
-                    if result == "retry":
-                        time.sleep(0.1)
-                        continue
-                    if result == "skip":
-                        continue
-                    self._iteration += 1
-                    if self._debug_iterations > 0 and self._iteration >= self._debug_iterations:
-                        logger.info("Reached %d iterations, stopping.", self._debug_iterations)
+                    if not self._loop_step():
                         break
                 elif self._mode == "teleop":
                     time.sleep(0.01)  # UDP relay runs in the handler thread
@@ -365,29 +372,4 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         except KeyboardInterrupt:
             logger.info("Interrupted by user.")
         finally:
-            self._stop_control()
-            if self._mode == "teleop":
-                self._exit_teleop()
-            if self._mode == "idle":
-                try:
-                    self._master_client.call({"cmd": "set_mode", "mode": "idle"})
-                except Exception:
-                    pass
-
-            if self._keyboard is not None:
-                self._keyboard.stop()
-            if self._master_state_listener is not None:
-                self._master_state_listener.shutdown()
-
-            if self._is_recording():
-                logger.info("Stopping recording before shutdown...")
-                try:
-                    self._robot_client.call({"cmd": "stop_recording"})
-                except Exception:
-                    pass
-
-            self._slave_udp_client.close()
-            self._master_client.close()
-            self._robot_client.close()
-            self._policy_client.close()
-            logger.info("Scheduler stopped.")
+            self._shutdown()

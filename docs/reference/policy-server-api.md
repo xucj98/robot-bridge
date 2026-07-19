@@ -1,5 +1,7 @@
 # Policy Server 接口文档
 
+> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+
 ## 概述
 
 Policy Server 运行在 GPU 机器上，加载 VLA 策略模型，提供推理服务。客户端通过 WebSocket 发送观测 dict，服务端返回预测动作 dict。
@@ -10,14 +12,17 @@ Policy Server 运行在 GPU 机器上，加载 VLA 策略模型，提供推理�
 
 ## 通用接口
 
-只有一个接口：发送观测 dict，返回动作 dict。
+三个命令：`infer`（推理）、`get_metadata`、`get_log`。所有请求都带 `"cmd"`
+字段，未知/缺失的 cmd 返回错误。
 
-请求/响应的具体字段（图像名称、state 维度、actions 形状等）取决于后端实例，见下方各 backend 定义。
+### `infer` — 推理
 
-### 请求
+除 `cmd` 外的字段作为观测 dict 传给 backend；具体字段（图像名称、state 维度、
+actions 形状等）取决于后端实例，见下方各 backend 定义。
 
 ```python
 {
+    "cmd": "infer",
     "images": {<name>: np.ndarray, ...},   # (H, W, 3) uint8, RGB
     "prompt": str,
     "state":  np.ndarray,
@@ -60,7 +65,8 @@ scheduler 的 control UI 通过此命令远程查看各 server 日志。
 **响应**：`{"status": "ok", "metadata": {...}}`
 
 metadata 内容取决于 backend；openpi backend 从 checkpoint 的 `metadata/` 目录读取，
-字段缺失时省略（scheduler 侧按 config > metadata > 默认值解析）：
+字段缺失时省略（scheduler 侧按 CLI `--overrides` > metadata > config yaml 解析，
+没有兜底默认值，见 [architecture.md](../design/architecture.md)）：
 
 ```python
 {

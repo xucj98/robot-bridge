@@ -1,8 +1,8 @@
 """The robot server opens its UDP listener only for controllers that
-actually override ``handle_udp`` — the base class defines it (raising
+actually override ``on_udp`` — the base class defines it (raising
 NotImplementedError), so a ``hasattr`` check would match every
-controller and e.g. the master server would grab TCP+1, which on a
-shared machine is the scheduler's relay listen port."""
+controller; a listener that can't handle packets would just occupy
+the port and raise on every datagram."""
 
 from robot_bridge.robot.controllers.mock import MockRobotController
 from robot_bridge.robot.server import create_robot_server
@@ -22,7 +22,7 @@ def test_no_udp_listener_without_override():
 
 def test_udp_listener_with_override():
     class TeleopMock(MockRobotController):
-        def handle_udp(self, msg: dict, addr: tuple):
+        def on_udp(self, msg: dict, addr: tuple):
             pass
 
     server = create_robot_server(

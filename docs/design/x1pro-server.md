@@ -81,7 +81,7 @@ exec_ts = master_ts + smoothed_delay + buffer_delay
 
 `smoothed_delay` 是 `(slave_recv_ts - master_ts)` 的归一化 EMA（默认 alpha=0.9999，单次 200ms 抖动只挪 0.02ms），一并吸收了时钟偏移和网络延迟，无需 RTT 测量或 NTP。`buffer_delay`（默认 50ms）是 jitter buffer：动作被刻意排到稍晚的未来，给乱序/抖动的包留出重排窗口，由 exec_worker 插值消费。转换后同样双写两个队列。
 
-`handle_udp(msg, addr)` 接收 server UDP 监听器解码好的 dict，`cmd` 为 `execute`/`state` 时转 `push_action`。
+`on_udp(msg, addr)` 接收 server UDP 监听器解码好的 dict，`cmd` 为 `execute`/`state` 时转 `push_action`。
 
 ### get_obs
 
@@ -110,7 +110,7 @@ exec_ts = master_ts + smoothed_delay + buffer_delay
 `create_robot_server` 构建 `DualServer` = WebSocket 服务 + 可选 UDP 监听：
 
 - WebSocket handler 内置 `get_obs` / `execute` / `is_idle` / `is_recording` / `get_log`，其余 cmd 按 `handle_{cmd}` → 直接同名方法的顺序分发到 controller，server 不硬编码命令表。
-- **UDP 监听按需开启**：基类定义了 `handle_udp`（抛 NotImplementedError），所以不能用 hasattr 判断——只有 controller **类**真正覆写了 `handle_udp` 才绑定 `udp_port`。这是防呆：不能处理 UDP 包的 server（如 master server）不该占着端口对每个包抛异常。X1ProController 覆写了，slave 侧 UDP 遥操作路径由此接通。（scheduler 自己的 master 状态监听用临时端口，经 `start_state_push` 告知 master，与各 server 的 TCP+1 无关。）
+- **UDP 监听按需开启**：基类定义了 `on_udp`（抛 NotImplementedError），所以不能用 hasattr 判断——只有 controller **类**真正覆写了 `on_udp` 才绑定 `udp_port`。这是防呆：不能处理 UDP 包的 server（如 master server）不该占着端口对每个包抛异常。X1ProController 覆写了，slave 侧 UDP 遥操作路径由此接通。（scheduler 自己的 master 状态监听用临时端口，经 `start_state_push` 告知 master，与各 server 的 TCP+1 无关。）
 
 ## 配置参数
 
