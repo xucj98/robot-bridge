@@ -89,6 +89,7 @@ class OpenPiOfflineScheduler(SchedulerBase):
         image_format: dict = None,
         debug_iterations: int = 0,
         control_port: int = None,
+        cli_overrides=(),
     ):
         if latency_step < 0:
             raise ValueError(f"Invalid latency_step: {latency_step}")
@@ -112,6 +113,7 @@ class OpenPiOfflineScheduler(SchedulerBase):
             robot_url=robot_url,
             debug_iterations=debug_iterations,
             control_port=control_port,
+            cli_overrides=cli_overrides,
         )
 
         self._configure_robot()

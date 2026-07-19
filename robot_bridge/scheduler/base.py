@@ -66,9 +66,13 @@ class SchedulerBase:
         robot_url: str,
         debug_iterations: int = 0,
         control_port: int = None,
+        cli_overrides=(),
     ):
         self._debug_iterations = debug_iterations
         self._control_port = control_port
+        # Param names that came from --overrides on the command line —
+        # the operator's explicit one-off intent, see resolve_param.
+        self._cli_overrides = frozenset(cli_overrides or ())
         self._control_server = None
         self._iteration = 0
 
@@ -105,30 +109,39 @@ class SchedulerBase:
             logger.info("Policy metadata: %s", meta)
         return meta
 
-    def resolve_param(self, name: str, config_value, default=None):
-        """Resolve a parameter: policy metadata > config > default.
+    def resolve_param(self, name: str, config_value):
+        """Resolve a model-structure parameter: CLI override > metadata > yaml.
 
-        These are model-structure parameters — the checkpoint is the
-        single source of truth.  A config value that conflicts with
-        metadata is almost certainly stale, so metadata wins with a
-        warning (same policy as ``resolve_image_format``).  Config is
-        authoritative only for legacy checkpoints without metadata.
-        Raises if the parameter is nowhere to be found and no default
-        is given.
+        The checkpoint metadata is the source of truth, so it beats a
+        (possibly stale) yaml value with a warning.  A ``--overrides``
+        value on the command line is the operator's explicit one-off
+        intent and wins over everything (logged when it conflicts with
+        metadata).  Yaml is authoritative only for sources without
+        metadata (legacy checkpoints, mock).
+
+        There is deliberately no fallback default: guessing a
+        model-structure parameter would silently feed the model a
+        wrong-shaped input — missing everywhere must fail loudly.
         """
         meta_value = self._policy_meta.get(name)
+        if name in self._cli_overrides and config_value is not None:
+            if meta_value is not None and config_value != meta_value:
+                logger.warning(
+                    "CLI override %s=%r takes precedence over checkpoint "
+                    "metadata %r.",
+                    name, config_value, meta_value,
+                )
+            return config_value
         if meta_value is not None:
             if config_value is not None and config_value != meta_value:
                 logger.warning(
                     "Config %s=%r differs from checkpoint metadata %r — "
-                    "using the metadata value.",
+                    "using the metadata value (use --overrides to force).",
                     name, config_value, meta_value,
                 )
             return meta_value
         if config_value is not None:
             return config_value
-        if default is not None:
-            return default
         raise ValueError(
             f"Parameter {name!r} not in scheduler config and policy server "
             "provided no metadata for it."

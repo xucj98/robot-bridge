@@ -39,6 +39,13 @@ def main():
     scheduler_name = config["scheduler"]
     params = config.get("params", {})
     params["control_port"] = args.control_port or None
+    # Which params came from the command line — resolve_param gives
+    # these precedence over checkpoint metadata (one-off experiments).
+    params["cli_overrides"] = frozenset(
+        item.split("=", 1)[0].removeprefix("params.")
+        for item in args.overrides
+        if item.startswith("params.")
+    )
 
     if scheduler_name == "openpi":
         from robot_bridge.scheduler.openpi import OpenPiScheduler
