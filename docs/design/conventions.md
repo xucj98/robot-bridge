@@ -54,13 +54,17 @@ policy/robot server：薄，无业务逻辑     controller：设备抽象      s
 - **操作入口走同一代码路径**：键盘快捷键和控制 UI 调 `control_actions()` 里
   同一组方法，永不实现两份。
 
-## 3. Transport：按通信模式组织，不设公共基类
+## 3. Transport：按通信模式组织
 
 - 三种模式各自成对：request-response（`websocket.py`，同步 `call`）、
   fire-and-forget 推送（`udp.py`）、将来的媒体流（WebRTC，自成一类）。
   共享的只有 `codec.py` 的消息契约（str-key dict + msgpack）。
-- **不设抽象基类**：换实现靠鸭子类型（带 `call`/`close` 即 RPC client）。
-  曾有 `TransportServer/Client` 基类，各只有一个实现、类型标注还在撒谎，已删。
+- **当前不设抽象基类**——这是 §6 抽象时机的应用，不是禁令：websocket 和
+  udp 是两种模式，本就不该共享接口；每种模式内部只有一个实现，没有东西
+  可约束。曾有 `TransportServer/Client` 基类，各只有一个实现、类型标注还在
+  撒谎，已删。等某模式出现第二个实现（如 MQTT 推送）再立接口。
+- 换实现靠**鸭子类型**（"走起来像鸭子就是鸭子"——Python 的多态不需要共同
+  基类，调用方只用 `call`/`close`，任何带这两个方法的对象都能换进去）。
 - 编解码只在 transport 层发生，业务代码只见 dict——msgpack 出现在
   controller/scheduler 里就是分层泄漏。
 - UDP 包长两档保护：>65507 抛错（装不下），>1472 warning 一次（IP 分片放大丢包）。

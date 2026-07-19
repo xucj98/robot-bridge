@@ -166,7 +166,7 @@ Takeover 调度器（`openpi_takeover`）连接第三个服务 `--master-url`（
 
 ## 传输层 (`robot_bridge.transport`)
 
-`robot_bridge.transport` 按**通信模式**组织，没有公共基类：
+`robot_bridge.transport` 按**通信模式**组织，当前没有公共基类（每种模式只有一个实现，没东西可约束；某模式出现第二个实现时再立接口，见 [conventions.md §6](conventions.md)）：
 
 - **request-response（RPC）**：`websocket.py`（WebSocket + msgpack-numpy）。同步 `call(dict) → dict`，scheduler ↔ policy/robot server 走这条路。换实现靠鸭子类型——任何带 `call`/`close` 的对象都能换进去（gRPC、ZMQ、共享内存等），不需要继承什么。
 - **fire-and-forget 消息推送**：`udp.py`。`send(msg)` 无应答，teleop 状态流走这条路。将来 MQTT pub/sub 属于这一类（届时再从两个实现里提炼接口）。
