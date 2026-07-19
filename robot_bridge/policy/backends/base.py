@@ -35,3 +35,13 @@ class PolicyBackend:
 
     def infer(self, obs: Dict[str, Any]) -> Dict[str, Any]:
         raise NotImplementedError
+
+    def get_metadata(self) -> Dict[str, Any]:
+        """Return policy metadata for scheduler auto-configuration.
+
+        Backends that know their training-time parameters (state
+        sequence layout, policy frequency, phase/key-state spec, ...)
+        expose them here so schedulers don't need to duplicate them in
+        their configs.  Backends without metadata return ``{}``.
+        """
+        return {}

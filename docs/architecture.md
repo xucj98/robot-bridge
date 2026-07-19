@@ -143,7 +143,13 @@ python scripts/run_scheduler.py \
 
 ## 传输层 (`robot_bridge.transport`)
 
-`robot_bridge.transport` 是对"传输字典"这一需求的抽象。当前实现是 WebSocket + msgpack-numpy，但底层可以是任何传输协议（gRPC、ZMQ、共享内存等），只要实现 `TransportServer` / `TransportClient` 接口即可。约束只有一条：**必须能传输 dict，且 dict 的值支持以下类型**：
+`robot_bridge.transport` 按**通信模式**组织，没有公共基类：
+
+- **request-response（RPC）**：`websocket.py`（WebSocket + msgpack-numpy）。同步 `call(dict) → dict`，scheduler ↔ policy/robot server 走这条路。换实现靠鸭子类型——任何带 `call`/`close` 的对象都能换进去（gRPC、ZMQ、共享内存等），不需要继承什么。
+- **fire-and-forget 消息推送**：`udp.py`。`send(msg)` 无应答，teleop 状态流走这条路。将来 MQTT pub/sub 属于这一类（届时再从两个实现里提炼接口）。
+- 将来的媒体流（WebRTC 视频推流）自成一类，传的是视频轨不是消息，与上面两类不共享任何东西。
+
+前两类共享的是 `codec.py` 里的消息契约与编解码。约束只有一条：**必须能传输 dict，且 dict 的值支持以下类型**：
 
 | 类型 | 说明 |
 |------|------|

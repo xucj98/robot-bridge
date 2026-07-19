@@ -6,27 +6,62 @@ data and collecting predicted actions for pred-vs-GT comparison.
 Dataset format (per episode directory)::
 
     episode_name/
-    ├── episode_name.json     # frame data (master/follow poses, grippers)
-    ├── faceImg.mp4           # face camera
-    ├── leftImg.mp4           # left wrist camera
-    └── rightImg.mp4          # right wrist camera
+    ├── episode_name.json       # frame data (master/follow poses, grippers)
+    ├── anno/subtask_human.json # optional phase key-frame annotation
+    ├── faceImg.mp4             # face camera
+    ├── leftImg.mp4             # left wrist camera
+    └── rightImg.mp4            # right wrist camera
 
-The controller iterates through episodes sequentially.  For each episode:
-  1. ``get_obs`` returns images + slave_state + master_state at the
-     requested timestamps (resolved to dataset frames).
-  2. ``execute`` records the predicted actions and advances the frame
-     pointer by len(actions["arms"]).
-  3. When the episode ends, a pred-vs-GT plot is saved and the next
-      episode is loaded on the next ``get_obs`` call.
-  4. When no episodes remain, ``get_obs`` returns ``dataset_done``.
+Frame rate:  the raw episodes may be recorded at a higher rate (e.g.
+30 fps) than the model was trained on (e.g. 20 fps).  ``control_hz``
+defines the replay ("target") timeline; every episode gets a
+target→source frame mapping (same algorithm as openpi's
+``x2robot_offline_test.py``) and all frame pointers, ``*_ts`` offsets
+and action steps live on the target timeline.  ``control_hz`` is
+normally pushed by the scheduler via the ``configure`` command
+(taken from the policy checkpoint metadata); if unset, the source
+frame rate is used.
+
+Phase (key-state) support:  when a ``key_state`` spec is configured
+(also pushed via ``configure``), each episode's key-frame annotation
+is parsed into phase boundaries; ``get_obs`` can then serve a
+``phase_ts`` query and ``execute`` accepts a predicted ``phase``
+sequence which is evaluated against the ground truth.
+
+Execution model:  ``execute`` pushes actions into a virtual queue.
+``blocking=True`` drains the queue immediately (sync simulation).
+With ``blocking=False`` the queue is drained lazily by the next
+``get_obs`` whose ``wait_condition {"action_queue_remaining": N}``
+leaves N actions in the queue (async simulation) — those remaining
+actions represent the not-yet-executed future, and can be served as
+future master states.  Each drained action advances the target frame
+pointer by one and is recorded for pred-vs-GT comparison.
+
+Context sources (configure params):
+    master_source / phase_source: "dataset" or "last_infer".
+      - dataset:    master/phase served from ground-truth frames
+                    (idealized context).
+      - last_infer: served from previously executed predictions
+                    (past) and the pending queue (future), simulating
+                    the real deployment where the model consumes its
+                    own outputs and errors accumulate.  Frames before
+                    the first prediction fall back to GT master
+                    (the master arm's real initial pose) and phase 0.
+
+The controller iterates through episodes sequentially; on episode end
+a pred-vs-GT plot and metrics are saved and ``metrics.json`` is
+updated.  When no episodes remain, ``get_obs`` returns
+``dataset_done``.
 
 Requires ``opencv-python`` and ``matplotlib`` (lazy-imported).
 """
 
 import glob
+import itertools
 import json
 import logging
 import os
+from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -57,14 +92,77 @@ def _build_master_state(frame: dict) -> np.ndarray:
     ]).astype(np.float32)
 
 
-def _plot_pred_vs_gt(pred: np.ndarray, gt: np.ndarray, title: str, output_path: str):
-    """Plot 6 subplots: left/right xyz, rpy, gripper."""
+def source_indices_for_target_frames(
+    source_frame_count: int,
+    source_fps: float,
+    target_fps: float,
+) -> np.ndarray:
+    """Map the target (training-rate) timeline to raw frame indices.
+
+    Same algorithm as openpi's x2robot_offline_test.py so offline e2e
+    results are comparable.
+    """
+    target_frame_count = int(np.ceil(source_frame_count * target_fps / source_fps))
+    target_indices = np.arange(target_frame_count, dtype=np.float64)
+    source_indices = np.rint(target_indices * source_fps / target_fps).astype(np.int64)
+    return np.clip(source_indices, 0, source_frame_count - 1)
+
+
+def _phase_ids_for_indices(frame_indices: np.ndarray, phase_boundaries: tuple) -> np.ndarray:
+    boundaries = np.asarray(phase_boundaries, dtype=np.int64)
+    phase_ids = np.searchsorted(boundaries, frame_indices, side="right") - 1
+    return np.clip(phase_ids, 0, len(boundaries) - 1).astype(np.float32)
+
+
+def _load_phase_boundaries(
+    annotation_path: Path,
+    ordered_key_frame_specs: List[List[Any]],
+) -> tuple:
+    """Parse a key-frame annotation into monotonic phase boundaries.
+
+    Boundaries are source frame indices, unclamped — clamp to the
+    episode length when the episode is loaded.
+    """
+    annotation = json.loads(annotation_path.read_text(encoding="utf-8"))
+    boundaries = []
+    for spec in ordered_key_frame_specs:
+        if not isinstance(spec, (list, tuple)) or len(spec) != 2:
+            raise ValueError(f"invalid ordered key frame spec: {spec!r}")
+        key, index = str(spec[0]), int(spec[1])
+        values = annotation.get(key)
+        if not isinstance(values, list) or len(values) <= index:
+            raise ValueError(f"missing key frame: {key}[{index}]")
+        try:
+            frame_index = round(float(values[index]))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid key frame: {key}[{index}]={values[index]!r}") from exc
+        boundaries.append(max(frame_index, 0))
+    if not boundaries:
+        raise ValueError("ordered_key_frame_specs is empty")
+    if any(left > right for left, right in itertools.pairwise(boundaries)):
+        raise ValueError(f"key frames are not monotonic: {boundaries}")
+    return tuple(boundaries)
+
+
+def _plot_pred_vs_gt(
+    pred: np.ndarray,
+    gt: np.ndarray,
+    title: str,
+    output_path: str,
+    target_fps: float,
+    pred_phase: Optional[np.ndarray] = None,
+    gt_phase: Optional[np.ndarray] = None,
+):
+    """Plot pred-vs-GT: left/right xyz, rpy, gripper (+ phase row)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(2, 3, figsize=(18, 10))
+    has_phase = pred_phase is not None and gt_phase is not None
+    rows = 3 if has_phase else 2
+    fig, axes = plt.subplots(rows, 3, figsize=(18, 5 * rows), squeeze=False)
     fig.suptitle(f"Episode: {title}", fontsize=16)
+    time_axis = np.arange(len(gt)) / target_fps
 
     configs = [
         (0, 0, [0, 1, 2], "Left Arm XYZ", "Position"),
@@ -75,19 +173,31 @@ def _plot_pred_vs_gt(pred: np.ndarray, gt: np.ndarray, title: str, output_path: 
         (1, 2, [13], "Right Gripper", "Gripper"),
     ]
 
-    labels = {3: ["R", "P", "Y"], 1: [""], "default": ["X", "Y", "Z"]}
+    labels = {3: ["X", "Y", "Z"], 1: [""]}
 
     for row, col, indices, subtitle, ylabel in configs:
         ax = axes[row][col]
-        lbls = labels.get(len(indices), labels["default"])
+        lbls = labels[len(indices)]
         for i, idx in enumerate(indices):
-            ax.plot(gt[:, idx], "--", alpha=0.7, label=f"GT {lbls[i]}")
-            ax.plot(pred[:, idx], "-", alpha=0.7, label=f"Pred {lbls[i]}")
+            ax.plot(time_axis, gt[:, idx], "--", alpha=0.7, label=f"GT {lbls[i]}")
+            ax.plot(time_axis, pred[:, idx], "-", alpha=0.7, label=f"Pred {lbls[i]}")
         ax.set_title(subtitle)
-        ax.set_xlabel("Frame")
+        ax.set_xlabel("Time (s)")
         ax.set_ylabel(ylabel)
         ax.legend()
         ax.grid(True, alpha=0.3)
+
+    if has_phase:
+        ax = axes[2][0]
+        ax.step(time_axis, gt_phase, where="post", linestyle="--", label="GT")
+        ax.plot(time_axis, pred_phase, alpha=0.8, label="Pred")
+        ax.set_title("Key State")
+        ax.set_xlabel("Time (s)")
+        ax.set_ylabel("Phase ID")
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+        axes[2][1].axis("off")
+        axes[2][2].axis("off")
 
     plt.tight_layout()
     plt.savefig(output_path, dpi=150, bbox_inches="tight")
@@ -99,55 +209,158 @@ class X2RobotOfflineController(RobotControllerBase):
 
     Config params:
         dataset_dir: path to dataset directory containing episode subdirs.
-        output_dir: directory for pred-vs-GT plots (default: "logs/offline_test_results").
+        output_dir: directory for pred-vs-GT plots and metrics
+            (default: "logs/offline_test_results").
         num_episodes: limit number of episodes (None = all).
-        fps: dataset frame rate (default 20.0).  Used to convert *_ts
-            offsets to frame indices.
+        control_hz: target (replay/training) frame rate.  Usually pushed
+            by the scheduler via ``configure``; None = source frame rate.
+
+    Configure command params (scheduler handshake, all optional):
+        control_hz: target frame rate (from policy metadata).
+        key_state: phase spec dict — ``annotation_relative_path``,
+            ``ordered_key_frame_specs``, ``phase_labels``, optional
+            ``fallback_annotation_relative_path``.
+        master_source: "dataset" | "last_infer" (default "dataset").
+        phase_source: "dataset" | "last_infer" (default "dataset").
     """
 
-    control_hz = 99999.0
+    control_hz = None  # None = use each episode's source fps
 
     def __init__(self, config: Dict[str, Any]):
         super().__init__(config)
         self._dataset_dir = config["dataset_dir"]
         self._output_dir = Path(config.get("output_dir", "logs/offline_test_results"))
         self._output_dir.mkdir(parents=True, exist_ok=True)
-        self._fps = config.get("fps", 20.0)
+        self._num_episodes = config.get("num_episodes")
 
-        self._episodes = self._find_episodes()
-        if not self._episodes:
-            raise RuntimeError(f"No episodes found in {self._dataset_dir}")
+        # Configure-pushed settings (defaults until configure arrives)
+        self._key_state: Optional[Dict[str, Any]] = config.get("key_state")
+        self._master_source = config.get("master_source", "dataset")
+        self._phase_source = config.get("phase_source", "dataset")
 
-        num_episodes = config.get("num_episodes")
-        if num_episodes:
-            self._episodes = self._episodes[:num_episodes]
-
-        logger.info("Found %d episodes in %s", len(self._episodes), self._dataset_dir)
-
+        # Episode discovery is deferred to the first get_obs/execute so
+        # the scheduler's configure command can arrive first.
+        self._initialized = False
+        self._episodes: List[str] = []
         self._ep_idx = 0
-        self._frames: List[dict] = []
-        self._current_frame = 0
-        self._total_frames = 0
-        self._videos: Dict[str, Any] = {}
         self._ep_name = ""
-
-        self._preds: List[np.ndarray] = []
-        self._gts: List[np.ndarray] = []
-
         self._dataset_done = False
         self._ep_init = True
 
+        # Per-episode state (target timeline)
+        self._frames: List[dict] = []
+        self._source_fps = 0.0
+        self._target_fps = 0.0
+        self._source_timeline: np.ndarray = np.zeros(0, dtype=np.int64)
+        self._phase_timeline: Optional[np.ndarray] = None
+        self._total_target_frames = 0
+        self._current_frame = 0
+        self._videos: Dict[str, Any] = {}
+
+        # Virtual action queue + executed-prediction history
+        self._queue: deque = deque()  # rows of (master(14,), phase float|nan)
+        self._exec_master: np.ndarray = np.zeros((0, 14), dtype=np.float32)
+        self._exec_phase: np.ndarray = np.zeros(0, dtype=np.float32)
+        self._exec_valid: np.ndarray = np.zeros(0, dtype=bool)
+
+        # Pred-vs-GT recording
+        self._preds: List[np.ndarray] = []
+        self._gts: List[np.ndarray] = []
+        self._pred_phases: List[float] = []
+        self._gt_phases: List[float] = []
+        self._episode_metrics: List[Dict[str, Any]] = []
+
+    # ------------------------------------------------------------------
+    # Configuration
+    # ------------------------------------------------------------------
+    def handle_configure(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        if self._initialized:
+            return {
+                "status": "error",
+                "message": "configure must be sent before the first get_obs/execute",
+            }
+        applied: Dict[str, Any] = {}
+        if request.get("control_hz") is not None:
+            self.control_hz = float(request["control_hz"])
+            applied["control_hz"] = self.control_hz
+        if request.get("key_state") is not None:
+            self._key_state = request["key_state"]
+            applied["key_state"] = {
+                k: self._key_state.get(k)
+                for k in ("annotation_relative_path", "phase_labels")
+            }
+        for key in ("master_source", "phase_source"):
+            if request.get(key) is not None:
+                value = request[key]
+                if value not in ("dataset", "last_infer"):
+                    return {"status": "error", "message": f"invalid {key}: {value}"}
+                setattr(self, f"_{key}", value)
+                applied[key] = value
+        logger.info("Configured: %s", applied)
+        return {"status": "ok", "applied": applied}
+
+    def _ensure_initialized(self):
+        if self._initialized:
+            return
+        self._initialized = True
+        self._episodes = self._find_episodes()
+        if not self._episodes:
+            raise RuntimeError(f"No usable episodes found in {self._dataset_dir}")
+        if self._num_episodes:
+            self._episodes = self._episodes[: self._num_episodes]
+        logger.info(
+            "Found %d episodes in %s (control_hz=%s, key_state=%s, "
+            "master_source=%s, phase_source=%s)",
+            len(self._episodes), self._dataset_dir, self.control_hz,
+            self._key_state is not None, self._master_source, self._phase_source,
+        )
         self._load_episode(self._ep_idx)
 
+    # ------------------------------------------------------------------
+    # Episode loading
+    # ------------------------------------------------------------------
     def _find_episodes(self) -> List[str]:
         episodes = []
+        skipped_missing = 0
+        skipped_invalid = 0
+        self._episode_boundaries: Dict[str, tuple] = {}
         for p in sorted(glob.glob(os.path.join(self._dataset_dir, "*"))):
             if not os.path.isdir(p):
                 continue
             if not glob.glob(os.path.join(p, "*.mp4")):
                 continue
+            if self._key_state is not None:
+                annotation_path = self._resolve_annotation_path(Path(p))
+                if annotation_path is None:
+                    skipped_missing += 1
+                    continue
+                try:
+                    self._episode_boundaries[p] = _load_phase_boundaries(
+                        annotation_path,
+                        self._key_state["ordered_key_frame_specs"],
+                    )
+                except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                    skipped_invalid += 1
+                    logger.warning("Skipping episode %s: %s", os.path.basename(p), exc)
+                    continue
             episodes.append(p)
+        if skipped_missing or skipped_invalid:
+            logger.info(
+                "Skipped %d episodes without phase annotation and %d with invalid annotations",
+                skipped_missing, skipped_invalid,
+            )
         return episodes
+
+    def _resolve_annotation_path(self, ep_path: Path) -> Optional[Path]:
+        candidates = [self._key_state["annotation_relative_path"]]
+        fallback = self._key_state.get("fallback_annotation_relative_path")
+        if fallback:
+            candidates.append(fallback)
+        for rel in candidates:
+            path = ep_path / rel
+            if path.is_file():
+                return path
+        return None
 
     def _load_episode(self, ep_idx: int):
         ep_path = self._episodes[ep_idx]
@@ -161,8 +374,8 @@ class X2RobotOfflineController(RobotControllerBase):
         with open(json_path, "r") as f:
             episode_data = json.load(f)
         self._frames = episode_data["data"]
-        self._total_frames = len(self._frames)
-        self._current_frame = 0
+        self._source_fps = float(episode_data.get("fps", 30.0))
+        self._target_fps = float(self.control_hz) if self.control_hz else self._source_fps
 
         import cv2
 
@@ -170,55 +383,212 @@ class X2RobotOfflineController(RobotControllerBase):
             k: cv2.VideoCapture(os.path.join(ep_path, f"{k}Img.mp4"))
             for k in ["left", "face", "right"]
         }
+        video_frame_counts = [
+            int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) for cap in self._videos.values()
+        ]
+        total_source_frames = min([len(self._frames), *video_frame_counts])
+        if total_source_frames < 2:
+            raise RuntimeError(f"Episode {self._ep_name} has fewer than two synchronized frames")
+
+        self._source_timeline = source_indices_for_target_frames(
+            total_source_frames, self._source_fps, self._target_fps
+        )
+        self._total_target_frames = len(self._source_timeline)
+
+        self._phase_timeline = None
+        self._prompt = None
+        if self._key_state is not None:
+            boundaries = tuple(
+                min(b, len(self._frames) - 1) for b in self._episode_boundaries[ep_path]
+            )
+            self._phase_timeline = _phase_ids_for_indices(self._source_timeline, boundaries)
+            prompt_rel = self._key_state.get("prompt_relative_path")
+            if prompt_rel:
+                prompt_path = Path(ep_path) / prompt_rel
+                if prompt_path.is_file():
+                    self._prompt = prompt_path.read_text().strip()
+                else:
+                    logger.warning(
+                        "Episode %s has no prompt file (%s) — scheduler falls "
+                        "back to its default prompt", self._ep_name, prompt_rel,
+                    )
+
+        self._current_frame = 0
+        self._queue.clear()
+        self._exec_master = np.zeros((self._total_target_frames, 14), dtype=np.float32)
+        self._exec_phase = np.zeros(self._total_target_frames, dtype=np.float32)
+        self._exec_valid = np.zeros(self._total_target_frames, dtype=bool)
 
         self._preds = []
         self._gts = []
+        self._pred_phases = []
+        self._gt_phases = []
 
         logger.info(
-            "Loaded episode %d/%d: %s (%d frames)",
-            ep_idx + 1, len(self._episodes), self._ep_name, self._total_frames,
+            "Loaded episode %d/%d: %s (%d source frames @%.1ffps → %d target frames @%.1ffps%s)",
+            ep_idx + 1, len(self._episodes), self._ep_name,
+            total_source_frames, self._source_fps,
+            self._total_target_frames, self._target_fps,
+            ", with phase" if self._phase_timeline is not None else "",
         )
 
-    def _read_image(self, key: str, frame_idx: int) -> np.ndarray:
+    # ------------------------------------------------------------------
+    # Frame access helpers (target timeline)
+    # ------------------------------------------------------------------
+    def _frame_at_offset(self, offset: float) -> int:
+        """Convert a time offset (seconds) to a clamped target frame index."""
+        frame_idx = self._current_frame + int(round(offset * self._target_fps))
+        return max(0, min(frame_idx, self._total_target_frames - 1))
+
+    def _gt_frame(self, target_idx: int) -> dict:
+        return self._frames[int(self._source_timeline[target_idx])]
+
+    def _read_image(self, key: str, target_idx: int) -> np.ndarray:
         import cv2
 
+        source_idx = int(self._source_timeline[target_idx])
         cap = self._videos[key]
-        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, source_idx)
         ret, frame = cap.read()
         if not ret:
-            logger.warning("Failed to read frame %d from %s", frame_idx, key)
+            logger.warning("Failed to read frame %d from %s", source_idx, key)
             return np.zeros((224, 224, 3), dtype=np.uint8)
         return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
-    def _frame_at_offset(self, offset: float) -> int:
-        """Convert a time offset (seconds) to a clamped frame index."""
-        frame_idx = self._current_frame + int(round(offset * self._fps))
-        return max(0, min(frame_idx, self._total_frames - 1))
+    def _master_at_offset(self, offset: float) -> np.ndarray:
+        idx = self._frame_at_offset(offset)
+        if self._master_source == "dataset":
+            return _build_master_state(self._gt_frame(idx))
+        if idx <= self._current_frame:
+            if self._exec_valid[idx]:
+                return self._exec_master[idx]
+            # Before the first prediction: the master arm's real pose.
+            return _build_master_state(self._gt_frame(idx))
+        # Future: pending predictions in the queue.
+        queue_pos = idx - self._current_frame - 1
+        if not self._queue:
+            logger.warning("Future master requested but queue is empty (offset=%.3f)", offset)
+            return self._master_at_offset(0.0)
+        queue_pos = min(queue_pos, len(self._queue) - 1)
+        return self._queue[queue_pos][0]
 
+    def _phase_at_offset(self, offset: float) -> float:
+        idx = self._frame_at_offset(offset)
+        if self._phase_source == "dataset":
+            if self._phase_timeline is None:
+                raise RuntimeError("phase requested but no key_state configured")
+            return float(self._phase_timeline[idx])
+        if idx <= self._current_frame:
+            if self._exec_valid[idx]:
+                return float(self._exec_phase[idx])
+            return 0.0  # before the first prediction
+        queue_pos = idx - self._current_frame - 1
+        if not self._queue:
+            return self._phase_at_offset(0.0)
+        queue_pos = min(queue_pos, len(self._queue) - 1)
+        phase = self._queue[queue_pos][1]
+        return float(phase) if phase is not None else 0.0
+
+    # ------------------------------------------------------------------
+    # Virtual execution
+    # ------------------------------------------------------------------
+    def _drain_one(self) -> bool:
+        """Execute one queued action: advance the frame pointer and record."""
+        if not self._queue:
+            return False
+        target = self._current_frame + 1
+        if target >= self._total_target_frames:
+            # Episode exhausted — remaining queued actions are dropped.
+            self._queue.clear()
+            return False
+        master, phase = self._queue.popleft()
+
+        self._exec_master[target] = master
+        self._exec_valid[target] = True
+        if phase is not None:
+            self._exec_phase[target] = phase
+
+        self._preds.append(master.copy())
+        self._gts.append(_build_master_state(self._gt_frame(target)))
+        if self._phase_timeline is not None and phase is not None:
+            self._pred_phases.append(float(phase))
+            self._gt_phases.append(float(self._phase_timeline[target]))
+
+        self._current_frame = target
+        return True
+
+    def _drain_until(self, remaining: int):
+        while len(self._queue) > remaining:
+            if not self._drain_one():
+                break
+
+    def execute(self, actions: Dict[str, np.ndarray], blocking: bool = False):
+        """Queue predicted actions; optionally drain immediately.
+
+        Args:
+            actions: dict with "arms" (N, 14) and optionally "phase"
+                (N,) — the predicted phase per policy step.
+            blocking: True = drain the whole queue now (sync mode);
+                False = leave draining to the next get_obs
+                wait_condition (async mode).
+        """
+        self._ensure_initialized()
+        if self._dataset_done:
+            return
+
+        arms = np.asarray(actions["arms"], dtype=np.float32)
+        phases = None
+        if "phase" in actions:
+            phases = np.asarray(actions["phase"], dtype=np.float32).reshape(-1)
+            if len(phases) != len(arms):
+                raise ValueError(
+                    f"phase length {len(phases)} does not match arms length {len(arms)}"
+                )
+
+        for i in range(len(arms)):
+            self._queue.append((arms[i].copy(), None if phases is None else float(phases[i])))
+
+        if blocking:
+            self._drain_until(0)
+
+    def is_idle(self) -> bool:
+        return len(self._queue) == 0
+
+    # ------------------------------------------------------------------
+    # Observation
+    # ------------------------------------------------------------------
     def get_obs(
         self,
         slave_state_ts: Optional[List[float]] = None,
         master_state_ts: Optional[List[float]] = None,
         image_ts: Optional[List[float]] = None,
+        phase_ts: Optional[List[float]] = None,
         image_format: Optional[Dict[str, Any]] = None,
         wait_condition: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Query observations by timestamp offset.
+        """Query observations by timestamp offset (target timeline).
 
         Each *_ts offset is relative to the current frame (offset 0 =
-        current frame).  Offsets are converted to frame indices using
-        the dataset fps and clamped to valid range.
-
-        If all *_ts are None, returns only the offline_dataset_status.
+        current frame).  ``wait_condition {"action_queue_remaining": N}``
+        drains the virtual queue down to N pending actions before
+        serving (simulating the async wait on a real robot).
         """
+        self._ensure_initialized()
+
         if self._dataset_done:
             return {"offline_dataset_status": "dataset_done"}
 
-        if self._current_frame >= self._total_frames:
+        if wait_condition is not None:
+            remaining = wait_condition.get("action_queue_remaining")
+            if remaining is not None:
+                self._drain_until(int(remaining))
+
+        if self._current_frame >= self._total_target_frames - 1:
             self._finish_episode()
             self._ep_idx += 1
             if self._ep_idx >= len(self._episodes):
                 logger.info("All episodes processed.")
+                self._write_metrics()
                 self._dataset_done = True
                 return {"offline_dataset_status": "dataset_done"}
             self._load_episode(self._ep_idx)
@@ -227,18 +597,20 @@ class X2RobotOfflineController(RobotControllerBase):
         result: Dict[str, Any] = {}
 
         if slave_state_ts is not None:
-            states = []
-            for offset in slave_state_ts:
-                idx = self._frame_at_offset(offset)
-                states.append(_build_slave_state(self._frames[idx]))
-            result["slave_state"] = np.stack(states)
+            result["slave_state"] = np.stack([
+                _build_slave_state(self._gt_frame(self._frame_at_offset(o)))
+                for o in slave_state_ts
+            ])
 
         if master_state_ts is not None:
-            states = []
-            for offset in master_state_ts:
-                idx = self._frame_at_offset(offset)
-                states.append(_build_master_state(self._frames[idx]))
-            result["master_state"] = np.stack(states)
+            result["master_state"] = np.stack([
+                self._master_at_offset(o) for o in master_state_ts
+            ])
+
+        if phase_ts is not None:
+            result["phase"] = np.asarray(
+                [self._phase_at_offset(o) for o in phase_ts], dtype=np.float32
+            )
 
         if image_ts is not None:
             image_keys = {
@@ -255,51 +627,69 @@ class X2RobotOfflineController(RobotControllerBase):
             from robot_bridge.utils.image import process_images
             result["images"] = process_images(images, image_format)
 
+        if self._prompt is not None:
+            result["prompt"] = self._prompt
+
         status = "ep_init" if self._ep_init else "running"
         self._ep_init = False
         result["offline_dataset_status"] = status
 
         return result
 
-    def execute(self, actions: Dict[str, np.ndarray], blocking: bool = False):
-        """Record predicted actions and advance the frame pointer.
-
-        Args:
-            actions: dict with "arms" of shape (N, 14).  Each row is
-                one policy step.  The frame pointer advances by N.
-            blocking: ignored (offline executes instantly).
-        """
-        if self._dataset_done:
-            return
-
-        arms = np.asarray(actions["arms"], dtype=np.float32)
-
-        for i in range(len(arms)):
-            if self._current_frame >= self._total_frames:
-                break
-
-            self._preds.append(arms[i].copy())
-
-            gt_idx = min(self._current_frame + 1, self._total_frames - 1)
-            gt = _build_master_state(self._frames[gt_idx])
-            self._gts.append(gt)
-
-            self._current_frame += 1
-
-    def is_idle(self) -> bool:
-        """Always True — offline executes instantly."""
-        return True
-
+    # ------------------------------------------------------------------
+    # Evaluation output
+    # ------------------------------------------------------------------
     def _finish_episode(self):
         if not self._preds:
             return
 
         preds = np.array(self._preds)
         gts = np.array(self._gts)
+        has_phase = bool(self._pred_phases)
+        pred_phase = np.array(self._pred_phases) if has_phase else None
+        gt_phase = np.array(self._gt_phases) if has_phase else None
+
+        metrics: Dict[str, Any] = {
+            "episode": self._ep_name,
+            "frames": len(preds),
+            "robot_mae": float(np.mean(np.abs(preds - gts))),
+        }
+        if has_phase:
+            metrics["phase_mae"] = float(np.mean(np.abs(pred_phase - gt_phase)))
+            phase_labels = (self._key_state or {}).get("phase_labels")
+            max_phase = (len(phase_labels) - 1) if phase_labels else int(np.max(gt_phase))
+            rounded = np.clip(np.rint(pred_phase), 0, max_phase)
+            metrics["phase_accuracy"] = float(np.mean(rounded == gt_phase))
+        self._episode_metrics.append(metrics)
 
         output_path = str(self._output_dir / f"{self._ep_name}.jpg")
-        _plot_pred_vs_gt(preds, gts, self._ep_name, output_path)
-        logger.info("Saved plot: %s (%d frames)", output_path, len(preds))
+        _plot_pred_vs_gt(
+            preds, gts, self._ep_name, output_path, self._target_fps,
+            pred_phase=pred_phase, gt_phase=gt_phase,
+        )
+        self._write_metrics()
+        logger.info("Saved plot: %s  metrics=%s", output_path, metrics)
+
+    def _write_metrics(self):
+        if not self._episode_metrics:
+            return
+        summary: Dict[str, Any] = {
+            "master_source": self._master_source,
+            "phase_source": self._phase_source,
+            "episodes": self._episode_metrics,
+        }
+        metric_names = [
+            k for k in self._episode_metrics[0] if k not in ("episode", "frames")
+        ]
+        weights = [m["frames"] for m in self._episode_metrics]
+        summary["aggregate"] = {
+            name: float(np.average(
+                [m[name] for m in self._episode_metrics], weights=weights
+            ))
+            for name in metric_names
+        }
+        path = self._output_dir / "metrics.json"
+        path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
     def homing(self):
         pass

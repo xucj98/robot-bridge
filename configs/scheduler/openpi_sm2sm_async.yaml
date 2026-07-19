@@ -1,14 +1,15 @@
 scheduler: openpi_sm2sm_async
 params:
-  state_history_size: 3
-  state_future_size: 4
-  state_step: 1
-  move_steps: 15
-  latency_step: 4
-  policy_hz: 20.0
+  # state_history_size / state_future_size / state_step / policy_hz
+  # come from the policy server metadata; set here only to override.
+  move_steps: 10
+  latency_step: 3
   control_hz: 100.0
+  # 新 checkpoint（metadata 带 image_resolutions）会覆盖此 size，按训练
+  # 分辨率逐相机拉伸；此值仅对 legacy checkpoint 生效（转 LeRobot 时
+  # 统一非等比 resize 到 320x240，openpi 输入变换再 pad-resize 到 224）。
   image_format:
-    size: [224, 224]
+    size: [240, 320]
     encoding: jpeg
     quality: 90
   debug_iterations: 0

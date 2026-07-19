@@ -87,7 +87,9 @@ def process_images(
             ``{name: np.ndarray (N, H, W, 3)}`` (stacked, raw).
             Otherwise:
 
-            - ``size``: ``[H, W]`` — resize images before encoding.
+            - ``size``: ``[H, W]`` — resize all images before
+              encoding — or ``{name: [H, W]}`` for per-camera sizes
+              (names not in the dict are left unresized).
             - ``encoding``: ``"jpeg"`` or ``"raw"`` (default).  If
               ``"jpeg"``, returns ``{name: list[bytes]}``.
             - ``quality``: JPEG quality 1-100 (default 90).
@@ -108,9 +110,15 @@ def process_images(
     size = image_format.get("size")
 
     if size is not None:
-        h, w = size[0], size[1]
+        def _resize(imgs, hw):
+            if hw is None:
+                return imgs
+            h, w = int(hw[0]), int(hw[1])
+            return [cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA) for img in imgs]
+
+        per_camera = isinstance(size, dict)
         images = {
-            name: [cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA) for img in imgs]
+            name: _resize(imgs, size.get(name) if per_camera else size)
             for name, imgs in images.items()
         }
 

@@ -20,7 +20,7 @@ Usage:
         --port 9946 --overrides params.sdk_url=x2://127.0.0.1:50051"
 
     # 2. Run this script locally:
-    python scripts/tests/module/x1pro_server_sync.py \
+    python scripts/tests/x1pro/x1pro_server_sync.py \
         --robot-url ws://192.168.31.174:9946 \
         --iterations 10 \
         --output-dir logs/x1pro_module_test
@@ -33,7 +33,7 @@ import time
 
 import numpy as np
 
-from robot_bridge.transport.websocket import WebSocketClient
+from robot_bridge.transport import WebSocketClient
 
 CENTER_X = 0.1
 CENTER_Y = 0.0
@@ -275,7 +275,7 @@ def print_metrics(log):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--robot-url", default="ws://192.168.31.174:9946")
+    parser.add_argument("--robot-url", default=os.environ.get("RB_ROBOT_URL", "ws://127.0.0.1:9946"))
     parser.add_argument("--iterations", type=int, default=10)
     parser.add_argument("--output-dir", default="logs/x1pro_module_test")
     args = parser.parse_args()

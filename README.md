@@ -41,8 +41,10 @@ python scripts/run_policy_server.py \
     --host 0.0.0.0 \
     --port 8000 \
     --overrides \
-        params.policy_config=config-name \
         params.policy_dir=/path/to/checkpoint/
+# 训练配置从 checkpoint 的 metadata/ 自动加载；
+# 老 checkpoint（无 metadata）需额外给 params.policy_config 和 params.policy_hz
+
 ```
 
 ### 2. Robot Server（机器人，sdk_robot 环境）
@@ -72,8 +74,6 @@ python scripts/run_scheduler.py \
 ### 本地测试（无需机器人和 GPU）
 
 ```bash
-OPENPI_PY=/path/to/openpi/.venv/bin/python \
-X2ROBOT_SDK_PY=/path/to/sdk_robot/.venv/bin/python3 \
 bash scripts/tests/test_mock_e2e.sh
 ```
 
@@ -102,7 +102,10 @@ robot-bridge/
 │   │       └── x1pro.py            # X1 Pro 控制器
 │   ├── scheduler/
 │   │   ├── base.py                 # SchedulerBase（抽象）
-│   │   └── openpi_sm2sm_sync.py    # sm2sm 调度器（状态序列、插值）
+│   │   ├── openpi_sm2sm_sync.py    # sm2sm 调度器（状态序列、插值）
+│   │   ├── openpi_smp2smp.py       # sm2sm+phase 真机调度器（PhaseTracker、键盘交互）
+│   │   ├── openpi_smp2smp_takeover.py # smp2smp + 接管（idle/teleop/autonomous）
+│   │   └── openpi_smp2smp_offline.py  # sm2sm+phase 离线评估调度器
 │   ├── schema.py                   # schema 校验 / 生成
 │   └── config.py                   # YAML 配置加载 + CLI 覆盖
 ├── configs/

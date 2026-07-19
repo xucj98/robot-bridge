@@ -13,7 +13,7 @@ import argparse
 import statistics
 import time
 
-from robot_bridge.transport.websocket import WebSocketClient
+from robot_bridge.transport import WebSocketClient
 
 
 def bench(client, request, label, iterations, warmup):

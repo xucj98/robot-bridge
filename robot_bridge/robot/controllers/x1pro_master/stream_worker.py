@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 
+from robot_bridge.utils.logging import configure_logging
 from robot_bridge.robot.controllers.x1pro.helpers import extract_ts, pose_stamped_to_array
 
 logger = logging.getLogger(__name__)
@@ -25,12 +26,7 @@ STREAM_GRIPPER_R = "gripper_r"
 
 
 def _setup_logging():
-    logging.basicConfig(
-        level=logging.INFO,
-        force=True,
-        stream=sys.stderr,
-        format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-    )
+    configure_logging(stream=sys.stderr)
 
 
 def _pose_stream_worker(stream, stream_name, data_queue, stop_event, counters):

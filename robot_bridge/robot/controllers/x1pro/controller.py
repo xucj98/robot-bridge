@@ -433,10 +433,8 @@ class X1ProController(RobotControllerBase):
         self._action_queue.insert(exec_ts, action)
         self._action_exec_queue.put((exec_ts, action))
 
-    def handle_udp(self, packet: bytes, addr: tuple):
-        """Handle a raw UDP packet from the server's UDP listener."""
-        import msgpack
-        msg = msgpack.unpackb(packet)
+    def handle_udp(self, msg: dict, addr: tuple):
+        """Handle a decoded UDP message from the server's UDP listener."""
         cmd = msg.get("cmd")
         if cmd in ("execute", "state"):
             self.push_action(msg["ts"], np.array(msg["action"], dtype=np.float32))
@@ -561,21 +559,60 @@ class X1ProController(RobotControllerBase):
         return self._recording_proc is not None
 
     def homing(self):
-        """Move slave arm to zero pose via linear interpolation."""
-        _, pose_l = self._pose_l.lookup_nearest(time.time())
-        _, pose_r = self._pose_r.lookup_nearest(time.time())
-        _, gripper_l = self._gripper_l.lookup_nearest(time.time())
-        _, gripper_r = self._gripper_r.lookup_nearest(time.time())
+        """Open grippers, move slave arms to zero pose, then close grippers."""
+        now = time.time()
+        _, pose_l = self._pose_l.lookup_nearest(now)
+        _, pose_r = self._pose_r.lookup_nearest(now)
+        _, gripper_l = self._gripper_l.lookup_nearest(now)
+        _, gripper_r = self._gripper_r.lookup_nearest(now)
 
         current = np.concatenate([
             pose_l, [gripper_l],
             pose_r, [gripper_r],
         ]).astype(np.float32)
-        target = np.zeros(14, dtype=np.float32)
 
-        n_steps = int(3.0 / self._dt)
-        actions = np.linspace(current, target, n_steps, endpoint=False, dtype=np.float32)
+        open_gripper = 4.5
+        closed_gripper = 0.0
+        open_duration = 0.5
+        open_wait_duration = 2.0
+        reset_duration = 3.0
+        close_duration = 0.5
+
+        opened = current.copy()
+        opened[6] = open_gripper
+        opened[13] = open_gripper
+
+        reset_open = np.zeros(14, dtype=np.float32)
+        reset_open[6] = open_gripper
+        reset_open[13] = open_gripper
+
+        reset_closed = reset_open.copy()
+        reset_closed[6] = closed_gripper
+        reset_closed[13] = closed_gripper
+
+        def segment(start, end, duration):
+            n_steps = max(2, int(duration / self._dt))
+            return np.linspace(start, end, n_steps, endpoint=True, dtype=np.float32)
+
+        actions = np.concatenate([
+            segment(current, opened, open_duration),
+            segment(opened, opened, open_wait_duration)[1:],
+            segment(opened, reset_open, reset_duration)[1:],
+            segment(reset_open, reset_closed, close_duration)[1:],
+        ], axis=0)
+        logger.info(
+            "Homing: open grippers %.2f -> wait %.1fs -> reset arms -> close grippers %.2f (%d steps)",
+            open_gripper, open_wait_duration, closed_gripper, len(actions),
+        )
         self.execute(actions={"arms": actions}, blocking=True)
+
+        # Homing is a task reset: drop the commanded-action history so
+        # master_state queries fall back to the measured slave pose —
+        # exactly the fresh-start state.  Without this the queue tail
+        # (commanded zero pose + gripper open/close ramp) would be
+        # served as an out-of-distribution master context.
+        self._action_queue.clear()
+        logger.info("Homing done, action queue cleared")
 
     def shutdown(self):
         """Stop all child processes and threads."""

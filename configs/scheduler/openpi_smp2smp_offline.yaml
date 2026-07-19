@@ -1,0 +1,27 @@
+scheduler: openpi_smp2smp_offline
+params:
+  # state_history_size / state_future_size / state_step / policy_hz
+  # come from the policy server metadata; set here only to override.
+  #
+  # latency_step: simulated pipeline latency in policy steps.
+  #       0  = synchronous deployment (queue drained before each obs;
+  #            future master/phase padded + masked).
+  #       >0 = async deployment (latency_step actions pending at obs
+  #            time serve as known future; that many predicted steps
+  #            are skipped).
+  # master_source / phase_source:
+  #       dataset    = ground truth (idealized context)
+  #       last_infer = previous model outputs (error accumulation,
+  #                    as on the real robot)
+  # prompt: episode 缺 prompt 文件时的回退值，默认取 metadata prompts
+  #       列表的第一个；episode 自带的 prompt（anno/prompt.txt）优先。
+  latency_step: 0
+  master_source: dataset
+  phase_source: dataset
+  move_steps: 15
+  # image size 不要写死：按训练 LeRobot 分辨率逐相机拉伸（复现转换时的
+  # 非等比 resize），由 checkpoint metadata 的 image_resolutions 提供。
+  image_format:
+    encoding: jpeg
+    quality: 90
+  debug_iterations: 0

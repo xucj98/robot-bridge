@@ -629,7 +629,7 @@ class RobotControllerBase:
 | `robot_bridge/robot/controllers/base.py` | 新增 `push_action`, `set_mode`, `start/stop_state_push`, `handle_udp` 可选方法 |
 | `robot_bridge/robot/server.py` | 注册 controller; handler 改 dispatch 模式 |
 | `configs/robot_controllers/x1pro_master.yaml` | 配置 |
-| `scripts/tests/module/x1pro_master_server.py` | 模块测试 |
+| `scripts/tests/x1pro/x1pro_master_server.py` | 模块测试 |
 
 复用 `x1pro/buffers.py` 和 `x1pro/helpers.py`（import from x1pro package）。
 
@@ -640,8 +640,7 @@ class RobotControllerBase:
 | `robot_bridge/robot/controllers/x1pro/buffers.py` | `append` 改用 `bisect.insort`; 新增 `last_at_or_before`, `first_strictly_after` |
 | `robot_bridge/robot/controllers/x1pro/exec_worker.py` | event-driven → tick-based + 插值 |
 | `robot_bridge/robot/controllers/x1pro/controller.py` | 实现 `push_action`; `DelayEstimator` |
-| `robot_bridge/transport/udp_server.py` | `UDPServer` |
-| `robot_bridge/transport/udp_client.py` | `UDPClient` |
+| `robot_bridge/transport/udp.py` | `UDPServer` / `UDPClient` |
 | `robot_bridge/robot/server.py` | UDP listener + `DualServer` |
 
 ### Phase 3 — Scheduler 接管逻辑

@@ -49,9 +49,10 @@ import sys
 
 import numpy as np
 from mcap.reader import make_reader
+from robot_bridge.utils.logging import configure_logging
 from scipy.spatial.transform import Rotation as R
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+configure_logging()
 logger = logging.getLogger(__name__)
 
 
@@ -386,7 +387,7 @@ def build_frame(streams, frame_ts, odom_ref):
 # ---------------------------------------------------------------------------
 
 class FFmpegVideoWriter:
-    def __init__(self, output_path, fps, width, height):
+    def __init__(self, output_path, fps, width, height, crf=23, gop=20):
         self._proc = None
         self._frame_count = 0
         self._output_path = output_path
@@ -396,6 +397,8 @@ class FFmpegVideoWriter:
             "-f", "image2pipe", "-vcodec", "mjpeg",
             "-framerate", str(fps), "-i", "-",
             "-vcodec", "libx264", "-pix_fmt", "yuv420p",
+            "-crf", str(crf), "-g", str(gop), "-keyint_min", str(gop),
+            "-sc_threshold", "0",
             "-r", str(fps), "-s", f"{width}x{height}",
             output_path,
         ]
@@ -449,7 +452,7 @@ def get_image_size(jpeg_bytes):
 # Main conversion
 # ---------------------------------------------------------------------------
 
-def convert(mcap_path, output_base_dir, fps):
+def convert(mcap_path, output_base_dir, fps, crf=23, gop=20):
     """Convert a single mcap file to training data format.
 
     Output directory = output_base_dir/<mcap_basename_without_ext>/
@@ -516,7 +519,9 @@ def convert(mcap_path, output_base_dir, fps):
             if name not in video_writers:
                 h, w = get_image_size(img_bytes)
                 path = os.path.join(output_dir, filename)
-                video_writers[name] = FFmpegVideoWriter(path, fps=fps, width=w, height=h)
+                video_writers[name] = FFmpegVideoWriter(
+                    path, fps=fps, width=w, height=h, crf=crf, gop=gop
+                )
                 logger.info("Video writer: %s (%dx%d @ %.1ffps)", name, w, h, fps)
 
             video_writers[name].write_jpeg(img_bytes)
@@ -563,6 +568,8 @@ def main():
         help="Base output directory (each mcap gets a subdirectory)",
     )
     parser.add_argument("--fps", type=float, default=30.0, help="Video FPS (default 30)")
+    parser.add_argument("--crf", type=int, default=23, help="H.264 CRF (default 23)")
+    parser.add_argument("--gop", type=int, default=20, help="H.264 GOP/keyframe interval (default 20)")
     args = parser.parse_args()
 
     # Collect mcap files
@@ -586,7 +593,7 @@ def main():
         logger.info("=" * 60)
         logger.info("Converting: %s", mcap_path)
         try:
-            if convert(mcap_path, args.output_dir, args.fps):
+            if convert(mcap_path, args.output_dir, args.fps, args.crf, args.gop):
                 success_count += 1
         except Exception:
             logger.exception("Failed to convert: %s", mcap_path)

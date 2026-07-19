@@ -36,9 +36,7 @@ from urllib.parse import urlparse
 import numpy as np
 
 from robot_bridge.scheduler.openpi_sm2sm_async import OpenPiSm2SmAsyncScheduler
-from robot_bridge.transport.udp_client import UDPClient
-from robot_bridge.transport.udp_server import UDPServer
-from robot_bridge.transport.websocket import WebSocketClient
+from robot_bridge.transport import UDPClient, UDPServer, WebSocketClient
 from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
@@ -47,11 +45,9 @@ logger = logging.getLogger(__name__)
 class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
     """Async scheduler with autonomous ↔ teleop mode switching.
 
-    Extra config params (beyond OpenPiSm2SmAsyncScheduler):
-        master_url: WebSocket URL of the master server.
-        slave_udp_port: Slave server's UDP port (for forwarding teleop actions).
-        master_udp_port: Scheduler's own UDP listen port (for receiving
-            master state push).
+    Teleop UDP ports: slave_udp_port = robot_url port + 1 (the slave
+    server's own listener); the master-state listener is an ephemeral
+    port of this process, told to the master via ``start_state_push``.
     """
 
     def __init__(
@@ -59,30 +55,26 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
         policy_url: str,
         robot_url: str,
         master_url: str,
-        slave_udp_port: int,
-        master_udp_port: int,
         **kwargs,
     ):
         super().__init__(policy_url=policy_url, robot_url=robot_url, **kwargs)
 
         self._master_client = WebSocketClient(url=master_url)
-        self._slave_udp = UDPClient()
+        self._slave_udp_client = UDPClient()
 
         parsed_robot = urlparse(robot_url)
         self._slave_udp_host = parsed_robot.hostname
-        self._slave_udp_port = slave_udp_port
+        self._slave_udp_port = (parsed_robot.port or 9946) + 1
 
-        parsed_master = urlparse(master_url)
-        self._master_host = parsed_master.hostname
-        self._master_udp_port = master_udp_port
+        self._master_host = urlparse(master_url).hostname
 
         self._mode: str = "idle"
         self._pending_mode: Optional[str] = None
-        self._master_udp_server: Optional[UDPServer] = None
+        self._master_state_listener: Optional[UDPServer] = None
 
         logger.info(
-            "Takeover scheduler: master=%s, slave_udp=%s:%d, master_udp_listen=:%d",
-            master_url, self._slave_udp_host, self._slave_udp_port, self._master_udp_port,
+            "Takeover scheduler: master=%s, slave_udp=%s:%d",
+            master_url, self._slave_udp_host, self._slave_udp_port,
         )
 
     # ------------------------------------------------------------------
@@ -100,6 +92,26 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
         if self._pending_mode != mode:
             self._pending_mode = mode
             logger.info("Pending mode switch: %s → %s (takes effect at next iteration)", self._mode, mode)
+
+    # ------------------------------------------------------------------
+    # Control plane (same methods as the keyboard shortcuts)
+    # ------------------------------------------------------------------
+    def get_status(self) -> Dict[str, Any]:
+        status = super().get_status()
+        status.update({
+            "mode": self._mode,
+            "pending_mode": self._pending_mode,
+            "modes": ["idle", "teleop", "autonomous"],
+        })
+        return status
+
+    def control_actions(self) -> Dict[str, Any]:
+        actions = super().control_actions()
+        actions.update({
+            "set_mode": lambda args: self._set_pending(str(args["mode"])),
+            "homing": lambda args: self._homing(),
+        })
+        return actions
 
     def _homing(self):
         """Trigger slave + master homing in parallel (runs in a thread)."""
@@ -126,10 +138,10 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
     # ------------------------------------------------------------------
     # UDP relay (master → scheduler → slave)
     # ------------------------------------------------------------------
-    def _on_master_state(self, packet: bytes, addr: tuple):
+    def _on_master_state(self, msg: dict, addr: tuple):
         """Forward master state to slave via UDP (dumb relay)."""
         if self._mode == "teleop":
-            self._slave_udp.send(self._slave_udp_host, self._slave_udp_port, packet)
+            self._slave_udp_client.send(self._slave_udp_host, self._slave_udp_port, msg)
 
     def _get_local_ip(self) -> str:
         """Get the local IP that the master can reach."""
@@ -195,12 +207,13 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
             return
         logger.info("Master in gravity comp mode")
 
-        # 5. Start UDP state push
+        # 5. Start UDP state push (to this scheduler's own listener)
         local_ip = self._get_local_ip()
+        listen_port = self._master_state_listener.port
         resp = self._master_client.call({
             "cmd": "start_state_push",
             "addr": local_ip,
-            "port": self._master_udp_port,
+            "port": listen_port,
             "hz": 100,
         })
         if resp.get("status") != "ok":
@@ -208,7 +221,7 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
             return
         logger.info(
             "Teleop relay: master → scheduler(%s:%d) → slave(%s:%d)",
-            local_ip, self._master_udp_port, self._slave_udp_host, self._slave_udp_port,
+            local_ip, listen_port, self._slave_udp_host, self._slave_udp_port,
         )
 
     def _exit_teleop(self):
@@ -247,12 +260,14 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
         self._keyboard.start()
 
         # Start UDP listener for master state push
-        self._master_udp_server = UDPServer(
+        self._master_state_listener = UDPServer(
             handler=self._on_master_state,
             host="0.0.0.0",
-            port=self._master_udp_port,
+            port=0,  # ephemeral; told to the master via start_state_push
         )
-        self._master_udp_server.start()
+        self._master_state_listener.start()
+
+        self._start_control()
 
         logger.info("Scheduler started. Current mode: %s", self._mode)
 
@@ -267,6 +282,7 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
                     ok = self._autonomous_step()
                     if ok:
                         iteration += 1
+                        self._iteration = iteration
                         if self._debug_iterations > 0 and iteration >= self._debug_iterations:
                             logger.info("Reached %d iterations, stopping.", iteration)
                             break
@@ -278,6 +294,7 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
         except KeyboardInterrupt:
             logger.info("Interrupted by user.")
         finally:
+            self._stop_control()
             # Cleanup
             if self._mode == "teleop":
                 self._exit_teleop()
@@ -289,8 +306,8 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
 
             if self._keyboard is not None:
                 self._keyboard.stop()
-            if self._master_udp_server is not None:
-                self._master_udp_server.shutdown()
+            if self._master_state_listener is not None:
+                self._master_state_listener.shutdown()
 
             if self._is_recording():
                 logger.info("Stopping recording before shutdown...")
@@ -299,7 +316,7 @@ class OpenPiSm2SmAsyncTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
                 except Exception:
                     pass
 
-            self._slave_udp.close()
+            self._slave_udp_client.close()
             self._master_client.close()
             self._robot_client.close()
             self._policy_client.close()

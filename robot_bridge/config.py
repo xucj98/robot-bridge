@@ -1,6 +1,6 @@
 """Config loading utilities.
 
-Loads a YAML config file and applies CLI overrides.
+Loads a YAML config file and applies env + CLI overrides.
 
 Config file format::
 
@@ -9,15 +9,18 @@ Config file format::
       key1: value1
       key2: value2
 
-CLI override syntax::
+Override precedence (low → high)::
 
-    --overrides params.key1=value1 params.key2=value2
+    code default < config yaml < env var < CLI --overrides
 
-Values are parsed as YAML, so dicts, lists, ints, floats, bools, null
-all work naturally::
+Env var overrides are passed as a ``{config_key: env_name}`` mapping
+and only applied if the env var is set.  CLI overrides use the
+``key=value`` syntax with YAML-parsed values::
 
     --overrides params.debug_iterations=3 params.tags="[a, b]"
 """
+
+import os
 
 import yaml
 
@@ -28,26 +31,47 @@ def load_config(path: str) -> dict:
         return yaml.safe_load(f)
 
 
-def apply_overrides(config: dict, overrides: list[str]) -> dict:
-    """Apply CLI overrides to a config dict.
+def _set_nested(config: dict, dotted_key: str, value):
+    """Set a nested value using dot notation (e.g. params.sdk_url)."""
+    keys = dotted_key.split(".")
+    d = config
+    for k in keys[:-1]:
+        if k not in d:
+            d[k] = {}
+        d = d[k]
+    d[keys[-1]] = value
+
+
+def apply_overrides(
+    config: dict,
+    overrides: list[str] = None,
+    env_map: dict[str, str] = None,
+) -> dict:
+    """Apply env + CLI overrides to a config dict.
 
     Args:
         config: Config dict loaded from YAML.
-        overrides: List of "key=value" strings (e.g. ["params.debug_iterations=3"]).
+        env_map: Mapping of config key → env var name
+            (e.g. {"params.sdk_url": "RB_X1PRO_SDK_URL"}).
+            Only applied if the env var is set.
+        overrides: List of "key=value" strings (CLI).
 
     Returns:
         Updated config dict (modified in place).
     """
-    for override in overrides:
-        if "=" not in override:
-            raise ValueError(f"Invalid override (expected key=value): {override}")
-        key, value = override.split("=", 1)
-        value = yaml.safe_load(value)
-        keys = key.split(".")
-        d = config
-        for k in keys[:-1]:
-            if k not in d:
-                d[k] = {}
-            d = d[k]
-        d[keys[-1]] = value
+    # 1. Env vars (skip if not set)
+    if env_map:
+        for config_key, env_name in env_map.items():
+            env_value = os.environ.get(env_name)
+            if env_value is not None:
+                _set_nested(config, config_key, yaml.safe_load(env_value))
+
+    # 2. CLI overrides (highest priority)
+    if overrides:
+        for override in overrides:
+            if "=" not in override:
+                raise ValueError(f"Invalid override (expected key=value): {override}")
+            key, value = override.split("=", 1)
+            _set_nested(config, key, yaml.safe_load(value))
+
     return config

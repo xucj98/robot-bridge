@@ -3,6 +3,8 @@
 Runs on x1pro-m (the master arm device).  Provides:
 
   - ``get_obs(master_state_ts)`` — read master arm pose + gripper
+    (gripper is the raw 0-1 button travel; the task-level mapping to
+    slave gripper units lives in the scheduler, not here)
   - ``execute(actions, blocking)`` — TOPPRA alignment to a target pose
   - ``set_mode(mode)`` — switch between teleop / end_pose / idle via ROS2 service
   - ``start_state_push / stop_state_push`` — UDP state push for teleop
@@ -20,7 +22,6 @@ import math
 import multiprocessing as mp
 import queue as _queue
 import shlex
-import socket
 import subprocess
 import threading
 import time
@@ -30,6 +31,7 @@ import numpy as np
 
 from robot_bridge.robot.controllers.base import RobotControllerBase
 from robot_bridge.robot.controllers.x1pro.buffers import TimestampedBuffer
+from robot_bridge.transport import UDPClient
 
 from .stream_worker import (
     STREAM_GRIPPER_L,
@@ -59,7 +61,6 @@ class X1ProMasterController(RobotControllerBase):
         sdk_url = config.get("sdk_url", "x2://127.0.0.1:50051")
         state_buf_size = config.get("state_buffer_size", 1000)
         self._align_rate_hz = config.get("align_rate_hz", 200.0)
-        self._gripper_scale = config.get("gripper_scale", 4.5)  # master button 0-1 → slave gripper 0-4.5
 
         # --- Buffers ---
         self._pose_l = TimestampedBuffer(state_buf_size)
@@ -100,7 +101,7 @@ class X1ProMasterController(RobotControllerBase):
         # --- State push state ---
         self._push_thread: Optional[threading.Thread] = None
         self._push_stop = threading.Event()
-        self._push_sock: Optional[socket.socket] = None
+        self._push_client: Optional[UDPClient] = None
 
         logger.info("X1ProMasterController started")
 
@@ -133,6 +134,7 @@ class X1ProMasterController(RobotControllerBase):
 
         Returns ``master_state`` as (N, 14) float32:
             [pose_l(6), gripper_l(1), pose_r(6), gripper_r(1)]
+        Gripper values are raw master button travel (0-1), unmapped.
         """
         if master_state_ts is None:
             return {}
@@ -163,8 +165,8 @@ class X1ProMasterController(RobotControllerBase):
             _, gripper_l = self._gripper_l.lookup_nearest(t)
             _, gripper_r = self._gripper_r.lookup_nearest(t)
             states.append(np.concatenate([
-                pose_l, [gripper_l * self._gripper_scale],
-                pose_r, [gripper_r * self._gripper_scale],
+                pose_l, [gripper_l],
+                pose_r, [gripper_r],
             ]).astype(np.float32))
 
         return {
@@ -252,7 +254,7 @@ class X1ProMasterController(RobotControllerBase):
             return
 
         self._push_stop.clear()
-        self._push_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._push_client = UDPClient()
         self._push_thread = threading.Thread(
             target=self._push_loop,
             args=(addr, port, hz),
@@ -268,13 +270,12 @@ class X1ProMasterController(RobotControllerBase):
         if self._push_thread is not None:
             self._push_thread.join(timeout=3.0)
             self._push_thread = None
-        if self._push_sock is not None:
-            self._push_sock.close()
-            self._push_sock = None
+        if self._push_client is not None:
+            self._push_client.close()
+            self._push_client = None
         logger.info("State push stopped")
 
     def _push_loop(self, addr: str, port: int, hz: float):
-        import msgpack
         dt = 1.0 / hz
         seq = 0
         while not self._push_stop.is_set():
@@ -293,17 +294,16 @@ class X1ProMasterController(RobotControllerBase):
                 _, gripper_r = latest_gr
 
                 state = np.concatenate([
-                    pose_l, [gripper_l * self._gripper_scale],
-                    pose_r, [gripper_r * self._gripper_scale],
+                    pose_l, [gripper_l],
+                    pose_r, [gripper_r],
                 ]).astype(np.float32)
 
-                packet = msgpack.packb({
+                self._push_client.send(addr, port, {
                     "cmd": "state",
                     "seq": seq,
                     "ts": ts,
                     "action": state.tolist(),
                 })
-                self._push_sock.sendto(packet, (addr, port))
                 seq += 1
             except Exception as e:
                 logger.warning("State push error: %s", e)

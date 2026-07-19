@@ -2,3 +2,5 @@ controller: x1pro
 params:
   sdk_url: x2://192.168.31.174:50051
   control_hz: 100.0
+env_map:
+  params.sdk_url: RB_X1PRO_SDK_URL

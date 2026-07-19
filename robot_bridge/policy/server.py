@@ -12,8 +12,7 @@ import logging
 from typing import Any, Dict
 
 from robot_bridge.policy.backends.base import PolicyBackend
-from robot_bridge.transport.base import TransportServer
-from robot_bridge.transport.websocket import WebSocketServer
+from robot_bridge.transport import WebSocketServer
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +50,7 @@ def create_policy_server(
     backend: PolicyBackend,
     host: str = "0.0.0.0",
     port: int = 8000,
-) -> TransportServer:
+) -> WebSocketServer:
     """Create a policy server with the given backend.
 
     Args:
@@ -62,6 +61,11 @@ def create_policy_server(
 
     def handler(request: Dict[str, Any]) -> Dict[str, Any]:
         try:
+            if request.get("cmd") == "get_metadata":
+                return {"status": "ok", "metadata": backend.get_metadata()}
+            if request.get("cmd") == "get_log":
+                from robot_bridge.utils.logging import get_recent_logs
+                return {"status": "ok", "lines": get_recent_logs(request.get("lines", 200))}
             result = backend.infer(request)
             result["status"] = "ok"
             return result
@@ -76,7 +80,7 @@ def create_policy_server_from_config(
     config: Dict[str, Any],
     host: str = "0.0.0.0",
     port: int = 8000,
-) -> TransportServer:
+) -> WebSocketServer:
     """Create a policy server from a config dict.
 
     Args:

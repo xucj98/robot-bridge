@@ -1,7 +1,18 @@
-"""WebSocket transport implementation.
+"""WebSocket transport — the request-response (RPC) pair.
 
-Uses the ``websockets`` library with msgpack serialization (custom
-ndarray packing from ``robot_bridge.transport.base``).
+Uses the ``websockets`` library with the shared msgpack codec from
+``robot_bridge.transport.codec``.
+
+An RPC transport (this one, or any future replacement that swaps in by
+duck typing) must satisfy:
+
+  - ``call`` is fully synchronous: send request, block until the
+    response arrives, return it.  No async, no callbacks.
+  - ``serve_forever`` blocks until ``shutdown`` is called; multiple
+    clients may connect simultaneously; a client disconnecting must
+    not crash the server.
+  - all value types in the codec's data contract survive the wire.
+  - ``close`` may be called multiple times safely.
 """
 
 
@@ -10,17 +21,12 @@ import threading
 import time
 from typing import Any, Callable, Dict
 
-from robot_bridge.transport.base import (
-    TransportServer,
-    TransportClient,
-    packb,
-    unpackb,
-)
+from robot_bridge.transport.codec import packb, unpackb
 
 logger = logging.getLogger(__name__)
 
 
-class WebSocketServer(TransportServer):
+class WebSocketServer:
     """WebSocket server backed by the ``websockets`` library.
 
     Args:
@@ -35,7 +41,7 @@ class WebSocketServer(TransportServer):
         host: str = "0.0.0.0",
         port: int = 9000,
     ):
-        super().__init__(handler)
+        self._handler = handler
         self._host = host
         self._port = port
         self._server = None
@@ -72,7 +78,7 @@ class WebSocketServer(TransportServer):
             self._server = None
 
 
-class WebSocketClient(TransportClient):
+class WebSocketClient:
     """WebSocket client with synchronous ``call`` method.
 
     Args:

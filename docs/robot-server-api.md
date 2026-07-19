@@ -10,7 +10,7 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 
 ## 通用接口
 
-所有请求都带 `"cmd"` 字段，共有三个命令。所有响应都带 `"status"` 字段（`"ok"` / `"error"`）。
+所有请求都带 `"cmd"` 字段。所有响应都带 `"status"` 字段（`"ok"` / `"error"`）。
 
 ### `get_obs` — 获取观测
 
@@ -22,6 +22,8 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
     "slave_state_ts": [offset, ...],    # 可选，时间戳偏移列表（秒）
     "master_state_ts": [offset, ...],   # 可选，时间戳偏移列表（秒）
     "image_ts": [offset, ...],          # 可选，时间戳偏移列表（秒）
+    "phase_ts": [offset, ...],          # 可选，仅支持 phase 的 controller（如 x2robot_offline）
+    "image_format": {...},              # 可选，图像 resize / 编码格式，见下
     "wait_condition": {"action_queue_remaining": N},  # 可选，等待条件
 }
 ```
@@ -39,6 +41,22 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 
 此机制使 scheduler 可以用单次原子请求完成"等待执行时机 + 获取观测"，避免分开轮询的时钟抖动。
 
+**`image_format`**（可选）：控制返回图像的 resize 与编码：
+
+```python
+{
+    "size": [H, W],              # 或 {"face_view": [H, W], ...} 按相机分别指定，
+                                 # 未列出的相机不 resize；resize 为非等比拉伸
+    "encoding": "jpeg",          # "jpeg" / "raw"（默认），jpeg 时 images 值为 list[bytes]
+    "quality": 90,               # jpeg 质量 1-100
+}
+```
+
+按相机的 `size` dict 用于复现训练管线：转 LeRobot 数据集时每路相机被非等比拉伸到
+训练分辨率（如 16:9 的 face 拉到 320x240），scheduler 从 policy checkpoint metadata
+的 `image_resolutions` 取得各相机训练分辨率后逐相机下发，openpi 输入变换再做保持
+宽高比的 pad-resize 到 224，使推理像素与训练一致。
+
 **响应**：
 
 ```python
@@ -52,6 +70,9 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
             "left_wrist_view": np.ndarray,
             "right_wrist_view": np.ndarray,
         },
+        "prompt": str,                 # 可选；x2robot_offline 在 key_state 配置了
+                                       # prompt_relative_path 且 episode 有 prompt
+                                       # 文件时返回当前 episode 的 prompt
     }
 }
 ```
@@ -79,6 +100,31 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 ```python
 {"status": "ok", "queued": N}
 ```
+
+### `configure` — 运行时配置（scheduler 握手）
+
+**请求**：
+
+```python
+{
+    "cmd": "configure",
+    "control_hz": float,        # 可选，执行/回放频率
+    # 以下仅 x2robot_offline 支持：
+    "key_state": dict,          # 可选，phase 标注 spec（来自 policy checkpoint metadata）
+    "master_source": str,       # 可选，"dataset" / "last_infer"
+    "phase_source": str,        # 可选，"dataset" / "last_infer"
+}
+```
+
+**响应**：
+
+```python
+{"status": "ok", "applied": {...}}
+```
+
+scheduler 启动时下发部署级参数（如 `control_hz`、从 policy checkpoint metadata 取得的
+`key_state` spec），避免在 controller 配置里重复维护。controller 未收到 configure 时使用
+自身 config/默认值。x2robot_offline 要求 configure 在第一次 `get_obs`/`execute` 之前到达。
 
 ### `is_idle` — 查询执行状态
 
@@ -263,9 +309,41 @@ JSON 每帧字段：
 
 > X1 Pro 的具体代码设计和验证结果见 [x1pro-server-design.md](x1pro-server-design.md)。
 
+### X1 Pro Master（主臂）
+
+主臂设备上的 server（`configs/robot_controllers/x1pro_master.yaml`），供 takeover
+scheduler 调用：`get_obs`（主臂位姿+夹爪）、`execute`（TOPPRA 对齐到目标位姿）、
+`set_mode`（teleop 重力补偿 / end_pose / idle）、`start_state_push` /
+`stop_state_push`（UDP 状态推送，teleop 链路）。
+
+**夹爪单位约定**：master 上报的 gripper 一律是**原始按钮行程（0-1）**，不做
+到从端夹爪单位的换算。任务级映射 `slave = a × master + b` 由 takeover
+scheduler 在 relay 转发时应用（UI 可实时调整，见
+[scheduler-control-ui.md](scheduler-control-ui.md)）。
+
 ### X2Robot Offline（数据集回放）
 
-回放录制的数据集用于离线评估。`get_obs` 逐帧返回录制数据，`execute` 记录预测动作用于生成对比图。
+回放录制的数据集用于离线评估（配套 scheduler：`openpi_smp2smp_offline`）。`get_obs`
+按 target 时间轴逐帧返回录制数据，`execute` 记录预测动作，episode 结束时生成
+pred-vs-GT 对比图并更新 `metrics.json`（robot_mae / phase_mae / phase_accuracy）。
+
+**帧率**：`control_hz`（经 `configure` 下发，= 训练 fps）定义回放时间轴；原始数据帧率
+从每个 episode 的 json 读取，自动做 target→source 帧映射（与 openpi
+`x2robot_offline_test.py` 相同算法）。未配置时按源帧率回放。
+
+**phase**：配置了 `key_state` spec 后，按 episode 的标注（如 `anno/subtask_human.json`）
+解析 phase 边界；无标注或标注非法的 episode 被跳过。`get_obs` 支持 `phase_ts`，
+`execute` 的 `actions` 可带 `"phase": (N,)` 预测序列参与评估。
+
+**虚拟执行队列**：`execute(blocking=True)` 立即执行整段（sync 模拟）；
+`blocking=False` 时由下一次 `get_obs` 的 `wait_condition
+{"action_queue_remaining": N}` 把队列消费到剩 N 条（async 模拟），剩余动作可作为
+future master/phase 供给。
+
+**上下文来源**（经 `configure` 下发）：`master_source` / `phase_source` 取
+`"dataset"`（GT）或 `"last_infer"`（历史 = 已执行的预测、future = 待执行队列；
+episode 开始时 master 用 GT 播种、phase 为 0），用于模拟真机上模型消费自身输出的
+误差累积。
 
 `obs` 中额外包含 `"offline_dataset_status"` 字段，取值：
 
@@ -281,9 +359,10 @@ JSON 每帧字段：
 {
     "status": "ok",
     "obs": {
-        "images": {<name>: np.ndarray, ...},
-        "slave_state": np.ndarray,  # (14,) float32
-        "grippers":    np.ndarray,  # (2,) float32
+        "images": {<name>: list[bytes] | np.ndarray, ...},
+        "slave_state": np.ndarray,   # (len(slave_state_ts), 14) float32
+        "master_state": np.ndarray,  # (len(master_state_ts), 14) float32
+        "phase": np.ndarray,         # (len(phase_ts),) float32，仅当请求且配置了 key_state
         "offline_dataset_status": str,  # "running" / "ep_init" / "dataset_done"
     }
 }
@@ -291,4 +370,4 @@ JSON 每帧字段：
 
 > 当 `offline_dataset_status` 为 `"dataset_done"` 时，`obs` 中除该字段外无其他数据。
 
-**`execute` 请求**：同 X1 Pro。
+**`execute` 请求**：同 X1 Pro，另支持可选 `"phase": (N,)`。

@@ -3,6 +3,11 @@
 Requires the ``openpi`` package (installed in the openpi Python
 environment with JAX + CUDA).  All openpi imports are lazy so this
 module can be imported without openpi installed.
+
+The training config is loaded from the checkpoint itself
+(``<policy_dir>/metadata/train_config.yaml``, written at training
+time).  ``policy_config`` is only needed as a legacy fallback for
+checkpoints that predate config saving.
 """
 
 
@@ -20,21 +25,57 @@ class OpenPiBackend(PolicyBackend):
     """Loads an openpi policy checkpoint and calls ``policy.infer()`` directly.
 
     Config params:
-        policy_config: Training config name (e.g. ``"pick_sm2sm"``).
         policy_dir: Checkpoint directory path.
+        policy_config: Optional training config name (e.g.
+            ``"pick_sm2sm"``).  Only used as a fallback for legacy
+            checkpoints without saved metadata.
+        policy_hz: Optional fallback training fps for legacy
+            checkpoints without dataset metadata.  Ignored (with a
+            warning) when it conflicts with the checkpoint metadata.
         default_prompt: Optional default prompt string.
     """
 
     def __init__(self, config: Dict[str, Any]):
-        policy_config = config["policy_config"]
         policy_dir = config["policy_dir"]
+        policy_config = config.get("policy_config")
         default_prompt = config.get("default_prompt")
+        # Manual fallback for legacy checkpoints whose metadata lacks
+        # the training fps (no datasets.json).
+        self._policy_hz_override = config.get("policy_hz")
 
         from openpi.policies import policy_config as _policy_config
-        from openpi.training import config as _config
+        from openpi.training import checkpoint_metadata as _checkpoint_metadata
 
-        logger.info("Loading policy: config=%s, dir=%s", policy_config, policy_dir)
-        cfg = _config.get_config(policy_config)
+        self._datasets_metadata: Dict[str, Any] = {}
+        try:
+            cfg = _checkpoint_metadata.load_train_config(policy_dir)
+            logger.info("Loaded train config from checkpoint metadata: %s", policy_dir)
+            if policy_config and policy_config != cfg.name:
+                logger.warning(
+                    "Config policy_config=%r differs from the checkpoint's saved "
+                    "config %r — using the checkpoint metadata.",
+                    policy_config, cfg.name,
+                )
+        except FileNotFoundError:
+            if not policy_config:
+                raise ValueError(
+                    f"Checkpoint {policy_dir} has no saved metadata; "
+                    "pass policy_config for legacy checkpoints."
+                ) from None
+            from openpi.training import config as _config
+            logger.info("No checkpoint metadata, falling back to policy_config=%s", policy_config)
+            cfg = _config.get_config(policy_config)
+
+        try:
+            self._datasets_metadata = _checkpoint_metadata.load_datasets(policy_dir)
+        except (FileNotFoundError, ValueError) as e:
+            # Legacy checkpoint: fps/key_state are unavailable.  The
+            # training-config fields (state layout etc.) still come from
+            # the train config; policy_hz can be given via config.
+            logger.warning("No dataset metadata in checkpoint: %s", e)
+
+        self._train_config = cfg
+        logger.info("Loading policy: dir=%s (config=%s)", policy_dir, cfg.name)
         self._policy = _policy_config.create_trained_policy(
             cfg, policy_dir, default_prompt=default_prompt
         )
@@ -46,3 +87,78 @@ class OpenPiBackend(PolicyBackend):
             "actions": np.asarray(result["actions"], dtype=np.float32),
             "policy_timing": result.get("policy_timing", {}),
         }
+
+    def get_metadata(self) -> Dict[str, Any]:
+        """Expose training-time parameters for scheduler auto-configuration.
+
+        Returns (fields absent when unknown):
+            mode: x2robot policy mode ("s2s", "sm2sm", ...).
+            state_history_size / state_future_size / state_step:
+                state sequence layout.
+            slave_state_dim: dimension of the slave part of the state.
+            action_dim: data action dim (e.g. 29 = 28 + phase).
+            action_horizon: model prediction horizon (policy steps).
+            policy_hz: training dataset frame rate (policy step rate).
+            image_resolutions: ``{view_name: [H, W]}`` — the per-camera
+                resolution of the training LeRobot dataset.  The
+                conversion resizes raw frames to this without
+                preserving aspect ratio, so schedulers must apply the
+                same stretch at inference time.
+            key_state: phase/key-state spec from the training dataset
+                (phase_dim_index, ordered_key_frame_specs,
+                annotation_relative_path, phase_labels, ...).
+            prompts: distinct training prompts in first-appearance
+                order (absent for promptless checkpoints).
+        """
+        meta: Dict[str, Any] = {}
+        data_cfg = self._train_config.data
+        for field in ("mode", "state_history_size", "state_future_size",
+                      "state_step", "slave_state_dim", "action_dim"):
+            value = getattr(data_cfg, field, None)
+            if value is not None:
+                meta[field] = value
+        action_horizon = getattr(self._train_config.model, "action_horizon", None)
+        if action_horizon is not None:
+            meta["action_horizon"] = action_horizon
+        model_action_dim = getattr(self._train_config.model, "action_dim", None)
+        if model_action_dim is not None:
+            meta["model_action_dim"] = model_action_dim
+
+        datasets = self._datasets_metadata.get("datasets", [])
+        if datasets:
+            fps = datasets[0].get("fps")
+            if fps is not None:
+                meta["policy_hz"] = float(fps)
+            features = datasets[0].get("features") or {}
+            resolutions = {
+                name: [int(spec["shape"][0]), int(spec["shape"][1])]
+                for name, spec in features.items()
+                if spec.get("dtype") in ("video", "image")
+            }
+            if resolutions:
+                meta["image_resolutions"] = resolutions
+            key_state = datasets[0].get("key_state")
+            if key_state is not None:
+                # Distinct training prompts in first-appearance order —
+                # the scheduler's 0-9 prompt selection indexes this list.
+                prompts = []
+                for ep in key_state.get("episodes") or []:
+                    prompt = ep.get("prompt")
+                    if prompt and prompt not in prompts:
+                        prompts.append(prompt)
+                if prompts:
+                    meta["prompts"] = prompts
+                # Drop the bulky per-episode list — schedulers/controllers
+                # resolve episodes from raw annotations instead.
+                meta["key_state"] = {k: v for k, v in key_state.items() if k != "episodes"}
+        if self._policy_hz_override is not None:
+            override = float(self._policy_hz_override)
+            if "policy_hz" not in meta:
+                meta["policy_hz"] = override
+            elif meta["policy_hz"] != override:
+                logger.warning(
+                    "Config policy_hz=%.1f differs from checkpoint metadata "
+                    "fps=%.1f — using the checkpoint value.",
+                    override, meta["policy_hz"],
+                )
+        return meta

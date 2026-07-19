@@ -45,7 +45,7 @@ from typing import Any, Dict
 
 import numpy as np
 
-from robot_bridge.transport.websocket import WebSocketClient
+from robot_bridge.transport import WebSocketClient
 from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
@@ -65,8 +65,12 @@ class SchedulerBase:
         policy_url: str,
         robot_url: str,
         debug_iterations: int = 0,
+        control_port: int = None,
     ):
         self._debug_iterations = debug_iterations
+        self._control_port = control_port
+        self._control_server = None
+        self._iteration = 0
 
         self._policy_client = WebSocketClient(url=policy_url)
         self._robot_client = WebSocketClient(url=robot_url)
@@ -78,7 +82,76 @@ class SchedulerBase:
             policy_url, robot_url,
         )
 
+        self._policy_meta = self._fetch_policy_metadata()
+
         self.init_state()
+
+    def _fetch_policy_metadata(self) -> Dict[str, Any]:
+        """Query the policy server for training-time metadata.
+
+        Returns ``{}`` if the policy server has no metadata (e.g. mock
+        backend or an older server without get_metadata support).
+        """
+        try:
+            resp = self._policy_client.call({"cmd": "get_metadata"})
+        except Exception as e:
+            logger.warning("get_metadata failed: %s", e)
+            return {}
+        if resp.get("status") != "ok":
+            logger.warning("get_metadata not supported by policy server: %s", resp)
+            return {}
+        meta = resp.get("metadata") or {}
+        if meta:
+            logger.info("Policy metadata: %s", meta)
+        return meta
+
+    def resolve_param(self, name: str, config_value, default=None):
+        """Resolve a parameter: config override > policy metadata > default.
+
+        Config values are explicit overrides, so they win.  Raises if
+        the parameter is nowhere to be found and no default is given.
+        """
+        if config_value is not None:
+            return config_value
+        if name in self._policy_meta:
+            return self._policy_meta[name]
+        if default is not None:
+            return default
+        raise ValueError(
+            f"Parameter {name!r} not in scheduler config and policy server "
+            "provided no metadata for it."
+        )
+
+    def resolve_image_format(self, image_format):
+        """Inject per-camera training resolutions from policy metadata.
+
+        The LeRobot conversion resizes each camera stream to the
+        training resolution WITHOUT preserving aspect ratio (e.g. a
+        16:9 face view stretched to 320x240); the policy's own input
+        transform then does an aspect-preserving pad-resize.  To
+        reproduce the training-time pixels, the robot must apply the
+        same per-camera stretch, so the metadata resolutions override
+        any configured size (with a warning on conflict).
+
+        Returns the (possibly new) image_format dict; unchanged when
+        the checkpoint metadata has no ``image_resolutions`` (legacy
+        checkpoints — set ``size`` manually in the scheduler config
+        to match the training resolution).
+        """
+        resolutions = self._policy_meta.get("image_resolutions")
+        if not resolutions:
+            return image_format
+        sizes = {name: [int(hw[0]), int(hw[1])] for name, hw in resolutions.items()}
+        fmt = dict(image_format) if image_format is not None else {}
+        configured = fmt.get("size")
+        if configured is not None and configured != sizes:
+            logger.warning(
+                "Config image size %s differs from the checkpoint's training "
+                "resolutions %s — using the checkpoint values.",
+                configured, sizes,
+            )
+        fmt["size"] = sizes
+        return fmt
 
     # ------------------------------------------------------------------
     # Subclass interface
@@ -129,6 +202,49 @@ class SchedulerBase:
         controls such as single-step toggle, recording toggle, etc.
         """
         pass
+
+    # ------------------------------------------------------------------
+    # Control plane (web UI / remote clients)
+    # ------------------------------------------------------------------
+    def get_status(self) -> Dict[str, Any]:
+        """Status snapshot for the control UI.  Extend in subclass."""
+        return {
+            "scheduler": type(self).__name__,
+            "iteration": self._iteration,
+            "recording": self._is_recording(),
+            "actions": sorted(self.control_actions().keys()),
+        }
+
+    def control_actions(self) -> Dict[str, Any]:
+        """Named actions invokable from the control UI.
+
+        Maps action name to a callable taking an args dict.  These
+        must be the same methods the keyboard shortcuts call, so both
+        interfaces drive one code path.  Extend in subclass.
+        """
+        return {
+            "toggle_recording": lambda args: self._toggle_recording(),
+        }
+
+    def log_clients(self) -> Dict[str, Any]:
+        """Transport clients usable as remote ``get_log`` targets."""
+        clients = {"policy": self._policy_client, "robot": self._robot_client}
+        master = getattr(self, "_master_client", None)
+        if master is not None:
+            clients["master"] = master
+        return clients
+
+    def _start_control(self):
+        if self._control_port is None:
+            return
+        from robot_bridge.scheduler.control import ControlServer
+        self._control_server = ControlServer(self, port=self._control_port)
+        self._control_server.start()
+
+    def _stop_control(self):
+        if self._control_server is not None:
+            self._control_server.stop()
+            self._control_server = None
 
     # ------------------------------------------------------------------
     # Recording helpers (used by subclass keyboard handlers)
@@ -191,84 +307,110 @@ class SchedulerBase:
     # ------------------------------------------------------------------
     # Main loop
     # ------------------------------------------------------------------
-    def run(self):
-        iteration = 0
+    def run_iteration(self) -> str:
+        """One obs → infer → act cycle.
 
+        Shared by the plain run loop and mode-machine subclasses
+        (takeover schedulers call this only while in autonomous mode).
+
+        Returns:
+            "ok"    — cycle completed, actions queued.
+            "skip"  — the subclass dropped this chunk (build_act_request
+                      returned None, e.g. a pipeline reset is pending).
+            "retry" — retryable failure (already logged); caller should
+                      back off briefly.
+            "stop"  — the data source is exhausted; stop the loop.
+        """
+        t0 = time.time()
+
+        # 1. Get observation from robot
+        obs_req = self.build_obs_request()
+        t_obs = time.time()
+        resp = self._robot_client.call(obs_req)
+        t_obs_end = time.time()
+        if resp.get("status") != "ok":
+            logger.error("get_obs failed: %s", resp)
+            return "retry"
+
+        robot_obs = resp["obs"]
+
+        # Handle offline dataset controller status (optional)
+        ds_status = robot_obs.get("offline_dataset_status")
+        if ds_status is not None:
+            if ds_status == "dataset_done":
+                logger.info("Dataset exhausted, stopping.")
+                return "stop"
+            if ds_status == "ep_init":
+                logger.info("Episode boundary detected, reinitializing scheduler state.")
+                self.init_state()
+
+        # 2. Build policy input
+        policy_obs = self.build_policy_obs(robot_obs)
+
+        # 3. Infer
+        t_infer = time.time()
+        policy_result = self._policy_client.call(policy_obs)
+        t_infer_end = time.time()
+
+        if policy_result.get("status") != "ok":
+            logger.error("Policy inference failed: %s", policy_result.get("error"))
+            return "retry"
+
+        # 4. Execute actions.  None = the subclass dropped this chunk
+        # (e.g. a pipeline reset was requested while the chunk was
+        # being computed).
+        act_req = self.build_act_request(policy_result, robot_obs)
+        if act_req is None:
+            return "skip"
+        t_exec = time.time()
+        resp = self._robot_client.call(act_req)
+        t_exec_end = time.time()
+        if resp.get("status") != "ok":
+            logger.error("execute failed: %s", resp)
+            return "retry"
+
+        elapsed = time.time() - t0
+        logger.debug(
+            "iter=%d  obs=%.3fs  infer=%.3fs  exec=%.3fs  total=%.3fs  shape=%s",
+            self._iteration + 1,
+            t_obs_end - t_obs,
+            t_infer_end - t_infer,
+            t_exec_end - t_exec,
+            elapsed,
+            {k: v.shape for k, v in act_req.get("actions", {}).items()},
+        )
+        return "ok"
+
+    def run(self):
         # Start keyboard listener
         self._keyboard = KeyboardListener()
         self.setup_keyboard_handlers(self._keyboard)
         self._keyboard.start()
 
+        self._start_control()
+
         logger.info("Starting scheduler loop")
 
         try:
             while True:
-                t0 = time.time()
-
-                # 1. Get observation from robot
-                obs_req = self.build_obs_request()
-                t_obs = time.time()
-                resp = self._robot_client.call(obs_req)
-                t_obs_end = time.time()
-                if resp.get("status") != "ok":
-                    logger.error("get_obs failed: %s", resp)
+                result = self.run_iteration()
+                if result == "stop":
+                    break
+                if result == "retry":
                     time.sleep(0.1)
                     continue
-
-                robot_obs = resp["obs"]
-
-                # Handle offline dataset controller status (optional)
-                ds_status = robot_obs.get("offline_dataset_status")
-                if ds_status is not None:
-                    if ds_status == "dataset_done":
-                        logger.info("Dataset exhausted, stopping.")
-                        break
-                    if ds_status == "ep_init":
-                        logger.info("Episode boundary detected, reinitializing scheduler state.")
-                        self.init_state()
-
-                # 2. Build policy input
-                policy_obs = self.build_policy_obs(robot_obs)
-
-                # 3. Infer
-                t_infer = time.time()
-                policy_result = self._policy_client.call(policy_obs)
-                t_infer_end = time.time()
-
-                if policy_result.get("status") != "ok":
-                    logger.error("Policy inference failed: %s", policy_result.get("error"))
-                    time.sleep(0.1)
+                if result == "skip":
                     continue
 
-                # 4. Execute actions
-                act_req = self.build_act_request(policy_result, robot_obs)
-                t_exec = time.time()
-                resp = self._robot_client.call(act_req)
-                t_exec_end = time.time()
-                if resp.get("status") != "ok":
-                    logger.error("execute failed: %s", resp)
-                    time.sleep(0.1)
-                    continue
-
-                iteration += 1
-                elapsed = time.time() - t0
-                logger.debug(
-                    "iter=%d  obs=%.3fs  infer=%.3fs  exec=%.3fs  total=%.3fs  shape=%s",
-                    iteration,
-                    t_obs_end - t_obs,
-                    t_infer_end - t_infer,
-                    t_exec_end - t_exec,
-                    elapsed,
-                    {k: v.shape for k, v in act_req.get("actions", {}).items()},
-                )
-
-                if self._debug_iterations > 0 and iteration >= self._debug_iterations:
+                self._iteration += 1
+                if self._debug_iterations > 0 and self._iteration >= self._debug_iterations:
                     logger.info("Reached %d iterations, stopping.", self._debug_iterations)
                     break
 
         except KeyboardInterrupt:
             logger.info("Interrupted by user.")
         finally:
+            self._stop_control()
             # Stop keyboard listener
             if self._keyboard is not None:
                 self._keyboard.stop()

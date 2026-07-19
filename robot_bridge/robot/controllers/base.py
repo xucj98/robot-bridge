@@ -127,6 +127,25 @@ class RobotControllerBase:
         if "control_hz" in config:
             self.control_hz = config["control_hz"]
 
+    def handle_configure(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Apply runtime configuration pushed by the scheduler.
+
+        The scheduler owns deployment-level parameters (control_hz,
+        policy-specific specs, ...) and pushes them via
+        ``{"cmd": "configure", ...}`` at startup, so they don't need to
+        be duplicated in the controller config.  Controllers keep their
+        config/class defaults until configured.
+
+        The base implementation only applies ``control_hz``.
+        Controllers that cache control_hz at init time (e.g. in worker
+        threads) must override this to re-apply it.
+        """
+        applied: Dict[str, Any] = {}
+        if request.get("control_hz") is not None:
+            self.control_hz = float(request["control_hz"])
+            applied["control_hz"] = self.control_hz
+        return {"status": "ok", "applied": applied}
+
     def get_obs(
         self,
         slave_state_ts: Optional[List[float]] = None,
@@ -237,8 +256,8 @@ class RobotControllerBase:
         """
         raise NotImplementedError("This controller does not support push_action")
 
-    def handle_udp(self, packet: bytes, addr: tuple):
-        """Handle a raw UDP packet (server dispatch).
+    def handle_udp(self, msg: dict, addr: tuple):
+        """Handle a decoded UDP message (server dispatch).
 
         The default implementation raises ``NotImplementedError``.
         """
