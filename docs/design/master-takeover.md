@@ -1,6 +1,16 @@
 # 主臂接管与遥操设计文档
 
-本文档描述主臂（master arm）接管控制的设计方案：从自主运行模式切换到人遥操模式，以及切换回自主模式的完整架构和实现细节。
+> **历史设计提案**（2026-07 初），保留其设计论证（通信模式选型、统一 action
+> buffer、时钟/延迟估计的推导），不再逐条同步；as-built 描述见
+> [x1pro-server.md](x1pro-server.md) 与代码。与提案不同的落地细节：
+> transport 为 `websocket.py`/`udp.py`/`codec.py`（无 base 类）；
+> `TimestampedBuffer` 是 `append`（单调）与 `insert`（乱序）并存而非改造 append；
+> 无 `--udp-port` 参数（UDP=TCP+1，且仅 controller 覆写 `handle_udp` 才监听）；
+> scheduler 收 master 推流用**临时端口**（经 `start_state_push` 告知），不占任何
+> server 的 TCP+1；退出 teleop 是 `set_mode("idle")` 而非 `end_pose`；
+> `ros2_container` 是代码常量非配置项；scheduler 落地为
+> `openpi_sm2sm_async_takeover` / `openpi_smp2smp_takeover`（非 takeover.py）。
+> 文末"待验证"各条均已解决（见各条内注）。
 
 ## 概述
 
@@ -31,7 +41,7 @@ X1 Pro 系统由从臂（slave, `x1pro`, 192.168.31.174）和主臂（master, `x
                             │           │
        ┌────────────────────▼──┐     ┌──▼─────────────────────┐
        │  Slave Server         │     │  Master Server         │
-       │  x1pro :9946          │     │  x1pro-m :9947         │
+       │  x1pro :9946          │     │  x1pro-m :9948         │
        │  (TCP + UDP)          │     │  (TCP + UDP)           │
        │                       │     │                        │
        │ TCP: get_obs,         │     │ TCP: get_obs,          │
@@ -686,11 +696,11 @@ python scripts/run_robot_server.py \
 
 不传 `--udp-port` 则不开 UDP listener（Phase 1 TCP only 时不需要）。
 
-## 待验证
+## 待验证（均已解决）
 
-1. **master arm pose 坐标系**：master `get_end_pose()` 和 slave `get_end_pose()` 是否同一坐标系？现有 scheduler 中 master_state 直接作为 action 发给 slave，应该一致，但需实测。
-2. **SDK stream 在重力补偿模式下是否正常**：切换到 ROS2 mode 2 后，gRPC `get_end_pose_stream` 是否继续提供数据？如不正常，master state 需改走 ROS2 topic。
-3. **master gripper 范围**：slave gripper 是 [0, 4.5]，master 是否一致？
-4. **TOPPRA 对齐**：用 SDK example 的 `move_arm_endpose_toppra`（已有 toppra 0.6.3），还是简单线性+SLERP？
-5. **TCP 延迟是否够用**：Phase 1 用 TCP get_obs 测实际延迟，如果 < 5ms 可能不需要 UDP。
-6. **NAT 穿透**：当前仅支持 LAN 部署（master 和 slave 在同一子网）。跨公网/NAT 场景后续考虑，可行方案包括 UDP 打洞（多数 NAT 类型可用）和中继兜底。
+1. **master arm pose 坐标系**：master `get_end_pose()` 和 slave `get_end_pose()` 是否同一坐标系？现有 scheduler 中 master_state 直接作为 action 发给 slave，应该一致，但需实测。——**已验证一致**，对齐/转发直接使用。
+2. **SDK stream 在重力补偿模式下是否正常**：切换到 ROS2 mode 2 后，gRPC `get_end_pose_stream` 是否继续提供数据？——**正常**，teleop 推流即基于它。
+3. **master gripper 范围**：slave gripper 是 [0, 4.5]，master 是否一致？——**不一致**：master 上报原始按钮行程 0-1，任务级映射 `slave = a×master + b`（默认 4.5/0，UI 可调）由 smp2smp takeover scheduler 在转发时应用。
+4. **TOPPRA 对齐**：——**采用 TOPPRA + SLERP**（`x1pro_master/controller.py` `_move_arm_toppra`），toppra 不可用时退化为线性插值。
+5. **TCP 延迟是否够用**：——teleop 状态流走 **UDP**（100Hz 推流），TCP 保留给 RPC。
+6. **NAT 穿透**：仍仅支持 LAN 部署，跨公网场景未做（可行方案：UDP 打洞 + 中继兜底）。

@@ -195,8 +195,8 @@ def create_robot_server(
 
     # The base class defines handle_udp (raising NotImplementedError), so
     # hasattr is always true — open the UDP listener only for controllers
-    # that actually override it.  E.g. the master server must NOT bind
-    # TCP+1: on a shared machine that's the scheduler's relay listen port.
+    # that actually override it.  A listener that can't handle packets
+    # (e.g. on the master server) would just occupy the port and raise.
     overrides_udp = type(controller).handle_udp is not RobotControllerBase.handle_udp
     if udp_port is not None and overrides_udp:
         from robot_bridge.transport import UDPServer

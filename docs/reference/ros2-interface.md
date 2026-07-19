@@ -71,13 +71,13 @@ uint8 status
 | 1 | 空闲 |
 | **2** | **遥操/重力补偿（人手可自由推动主臂）** |
 | 10 | 主臂回零位 |
-| **18** | **主臂关节控制（SDK）** |
+| 18 | 主臂关节控制（SDK）——代码未接入（`_MODE_MAP` 只有 1/2/19） |
 | **19** | **主臂末端控制（SDK）** |
 
 ### 切换到遥操模式
 
 ```bash
-ssh x1pro-m "docker exec ex001_master-realtime_controller_manager-1 bash -c '
+ssh x1pro-m "docker exec ex001_master-debug-1 bash -c '
   source /opt/ros/jazzy/setup.bash
   source /opt/xr/bot/setup.bash
   ros2 service call /realtime_controller_manager/switch_controller_mode \\
@@ -88,7 +88,7 @@ ssh x1pro-m "docker exec ex001_master-realtime_controller_manager-1 bash -c '
 ### 切换到 SDK 末端控制模式
 
 ```bash
-ssh x1pro-m "docker exec ex001_master-realtime_controller_manager-1 bash -c '
+ssh x1pro-m "docker exec ex001_master-debug-1 bash -c '
   source /opt/ros/jazzy/setup.bash
   source /opt/xr/bot/setup.bash
   ros2 service call /realtime_controller_manager/switch_controller_mode \\
@@ -102,7 +102,7 @@ ssh x1pro-m "docker exec ex001_master-realtime_controller_manager-1 bash -c '
 **类型**: `protocol/msg/ModeControllerEnabledStatus`
 
 ```bash
-ssh x1pro-m "docker exec ex001_master-realtime_controller_manager-1 bash -c '
+ssh x1pro-m "docker exec ex001_master-debug-1 bash -c '
   source /opt/ros/jazzy/setup.bash
   source /opt/xr/bot/setup.bash
   ros2 topic echo /realtime_controller_manager/mode_controller_enabled_status --once

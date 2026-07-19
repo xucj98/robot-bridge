@@ -1,5 +1,12 @@
 # Robot Server 性能优化
 
+> **历史报告**：测于 2026-06 下旬、多进程重构（2026-07-01, acd3460）之前的
+> **单进程**架构。文中的线程清单（含 gripper matcher 6 线程）、CPU 占比、
+> `pidstat -p 单PID` 测法均不适用于现在的三进程实现（见
+> [design/x1pro-server.md](../design/x1pro-server.md)）。仍然有效的产物：
+> 按需解码（优化 1）、list+bisect 的 TimestampedBuffer（优化 2）、2ms 轮询
+> （优化 3 的目标，机制已由 exec 进程 tick 循环延续）。
+
 ## 问题背景
 
 在 async 调度模式下 (latency_step=4, 阈值 20 步 = 200ms), 偶尔出现

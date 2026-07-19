@@ -14,7 +14,7 @@
 │   policy backend     │◄──────┤             ├───────►│   robot controller   │
 │   (e.g. openpi Pi0)  │──────►│  state seq  │◄───────│   (e.g. x2robot)     │
 │                      │ action│  master_q   │ execute│                      │
-│   port 8000          │       │  interp     │        │   200Hz 本地循环      │
+│   port 8000          │       │  interp     │        │   100Hz 本地循环      │
 │                      │       │             │        │   port 9000          │
 └──────────────────────┘       └─────────────┘        └──────────────────────┘
          ▼                                                       ▼
@@ -53,7 +53,7 @@ python scripts/run_policy_server.py \
 cd ~/Projects/robot-bridge
 pip install -e .
 python scripts/run_robot_server.py \
-    --config configs/robot_controllers/x2robot.yaml \
+    --config configs/robot_controllers/x1pro.yaml \
     --host 0.0.0.0 \
     --port 9000 \
     --overrides \
@@ -74,8 +74,10 @@ python scripts/run_scheduler.py \
 ### 本地测试（无需机器人和 GPU）
 
 ```bash
-bash scripts/tests/test_mock_e2e.sh
+bash scripts/tests/local/test_mock_e2e.sh
 ```
+
+> 完整的三端部署教程见 [docs/tutorials/quick-start.md](docs/tutorials/quick-start.md)。
 
 ## 仓库结构
 
@@ -84,8 +86,9 @@ robot-bridge/
 ├── pyproject.toml
 ├── robot_bridge/
 │   ├── transport/
-│   │   ├── base.py                 # TransportServer, TransportClient (抽象)
-│   │   └── websocket.py            # WebSocket 实现
+│   │   ├── codec.py                # 消息契约 + msgpack 编解码（共享）
+│   │   ├── websocket.py            # request-response（RPC）一对
+│   │   └── udp.py                  # fire-and-forget 消息推送一对
 │   ├── policy/
 │   │   ├── server.py               # 通用 policy server
 │   │   └── backends/
@@ -94,33 +97,36 @@ robot-bridge/
 │   │       ├── mock.py             # Mock 后端（测试用）
 │   │       └── move.py             # 往复移动策略（测试用）
 │   ├── robot/
-│   │   ├── server.py               # 通用 robot server + ActionExecutor
+│   │   ├── server.py               # 通用 robot server（WebSocket + 可选 UDP）
 │   │   └── controllers/
 │   │       ├── base.py             # RobotControllerBase (抽象)
 │   │       ├── mock.py             # Mock 控制器（测试用）
-│   │       ├── x2robot_offline.py  # 自变量离线数据集（测试用）
-│   │       └── x1pro.py            # X1 Pro 控制器
+│   │       ├── x2robot_offline.py  # 离线数据集回放（评测用）
+│   │       ├── x1pro/              # X1 Pro 从臂（三进程：stream/exec/main）
+│   │       └── x1pro_master/       # X1 Pro 主臂（遥操作源）
 │   ├── scheduler/
-│   │   ├── base.py                 # SchedulerBase（抽象）
-│   │   ├── openpi_sm2sm_sync.py    # sm2sm 调度器（状态序列、插值）
-│   │   ├── openpi_smp2smp.py       # sm2sm+phase 真机调度器（PhaseTracker、键盘交互）
+│   │   ├── base.py                 # SchedulerBase（run_iteration、control 接入）
+│   │   ├── control.py + static/    # 操作 Web UI + JSON WebSocket 控制面
+│   │   ├── openpi_sm2sm_sync.py    # sm2sm 同步调度器
+│   │   ├── openpi_sm2sm_async.py   # sm2sm 异步流水线调度器（+takeover 变体）
+│   │   ├── openpi_smp2smp.py       # sm2sm+phase+prompt 真机调度器
 │   │   ├── openpi_smp2smp_takeover.py # smp2smp + 接管（idle/teleop/autonomous）
-│   │   └── openpi_smp2smp_offline.py  # sm2sm+phase 离线评估调度器
+│   │   └── openpi_smp2smp_offline.py  # smp2smp 离线评估调度器
 │   ├── schema.py                   # schema 校验 / 生成
 │   └── config.py                   # YAML 配置加载 + CLI 覆盖
 ├── configs/
-│   ├── policy_backends/            # mock.yaml, openpi.yaml
-│   ├── robot_controllers/          # mock.yaml, x2robot.yaml
-│   └── scheduler/                  # openpi_sm2sm_sync.yaml
-├── scripts/                        # 入口脚本和测试脚本
-│   ├── run_policy_server.py
-│   ├── run_robot_server.py
-│   ├── run_scheduler.py
-│   └── tests/
-│       ├── test_mock_e2e.sh     # mock + mock（任意环境）
-│       └── test_pi0_mock_e2e.sh # Pi0 + mock（需要 openpi 环境）
-└── docs/
-    └── architecture.md
+│   ├── policy_backends/            # mock / move / openpi
+│   ├── robot_controllers/          # mock / x1pro / x1pro_master / x2robot_offline
+│   └── scheduler/                  # 各调度器一份 yaml（端口不进 config）
+├── scripts/
+│   ├── run_policy_server.py / run_robot_server.py / run_scheduler.py
+│   ├── remote_server/              # ssh + tmux 拉起远端服务
+│   ├── deployment/                 # x1pro.sh / x1pro_master.sh 一键部署
+│   ├── rsync/push_code.sh          # 代码同步（auto 推所有 RB_*_SSH）
+│   ├── bench/                      # 基准测试脚本
+│   └── tests/                      # local / openpi / x1pro 分级测试
+└── docs/                           # 见 docs/README.md 索引
+    ├── tutorials/  reference/  design/  bench/
 ```
 
 ## 设计要点

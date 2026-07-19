@@ -193,6 +193,15 @@ scheduler 启动时下发部署级参数（如 `control_hz`、从 policy checkpo
 {"status": "ok", "recording": bool}
 ```
 
+### `get_log` — 查询最近日志
+
+**请求**：`{"cmd": "get_log", "lines": 200}`
+
+**响应**：`{"status": "ok", "lines": [str, ...]}`
+
+返回进程内环形缓冲（最近 2000 行）中的最后 N 行格式化日志。policy server
+支持同名命令。scheduler 的 control UI 通过此命令远程查看各 server 日志。
+
 ### 错误响应
 
 ```python
@@ -307,7 +316,7 @@ JSON 每帧字段：
 
 注意：master arm 的 joint 数据全部填 0（action queue 只提供末端位姿 + 夹爪）。
 
-> X1 Pro 的具体代码设计和验证结果见 [x1pro-server-design.md](x1pro-server-design.md)。
+> X1 Pro 的具体代码设计和验证结果见 [x1pro-server.md](../design/x1pro-server.md)。
 
 ### X1 Pro Master（主臂）
 

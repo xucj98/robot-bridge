@@ -1,5 +1,7 @@
 # smp2smp takeover 控制状态机
 
+> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+
 梳理 `OpenPiSmp2SmpTakeoverScheduler` 需要维护的状态、所有会改变状态的事件、
 以及两者的耦合关系。
 

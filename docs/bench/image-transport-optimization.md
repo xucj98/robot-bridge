@@ -1,5 +1,9 @@
 # 图像传输优化：resize + JPEG 编码
 
+> Bench 快照：测于 2026-06 下旬。编码设计（`utils/image.py`）沿用至今；
+> 文中 `controllers/x1pro.py` 现为 `x1pro/` 包。背景表与结果表来自两次
+> 不同的测量（340ms vs 290ms 基线），以结果表为准。
+
 ## 背景
 
 `get_obs` 请求返回 3 路相机图像（face_view 1280×720, left/right_wrist_view 640×480）,
@@ -34,8 +38,9 @@ Transport 层只看到 `bytes`, 不关心内容是什么。
 ### Transport 层 `call` 接口的适用性
 
 `call(request) -> response` 天然绑定可靠同步语义。如果未来需要"容忍丢包"的
-远程遥操场景, 应新增一个 UDP transport（有自己的 `send_frame` / `recv_frame` 接口）,
-而非修改现有接口。当前 WebSocket + TCP 在局域网下已是最优选择。
+远程遥操场景, 应新增一个 UDP transport, 而非修改现有接口。
+（后来确实这么做了：`transport/udp.py` 的消息级 fire-and-forget 一对,
+用于 takeover 的 teleop 状态流。）当前 WebSocket + TCP 在 RPC 路径上仍是最优。
 
 ## 实现
 
@@ -48,7 +53,8 @@ Transport 层只看到 `bytes`, 不关心内容是什么。
     "cmd": "get_obs",
     "image_ts": [0.0],
     "image_format": {
-        "size": [224, 224],      # [H, W], 可选, None=原始尺寸
+        "size": [224, 224],      # [H, W], 可选, None=原始尺寸;
+                                 # 也支持逐相机 dict: {"face_view": [H, W], ...}
         "encoding": "jpeg",      # "jpeg" | "raw"(默认)
         "quality": 90,           # JPEG quality, 默认 90
     }
@@ -73,7 +79,7 @@ Scheduler 侧 `build_policy_obs` 自动检测: `bytes` → `decode_jpeg`, `ndarr
 | 文件 | 改动 |
 |------|------|
 | `controllers/base.py` | `get_obs` 增加 `image_format` 参数 + docstring |
-| `controllers/x1pro.py` | `get_obs` 支持 resize + JPEG 编码 |
+| `controllers/x1pro/`（时为单文件 x1pro.py） | `get_obs` 支持 resize + JPEG 编码 |
 | `controllers/mock.py` | 同上 |
 | `controllers/x2robot_offline.py` | 同上 |
 | `robot/server.py` | 透传 `image_format` |

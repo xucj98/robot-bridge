@@ -1,0 +1,41 @@
+# 文档索引
+
+按四类组织：**tutorials**（手把手跑通）、**reference**（接口契约，查表用）、
+**design**（架构与设计论证）、**bench**（实验报告，一次性快照）。
+
+维护约定：reference 与标注 as-built 的 design 文档随代码更新；bench 与历史
+设计提案头部盖日期/commit 戳，不再逐条同步，以代码为准。
+
+## tutorials/ — 教程
+
+| 文档 | 内容 |
+|------|------|
+| [quick-start.md](tutorials/quick-start.md) | 从零跑通三端部署（policy/从臂/主臂 + 端到端测试） |
+| [x1pro.md](tutorials/x1pro.md) | X1Pro 机器人侧部署细节（自动部署脚本、代理、手动步骤） |
+
+## reference/ — 接口参考
+
+| 文档 | 内容 |
+|------|------|
+| [robot-server-api.md](reference/robot-server-api.md) | robot server 全部命令与字段；X1 Pro / Master / Offline controller 差异 |
+| [policy-server-api.md](reference/policy-server-api.md) | policy server 命令、checkpoint metadata 字段；Mock / Move / OpenPI backend |
+| [scheduler-control-ui.md](reference/scheduler-control-ui.md) | 操作 Web UI 与 control 协议、动作表、快捷键、远端 tmux 会话 |
+| [data-collection-format.md](reference/data-collection-format.md) | 数据采集与训练格式：robot-bridge 实际产出（权威）+ 厂商格式对照 |
+| [ros2-interface.md](reference/ros2-interface.md) | 底层 ROS2 话题/服务/模式值（主臂模式切换、录制容器） |
+
+## design/ — 设计文档
+
+| 文档 | 性质 | 内容 |
+|------|------|------|
+| [architecture.md](design/architecture.md) | as-built | 三服务架构、scheduler 主循环与子类接口、传输层、端口约定 |
+| [x1pro-server.md](design/x1pro-server.md) | as-built | X1 Pro controller 三进程架构、时间戳缓冲、UDP 遥操路径 |
+| [smp2smp-takeover-state-machine.md](design/smp2smp-takeover-state-machine.md) | as-built | takeover scheduler 的状态清单与事件耦合分析 |
+| [master-takeover.md](design/master-takeover.md) | 历史提案 | 主臂接管的设计论证（通信选型、统一 buffer、时钟/延迟估计推导）；落地细节以代码为准 |
+
+## bench/ — 实验与优化报告
+
+| 文档 | 快照时间 | 内容 |
+|------|---------|------|
+| [image-transport-optimization.md](bench/image-transport-optimization.md) | 2026-06 | 图像 resize+JPEG 传输优化（设计沿用至今） |
+| [robot-server-optimization.md](bench/robot-server-optimization.md) | 2026-06 | 单进程时代的 CPU/线程优化（架构已被多进程重构取代） |
+| [x2robot-x1pro-sdk-stream.md](bench/x2robot-x1pro-sdk-stream.md) | 2026-06 | SDK 流式接口特性测量与选型（流并发/缓冲结论仍有效） |

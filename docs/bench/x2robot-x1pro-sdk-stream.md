@@ -1,5 +1,9 @@
 # x2robot SDK 流式接口基准测试与设计决策
 
+> Bench 快照：测于 2026-06 下旬、x1pro 多进程重构（2026-07-01, acd3460）之前。
+> 流并发结论（§5.2）与 buffer 容量（§5.3）仍然有效；夹爪配对方案（§3/§5.4）
+> 与 ActionExecutor（§5.6）已被后续实现取代，保留作历史论证。
+
 本文档记录了在改造 robot server 使用流式 API 过程中进行的基准测试结果,
 以及基于这些结果做出的关键设计决策。
 
@@ -157,7 +161,7 @@ pose 线程将时间戳推入队列, 夹爪帧来时 pop 一个。
 **问题**: 虽然 std 恢复到 0.15ms, 但无法统计真实的队列积压/不足情况,
 因为 gripper 的消费和配对耦合在一起, 看不到队列长度。
 
-#### 方案 C: FIFO 双队列 + 独立 matcher (三线程, 最终采用)
+#### 方案 C: FIFO 双队列 + 独立 matcher (三线程, 当时选定)
 
 三个线程:
 - **pose producer**: 消费 `get_end_pose_stream()`, 将 SDK 时间戳推入 `pose_queue`
@@ -199,7 +203,7 @@ pose 线程将时间戳推入队列, 夹爪帧来时 pop 一个。
 两线程版本中, gripper 线程收到帧后先入队再 drain, 理论上能看到更真实的队列积压,
 但实测中两种方案的队列积压都很小 (大部分 qlen=1)。两线程的配对结果和时间戳质量与三线程等价。
 
-### 最终选择: 三线程方案
+### 当时的选择: 三线程方案（后被墙钟时间戳取代）
 
 选择三线程的原因:
 1. **配对延迟最小**: matcher 用 Condition notify 驱动, 数据一到就配对
@@ -353,7 +357,7 @@ poll 方式的问题:
 
 ```python
 controller.get_obs(
-    state_ts=[-0.1, -0.08, -0.06, -0.04, -0.02, 0.0],  # 相对于 latest_ts 的偏移
+    slave_state_ts=[-0.1, -0.08, -0.06, -0.04, -0.02, 0.0],  # 相对于 latest_ts 的偏移
     image_ts=[0.0],
 )
 ```
@@ -363,8 +367,11 @@ controller.get_obs(
 - 请求超出缓冲区范围时报错 (不静默 clamp)
 - 返回格式统一: `slave_state` (N, 14), `images[key]` (N, H, W, 3), 即使 N=1 也带时间维度
 
-### 5.6 ActionExecutor: 绝对时间对齐
+### 5.6 ActionExecutor: 绝对时间对齐（机制已被取代）
 
 修复了原有 ActionExecutor 的定时问题: `time.sleep(self._dt)` 改为
 `time.sleep(remaining)`, 其中 `remaining = self._dt - elapsed`。
 这确保每步的起始间隔固定为 `1/control_hz`, 不受 `execute_one_step` 耗时影响。
+
+> ActionExecutor 类已不存在：执行现在是独立进程的 tick 循环 + 前后插值
+> （`x1pro/exec_worker.py`），"固定间隔"这一目标以新机制延续。

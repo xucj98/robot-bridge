@@ -1,8 +1,10 @@
 # 架构设计
 
+> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+
 ## 概述
 
-本系统使用**三服务架构**将训练好的 VLA 策略（如 Pi0）部署到物理机器人上：Policy Server、Robot Server、Scheduler。三者通过共享的传输层（`robot_bridge.transport`）通信。
+本系统使用**三服务架构**将训练好的 VLA 策略（如 Pi0）部署到物理机器人上：Policy Server、Robot Server、Scheduler。三者通过共享的传输层（`robot_bridge.transport`）通信。Takeover 模式下还有第四个进程：主臂（master）作为又一个 Robot Server 实例运行。
 
 ```
 ┌──────────────────────┐       ┌─────────────┐        ┌──────────────────────┐
@@ -12,15 +14,14 @@
 │  robot_bridge.       │       │ robot_bridge│        │  robot_bridge.       │
 │  policy.server       │       │ .scheduler  │        │  robot.server        │
 │                      │       │             │        │                      │
-│  ├─ 直接加载模型       │◄──────┤             ├───────►│  ├─ x2robot SDK      │
-│  ├─ Pi0 推理          │ infer │  业务逻辑:   │  obs   │  ├─ 传感器采集         │
-│  ├─ WebSocket Server │       │  state seq  │        │  │   - 3 相机         │
-│  │   port 8000       │──────►│  master_q   │◄───────│  │   - 双臂位姿       │
-│  │                   │ action│  interp     │ execute│  │   - 夹爪          │
-│  └─ PolicyBackend    │       │             │        │  ├─ 200Hz 控制循环    │
-│                      │       │             │        │  │   - set_end_pose  │
-│                      │       │             │        │  │   - set_gripper   │
-│                      │       │             │        │  └─ ActionExecutor   │
+│  ├─ 直接加载模型       │◄──────┤             ├───────►│  ├─ controller       │
+│  ├─ Pi0 推理          │ infer │  业务逻辑:   │  obs   │  │   (x1pro 等)      │
+│  ├─ get_metadata     │       │  state seq  │        │  ├─ 传感器采集         │
+│  ├─ WebSocket Server │       │  master_q   │◄───────│  │   - 3 相机         │
+│  │                   │──────►│  interp     │ execute│  │   - 双臂位姿/夹爪   │
+│  └─ PolicyBackend    │ action│             │        │  ├─ 动作执行队列       │
+│                      │       │             │        │  └─ 100Hz 执行        │
+│                      │       │             │        │      线程/进程         │
 └──────────────────────┘       └─────────────┘        └──────────────────────┘
          ▼                                                       ▼
          └────────── robot_bridge.transport ──────────────────────┘
@@ -28,11 +29,12 @@
 
 ## 设计原则
 
-1. **高频控制留在本地** — Robot Server 内部以 200Hz 执行 `set_end_pose`，避免 WiFi 抖动。
+1. **高频控制留在本地** — Robot Server 内部以 `control_hz`（默认 100Hz）消费动作队列，避免 WiFi 抖动。
 2. **网络只传观测和动作序列** — 图像和状态走网络，高频控制命令不走。
 3. **业务逻辑在 Scheduler** — Robot Server 和 Policy Server 是无业务逻辑的薄服务。
 4. **对称传输层** — scheduler↔policy 和 scheduler↔robot 使用同一 `robot_bridge.transport` 层。
 5. **可插拔后端** — Policy backend（openpi 等）和 robot controller（真实、mock、数据集回放）可互换。
+6. **端口是 CLI 参数** — 各服务端口/URL 通过命令行传入，默认值取 `RB_*` 环境变量，不写进 config yaml。
 
 ---
 
@@ -44,7 +46,8 @@
 
 **职责**:
 - 直接加载 Pi0 模型 checkpoint（不需要 openpi 的 `serve_policy.py`）
-- 接收 obs dict，调用 `policy.infer(obs)`，返回 actions
+- 接收 obs dict，调用 `backend.infer(obs)`，返回 actions
+- 响应 `get_metadata`：返回 checkpoint 的训练期 metadata（见下文自动配置）
 - 无状态 — 不含业务逻辑
 
 **Backend 接口**:
@@ -54,16 +57,14 @@ class PolicyBackend:
         """输入: {images, state, prompt} → 输出: {actions}"""
 ```
 
-当前实现: `OpenPiBackend` — 在进程内加载 openpi checkpoint。
+当前实现（`policy/server.py` `_BACKENDS`）: `openpi`（进程内加载 checkpoint）、`mock`、`move`。
 
 **启动**:
 ```bash
 python scripts/run_policy_server.py \
     --config configs/policy_backends/openpi.yaml \
-    --port 8000 \
-    --overrides \
-        params.policy_config=config-name \
-        params.policy_dir=/path/to/checkpoint/
+    --overrides params.policy_dir=/path/to/checkpoint/
+# --port 默认取 RB_POLICY_PORT，否则 8000
 ```
 
 ### 2. Robot Server (`robot_bridge.robot.server`)
@@ -71,35 +72,33 @@ python scripts/run_policy_server.py \
 **运行环境**: sdk_robot (Python 3.12, x2robot SDK)
 
 **职责**:
-- 连接 x2robot SDK (`x2://<x2robot-sdk-ip>:50051`)
-- 设置 SDK 模式 + END_POSE 控制模式
-- 响应 `get_obs`: 采集 3 相机图像 + 双臂末端位姿 + 夹爪位置
-- 响应 `execute`: 接收动作序列，在后台线程以 200Hz 执行
-- 维护 `ActionExecutor` 守护线程，避免阻塞观测采集
+- 响应 `get_obs`: 按时间戳查询相机图像 / 双臂末端位姿 / 夹爪；支持 `wait_condition`（如 `action_queue_remaining`）在同一次调用里先等待再观测
+- 响应 `execute`: 接收动作序列，打上时间戳压入执行队列
+- controller 拥有执行队列与执行线程/进程，以 `control_hz` 逐帧执行，不阻塞观测采集（x1pro 的具体三进程结构见 [X1 Pro Server](x1pro-server.md)）
+- 同时监听 UDP 端口（= TCP 端口 + 1）接收 teleop 状态流
 
-**Controller 接口**:
+**Controller 接口**（`robot/controllers/base.py`）:
 ```python
 class RobotControllerBase:
-    def get_obs(self) -> dict
-    def execute_one_step(self, action: np.ndarray)
-    def homing(self)
+    control_hz: float = 100.0
+    def get_obs(self, slave_state_ts, master_state_ts, image_ts,
+                image_format, wait_condition) -> dict
+    def execute(self, actions: dict[str, np.ndarray], blocking: bool)
+    def is_idle(self) -> bool
 ```
 
-当前实现: `X1ProController`（真实机器人）, `MockRobotController`（本地测试）。
+当前实现（`robot/server.py` `_CONTROLLERS`）: `x1pro`（真实机器人）、`x1pro_master`（主臂）、`x2robot_offline`（数据集回放）、`mock`（本地测试）。
 
 **启动**:
 ```bash
 # 真实机器人
 python scripts/run_robot_server.py \
-    --config configs/robot_controllers/x2robot.yaml \
-    --port 9000 \
-    --overrides \
-        params.sdk_url=x2://<x2robot-sdk-ip>:50051
+    --config configs/robot_controllers/x1pro.yaml \
+    --overrides params.sdk_url=x2://<x2robot-sdk-ip>:50051
 
 # Mock 模式（无物理机器人）
-python scripts/run_robot_server.py \
-    --config configs/robot_controllers/mock.yaml \
-    --port 9000
+python scripts/run_robot_server.py --config configs/robot_controllers/mock.yaml
+# --port 默认取 RB_ROBOT_PORT，否则 9000；UDP 端口 = TCP 端口 + 1
 ```
 
 ### 3. Scheduler (`robot_bridge.scheduler`)
@@ -107,37 +106,50 @@ python scripts/run_robot_server.py \
 **运行环境**: robot-bridge (Python 3.12, numpy/scipy/websockets/msgpack，不需要 openpi, x2robot sdk)
 
 **职责**:
-- 通过 `robot_bridge.transport` 连接 Policy Server 和 Robot Server
-- 运行同步主循环: `get_obs → build_state → infer → process_actions → execute → 等待执行完成 → 重复`
-- 状态序列构建（history + current + future）
-- master_queue 管理（sm2sm 模式下的虚拟领航者）
-- `move_steps` / `latency_step` 控制
-- 动作插值（control_hz / policy_hz）
+- 通过 `robot_bridge.transport` 连接 Policy Server 和 Robot Server（takeover 模式再加主臂）
+- 运行主循环（见下节）
+- 状态序列构建（history + current + future）、master_queue 管理、`move_steps` / `latency_step` 控制、动作插值（control_hz / policy_hz）
 
-所有参数通过 YAML 配置传入，运行时不依赖 openpi。
-
-**子类接口**:
+**子类接口**（`scheduler/base.py`，基类负责连接、主循环、键盘监听、录制、控制面）:
 ```python
 class SchedulerBase:
     def init_state(self)
-        """传输连接建立后调用，初始化内部状态。"""
+        """连接建立、拉取 policy metadata 后调用，初始化内部状态。"""
+
+    def build_obs_request(self) -> dict
+        """构建 get_obs 请求：查询哪些时间戳字段、可选 wait_condition。"""
 
     def build_policy_obs(self, robot_obs: dict) -> dict
         """将机器人观测转换为策略输入。"""
 
-    def process_actions(self, policy_result: dict, robot_obs: dict) -> np.ndarray
-        """从策略输出提取可执行动作。"""
+    def build_act_request(self, policy_result: dict, robot_obs: dict) -> dict | None
+        """从策略输出构建完整 execute 请求（含 actions、blocking）。
+        返回 None 表示丢弃本 chunk（如 pipeline 重置待处理）。"""
+
+    def setup_keyboard_handlers(self, kl: KeyboardListener)
+        """注册键盘快捷键。默认无操作。"""
 ```
 
-当前实现: `OpenPiSm2SmSyncScheduler` — openpi sm2sm 同步模式调度器。
+当前实现（`scripts/run_scheduler.py` 注册）: `openpi_sm2sm_sync`、`openpi_sm2sm_async`、`openpi_smp2smp`、`openpi_smp2smp_offline`、`openpi_smp2smp_takeover`、`openpi_sm2sm_async_takeover`。
 
 **启动**:
 ```bash
-python scripts/run_scheduler.py \
-    --config configs/scheduler/openpi_sm2sm_sync.yaml \
-    --policy-url ws://<policy-ip>:8000 \
-    --robot-url ws://<robot-ip>:9000
+python scripts/run_scheduler.py --config configs/scheduler/openpi_sm2sm_async.yaml
+# --policy-url / --robot-url / --master-url 默认取 RB_POLICY_URL / RB_ROBOT_URL /
+# RB_MASTER_URL，否则 ws://127.0.0.1:8946 / :9946 / :9948
 ```
+
+#### Policy metadata 自动配置
+
+Scheduler 启动时向 Policy Server 发 `get_metadata`，训练期参数（`state_history_size`、`policy_hz`、`image_resolutions` 等）经 `resolve_param` / `resolve_image_format` 解析：**config 显式值 > checkpoint metadata > 默认值**（`scheduler/base.py`）。图像分辨率以 metadata 为准，冲突时警告并覆盖。
+
+#### Takeover 与主臂
+
+Takeover 调度器（`openpi_smp2smp_takeover`、`openpi_sm2sm_async_takeover`）连接第三个服务 `--master-url`（`x1pro_master` controller），在 idle / teleop / autonomous 三模式间切换：teleop 时主臂状态经 UDP 转发到从臂，autonomous 时运行策略循环。详见 [smp2smp Takeover 状态机](smp2smp-takeover-state-machine.md)；遥操链路的设计论证（UDP 选型、时钟/延迟估计）见 [Master Takeover](master-takeover.md)。
+
+#### 控制界面
+
+`scheduler/control.py` 在调度器进程内提供 web UI + JSON WebSocket API（状态、动作、远程 `get_log`），由 `--control-port` 开启（默认 0 = 关闭）。详见 [Scheduler Control UI](../reference/scheduler-control-ui.md)。
 
 ---
 
@@ -162,58 +174,59 @@ python scripts/run_scheduler.py \
 
 图像可以发送解码后的 `np.ndarray (H,W,3) uint8`，也可以发送 JPEG 压缩的 `bytes`。
 
-> 各服务的具体接口格式（请求/响应字段）见 [Policy Server API](policy-server-api.md) 和 [Robot Server API](robot-server-api.md)。
+> 各服务的具体接口格式（请求/响应字段）见 [Policy Server API](../reference/policy-server-api.md) 和 [Robot Server API](../reference/robot-server-api.md)。
 
 ---
 
 ## Scheduler 主循环
 
-```
-每次迭代（同步，无固定频率）:
+`SchedulerBase.run_iteration()`（`scheduler/base.py`）每次迭代：
 
-1. get_obs → Robot Server          (~20-50ms)
-2. 构建状态序列                     (<1ms)
-   - slave_history + master_queue → (seq_len, 32) state
-3. infer → Policy Server           (~77ms GPU)
-4. 提取 master 动作                (<1ms)
-   - actions[:, 14:28] → (30, 14)
-   - 跳过 latency_step=2，取 move_steps=15 → (15, 14)
-5. 更新 master_queue               (<1ms)
-6. 插值                            (<1ms)
-   - (15, 14) → interpolate(factor=10) → (151, 14)
-7. execute → Robot Server（阻塞）   (~5ms 网络 + 执行时间)
-   - Robot Server 后台 200Hz 执行（151 帧 ≈ 755ms）
-8. 等待执行完成，回到步骤 1
 ```
+1. build_obs_request → get_obs → Robot Server
+2. build_policy_obs   — 机器人观测 → 策略输入（状态序列、JPEG 解码）
+3. infer → Policy Server                          (~77ms GPU)
+4. build_act_request  — 策略输出 → execute 请求（提取、插值）
+5. execute → Robot Server（压入执行队列）
+```
+
+每步的失败/分支通过返回值驱动外层循环：`"ok"`（正常，计数）、`"skip"`（子类丢弃本 chunk）、`"retry"`（可重试失败，退避 0.1s）、`"stop"`（数据源耗尽，如离线数据集播完）。
+
+**异步流水线（主要模式）**：`execute(blocking=False)` 立即返回；下一次 `get_obs` 带 `wait_condition={"action_queue_remaining": latency_step × factor}`，一次原子调用完成"等到合适时机 + 观测"，避免轮询抖动。推理 + 网络延迟由 `latency_step` 覆盖：观测时队列里还剩 latency_step 个策略步在执行，新 chunk 的前 latency_step 个预测被跳过（它们对应"推理期间已在执行"的时段）。
+
+**同步模式是特例**：`latency_step = 0`（或 `execute(blocking=True)`）——队列排空才观测，无流水线重叠，未来 master 状态全部填充（inpainting）。
+
+以 sm2sm 同步模式、`move_steps=15` 为例：actions `(30, 28)` → 取 master 段 15 步 `(15, 14)` → 插值 factor = control_hz / policy_hz = 100/20 = 5 → `(75, 14)` → Robot Server 以 100Hz 执行（75 帧 ≈ 750ms）。
 
 ---
 
 ## 关键参数
 
-### 模型参数 (pick_sm2sm)
+### 示例模型参数（以 checkpoint metadata 为准）
 
-| 参数 | 值 | 说明 |
+以下是某个 sm2sm checkpoint 的典型取值，仅作数量级参考；实际值由 Policy Server 的 `get_metadata` 提供，config 只在需要覆盖时填写。
+
+| 参数 | 示例值 | 说明 |
 |------|-----|------|
 | `policy_mode` | `sm2sm` | slave+master → slave+master |
 | `action_horizon` | 30 | 模型一次预测 30 步 |
 | `action_dim` | 28 | slave(14) + master(14) |
 | `state_history_size` | 3 | 状态序列包含 3 帧历史 |
 | `state_future_size` | 2 | 状态序列包含 2 帧未来 |
-| `only_right_obs` | True | 只观测右臂（左臂用均值遮蔽，由 openpi ArxInputs transform 处理） |
 
 ### 运行时参数
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
 | `move_steps` | 15 | 每次推理执行多少步预测 |
-| `latency_step` | = state_future_size | 跳过前 N 步预测（延迟补偿） |
-| `policy_hz` | 20 | 策略输出频率 |
-| `control_hz` | 200 | Robot Server 执行频率 |
+| `latency_step` | 0 | 流水线延迟补偿（策略步数）；0 = 同步行为 |
+| `policy_hz` | 20（来自 metadata） | 策略输出频率 |
+| `control_hz` | 100 | Robot Server 执行频率 |
 | `debug_iterations` | 0 | 迭代次数（0 = 无限循环） |
 
-插值因子 = `control_hz / policy_hz`（如 200/20=10），自动计算。
+插值因子 = `control_hz / policy_hz`（如 100/20=5），自动计算。
 
-### 数据维度参考
+### 数据维度参考（sm2sm，move_steps=15）
 
 | 数据 | 形状 | dtype | 说明 |
 |------|------|-------|------|
@@ -222,7 +235,7 @@ python scripts/run_scheduler.py \
 | state（模型输入） | (6, 32) | float32 | 历史序列，填充至 32 维 |
 | actions（模型输出） | (30, 28) | float32 | 完整预测序列 |
 | master_actions | (15, 14) | float32 | 提取后用于执行 |
-| exec_actions | (151, 14) | float32 | 插值后，发送给 Robot Server |
+| exec_actions | (75, 14) | float32 | 插值后，发送给 Robot Server |
 
 ---
 
@@ -234,4 +247,4 @@ python scripts/run_scheduler.py \
 | Robot Server | sdk_robot (3.12) | x2robot, grpcio |
 | Scheduler | robot-bridge (3.12) | numpy, scipy, websockets, msgpack |
 
-Robot Server 不依赖 openpi。Scheduler 不依赖 openpi，所有参数从 YAML 配置传入。
+Robot Server 不依赖 openpi。Scheduler 不依赖 openpi，参数来自 YAML 配置 + policy metadata。

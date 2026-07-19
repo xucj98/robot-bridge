@@ -92,7 +92,9 @@ metadata 内容取决于 backend；openpi backend 从 checkpoint 的 `metadata/`
 
 ### Mock
 
-用于无 GPU / 无模型环境下的端到端测试。根据配置的 schema 校验输入，返回零填充输出。
+用于无 GPU / 无模型环境下的端到端测试。根据配置的 schema 校验输入，并按输出
+schema **生成**响应（内容完全由 config 定义，默认零填充，见
+`robot_bridge/schema.py` 的 `generate_dict`）。
 
 **请求**：
 
@@ -115,6 +117,14 @@ metadata 内容取决于 backend；openpi backend 从 checkpoint 的 `metadata/`
     "actions": np.ndarray,  # (30, 28) float32，零填充
 }
 ```
+
+### Move（右臂上下振荡）
+
+无模型的真机联调 backend（`configs/policy_backends/move.yaml`）：读取 state 中的
+右臂当前位姿，在 z=`z_low`/`z_high` 之间选较远目标，以 `speed` 匀速输出
+(`chunk_size`, 28) 的动作块（0:14 镜像当前 slave，14:28 为指令）。用于不加载
+模型的情况下验证 scheduler → robot 执行链路。参数：`z_low`/`z_high`/`speed`/
+`policy_hz`/`chunk_size`。
 
 ### OpenPI（pick_sm2sm）
 

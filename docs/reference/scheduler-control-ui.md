@@ -33,6 +33,7 @@ http://<scheduler-host>:8088/
 | Phase | 模型带 key_state | 0-9 阶段按钮（含标注名）、phase 锁定 |
 | Prompt | 模型带 prompts | 任务指令列表选择 |
 | 执行控制 | smp2smp scheduler | latency_step 加减、单步模式、下一步 |
+| Gripper 映射 | smp2smp takeover | teleop 夹爪映射 a/b 输入（停止输入 800ms 或 Enter/失焦自动应用） |
 | 调试 | 总是 | scheduler / policy / robot / master 四路日志查看 |
 
 UI 操作与终端快捷键调用**同一组方法**，两边可以混用；状态每 0.5s 刷新。
