@@ -141,7 +141,7 @@ python scripts/run_scheduler.py --config configs/scheduler/openpi.yaml
 
 #### Policy metadata 自动配置
 
-Scheduler 启动时向 Policy Server 发 `get_metadata`，训练期参数（`state_history_size`、`policy_hz`、`image_resolutions` 等）经 `resolve_param` / `resolve_image_format` 解析：**config 显式值 > checkpoint metadata > 默认值**（`scheduler/base.py`）。图像分辨率以 metadata 为准，冲突时警告并覆盖。
+Scheduler 启动时向 Policy Server 发 `get_metadata`，训练期参数（`state_history_size`、`policy_hz`、`image_resolutions` 等）经 `resolve_param` / `resolve_image_format` 解析：**checkpoint metadata > config 显式值 > 默认值**（`scheduler/base.py`）——模型结构参数以训练侧为唯一事实源，config 与 metadata 冲突时警告并采用 metadata；config 只对无 metadata 的老 checkpoint（或 mock 等无 metadata 的 backend）生效。
 
 #### 上下文来源模型
 

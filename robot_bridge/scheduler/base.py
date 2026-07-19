@@ -106,15 +106,27 @@ class SchedulerBase:
         return meta
 
     def resolve_param(self, name: str, config_value, default=None):
-        """Resolve a parameter: config override > policy metadata > default.
+        """Resolve a parameter: policy metadata > config > default.
 
-        Config values are explicit overrides, so they win.  Raises if
-        the parameter is nowhere to be found and no default is given.
+        These are model-structure parameters — the checkpoint is the
+        single source of truth.  A config value that conflicts with
+        metadata is almost certainly stale, so metadata wins with a
+        warning (same policy as ``resolve_image_format``).  Config is
+        authoritative only for legacy checkpoints without metadata.
+        Raises if the parameter is nowhere to be found and no default
+        is given.
         """
+        meta_value = self._policy_meta.get(name)
+        if meta_value is not None:
+            if config_value is not None and config_value != meta_value:
+                logger.warning(
+                    "Config %s=%r differs from checkpoint metadata %r — "
+                    "using the metadata value.",
+                    name, config_value, meta_value,
+                )
+            return meta_value
         if config_value is not None:
             return config_value
-        if name in self._policy_meta:
-            return self._policy_meta[name]
         if default is not None:
             return default
         raise ValueError(
