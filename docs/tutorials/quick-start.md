@@ -41,7 +41,7 @@ export RB_SCHEDULER_SSH=<scheduler-ssh>
 ## 4. 端到端启动
 
 ```bash
-bash scripts/tests/test_pi0_x1pro_takeover_e2e.sh
+bash scripts/launch/x1pro_takeover.sh
 ```
 
 会在本机 tmux 里开 4 个 pane，分别拉起 policy / 从臂 / 主臂 / scheduler。

@@ -1,5 +1,5 @@
 #!/bin/bash
-# test_pi0_x1pro_e2e.sh — Pi0 policy + X1 Pro 真机端到端测试
+# x1pro.sh — 启动 Pi0 + X1 Pro 自主运行整套系统（policy/从臂/scheduler）
 #
 # 在 tmux 中启动 3 个 panel，分别调用 run 脚本启动各 server。
 # 每台机器应有自己的 RB_* 环境变量（在 .profile 中配置）。
@@ -16,7 +16,7 @@
 #   RB_POLICY_SSH=user@policy.host \
 #   RB_ROBOT_SSH=xr@192.168.31.174 \
 #   RB_SCHEDULER_SSH=xr@192.168.31.51 \
-#   bash scripts/tests/test_pi0_x1pro_e2e.sh
+#   bash scripts/launch/x1pro.sh
 #
 # 注意: 各机器上的 RB_* 端口/URL/SDK 等配置应在 .profile 中设置。
 

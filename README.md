@@ -79,6 +79,7 @@ robot-bridge/
 │   ├── remote_server/              # ssh + tmux 拉起远端服务
 │   ├── deployment/                 # x1pro.sh / x1pro_master.sh 一键部署
 │   ├── utils/                      # push_code.sh 同步、pull_logs.sh、reset_arm.py 等
+│   ├── launch/                     # 真机整套系统日常启动入口
 │   ├── bench/                      # 基准测试脚本
 │   └── tests/                      # local / openpi / x1pro 分级测试
 └── docs/                           # 见 docs/README.md 索引

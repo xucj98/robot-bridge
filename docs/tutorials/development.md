@@ -79,6 +79,10 @@ tmux 会话里（rb_policy / rb_robot / rb_master / rb_scheduler）：
 
 ## 测试
 
+`tests/`（pytest 自动断言）与 `scripts/tests/`（人工验证脚本）、
+`scripts/launch/`（日常启动入口）的边界见
+[conventions.md](../design/conventions.md)。
+
 单元/集成测试（本地，不需要机器人和 GPU）：
 
 ```bash
@@ -92,10 +96,15 @@ tmux 会话里（rb_policy / rb_robot / rb_master / rb_scheduler）：
 | `scripts/tests/local/test_mock_e2e.sh` | 无 | mock 三件套冒烟 |
 | `scripts/tests/openpi/test_pi0_mock_e2e.sh` | openpi 环境 | 真模型 + mock robot |
 | `scripts/tests/openpi/test_pi0_offline_e2e.sh` | openpi + 数据集 | 数据集回放评测（见 [policy-server.md](policy-server.md)） |
-| `scripts/tests/test_pi0_x1pro_e2e.sh` | 三台真机 | 真机自主运行 |
-| `scripts/tests/test_pi0_x1pro_takeover_e2e.sh` | 三台真机 | 真机接管（含 UI） |
 
 `scripts/tests/x1pro/` 下另有单服务的模块级测试脚本（sync/async/master）。
+
+真机整套系统的**日常启动入口**在 `scripts/launch/`（不是测试）：
+
+```bash
+bash scripts/launch/x1pro.sh            # 自主运行（policy/从臂/scheduler）
+bash scripts/launch/x1pro_takeover.sh   # 接管（+主臂，控制 UI）
+```
 
 改动合入前：跑 pytest；动了推理链路的话跑一次离线评测对比指标；动了
 teleop/接管的话上真机验证。

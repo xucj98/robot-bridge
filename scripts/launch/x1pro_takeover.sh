@@ -1,5 +1,5 @@
 #!/bin/bash
-# test_pi0_x1pro_takeover_e2e.sh — Pi0 + X1 Pro 主臂接管端到端测试
+# x1pro_takeover.sh — 启动 Pi0 + X1 Pro 接管整套系统（policy/从臂/主臂/scheduler）
 #
 # 在 tmux 中启动 4 个 panel，分别调用 run 脚本启动各 server。
 # 每台机器应有自己的 RB_* 环境变量（在 .profile 中配置）。
@@ -17,7 +17,7 @@
 #   RB_ROBOT_SSH=xr@192.168.31.174 \
 #   RB_MASTER_SSH=xr@192.168.31.118 \
 #   RB_SCHEDULER_SSH=xr@192.168.31.118 \
-#   bash scripts/tests/test_pi0_x1pro_takeover_e2e.sh
+#   bash scripts/launch/x1pro_takeover.sh
 #
 # 必填环境变量:
 #   RB_OPENPI_POLICY_DIR    — checkpoint 目录路径

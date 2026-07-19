@@ -81,7 +81,17 @@ policy/robot server：薄，无业务逻辑     controller：设备抽象      s
 UDP + MQTT 一起提炼推送接口；WebRTC 到来时再定义流接口。同理，功能默认值、
 配置项也不为想象中的需求预留。
 
-## 7. 文档
+## 7. 测试与启动脚本的边界
+
+- **`tests/`（pytest）**：能自动断言的逻辑都写在这里——进程内或 localhost 起
+  mock/offline 服务，不碰真机和 GPU，跑完自己判对错。合入前必须全绿。
+- **`scripts/tests/`**：需要真实环境或人眼判断（日志、UI、评测产物、机械臂
+  行为）的验证脚本。
+- **`scripts/launch/`**：日常启动整套系统的入口，**不是测试**——没有预期结果、
+  没有断言的"e2e 测试脚本"实际上是启动器，按职能归位（判例：
+  `test_pi0_x1pro_takeover_e2e.sh` 曾放在 tests 下，实为每天开工的入口）。
+
+## 8. 文档
 
 分类（tutorials/reference/design/bench）、as-built 与历史提案的维护约定、
 溯源戳规则见 [../README.md](../README.md)。核心一条：**说不清测于哪个代码
