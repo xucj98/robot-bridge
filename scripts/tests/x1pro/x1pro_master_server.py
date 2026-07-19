@@ -25,7 +25,7 @@ import time
 
 import numpy as np
 
-from robot_bridge.transport.websocket import WebSocketClient
+from robot_bridge.transport import WebSocketClient
 
 
 def test_get_obs(client, iterations=5):

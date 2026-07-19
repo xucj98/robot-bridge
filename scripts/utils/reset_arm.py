@@ -5,7 +5,7 @@ import argparse
 import os
 import sys
 
-from robot_bridge.transport.websocket import WebSocketClient
+from robot_bridge.transport import WebSocketClient
 
 
 def main() -> int:

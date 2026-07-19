@@ -22,7 +22,7 @@ from robot_bridge.policy.server import create_policy_server
 from robot_bridge.robot.controllers.x2robot_offline import X2RobotOfflineController
 from robot_bridge.robot.server import create_robot_server
 from robot_bridge.scheduler.openpi_smp2smp import OpenPiSmp2SmpScheduler
-from robot_bridge.transport.websocket import WebSocketClient
+from robot_bridge.transport import WebSocketClient
 
 # ----------------------------------------------------------------------
 # E2E with offline controller as stand-in robot

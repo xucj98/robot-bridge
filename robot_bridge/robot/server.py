@@ -42,8 +42,7 @@ from typing import Any, Dict, Optional
 import numpy as np
 
 from robot_bridge.robot.controllers.base import RobotControllerBase
-from robot_bridge.transport.base import TransportServer
-from robot_bridge.transport.websocket import WebSocketServer
+from robot_bridge.transport import WebSocketServer
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +50,7 @@ logger = logging.getLogger(__name__)
 class DualServer:
     """Runs a WebSocket server and an optional UDP server together."""
 
-    def __init__(self, ws_server: TransportServer, udp_server=None, controller=None):
+    def __init__(self, ws_server: WebSocketServer, udp_server=None, controller=None):
         self._ws = ws_server
         self._udp = udp_server
         self._controller = controller
@@ -107,7 +106,7 @@ def create_robot_server(
     host: str = "0.0.0.0",
     port: int = 9000,
     udp_port: Optional[int] = None,
-) -> TransportServer:
+) -> "DualServer":
     """Create a robot server with the given controller.
 
     The server dispatches ``cmd`` to the controller via ``handle_{cmd}``
@@ -120,8 +119,8 @@ def create_robot_server(
         host: Listen address.
         port: WebSocket (TCP) listen port.
         udp_port: Optional UDP listen port.  If given, the server opens
-            a UDP listener and forwards packets to
-            ``controller.handle_udp(packet, addr)``.
+            a UDP listener and forwards decoded messages to
+            ``controller.handle_udp(msg, addr)``.
     """
 
     def handler(request: Dict[str, Any]) -> Dict[str, Any]:
@@ -194,8 +193,13 @@ def create_robot_server(
 
     ws_server = WebSocketServer(handler, host=host, port=port)
 
-    if udp_port is not None and hasattr(controller, "handle_udp"):
-        from robot_bridge.transport.udp_server import UDPServer
+    # The base class defines handle_udp (raising NotImplementedError), so
+    # hasattr is always true — open the UDP listener only for controllers
+    # that actually override it.  E.g. the master server must NOT bind
+    # TCP+1: on a shared machine that's the scheduler's relay listen port.
+    overrides_udp = type(controller).handle_udp is not RobotControllerBase.handle_udp
+    if udp_port is not None and overrides_udp:
+        from robot_bridge.transport import UDPServer
         udp_server = UDPServer(
             handler=lambda packet, addr: controller.handle_udp(packet, addr),
             host=host, port=udp_port,
@@ -210,7 +214,7 @@ def create_robot_server_from_config(
     host: str = "0.0.0.0",
     port: int = 9000,
     udp_port: Optional[int] = None,
-) -> TransportServer:
+) -> "DualServer":
     """Create a robot server from a config dict.
 
     Args:

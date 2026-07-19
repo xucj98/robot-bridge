@@ -33,7 +33,7 @@ import time
 
 import numpy as np
 
-from robot_bridge.transport.websocket import WebSocketClient
+from robot_bridge.transport import WebSocketClient
 
 CENTER_X = 0.1
 CENTER_Y = 0.0

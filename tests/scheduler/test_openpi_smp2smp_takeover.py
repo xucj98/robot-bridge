@@ -18,7 +18,7 @@ from robot_bridge.robot.controllers.mock import MockRobotController
 from robot_bridge.robot.controllers.x2robot_offline import X2RobotOfflineController
 from robot_bridge.robot.server import create_robot_server
 from robot_bridge.scheduler.openpi_smp2smp_takeover import OpenPiSmp2SmpTakeoverScheduler
-from robot_bridge.transport.websocket import WebSocketClient
+from robot_bridge.transport import WebSocketClient
 
 from tests.scheduler.test_openpi_smp2smp import (  # noqa: F401
     FakePhaseBackend, dataset_dir, H, F, MOVE, LATENCY, SOURCE_FPS,
@@ -82,6 +82,42 @@ def test_mode_state_and_actions(stack):
     scheduler._pending_mode = "autonomous"
     assert scheduler._chunk_invalidated() is False
     scheduler._pending_mode = None
+
+
+def test_gripper_map_action_and_relay(stack):
+    """UI sets slave = a × master + b; the teleop relay applies it to
+    the raw 0-1 button travel pushed by the master."""
+    scheduler, _ = stack
+    status = scheduler.get_status()
+    assert status["gripper_map"] == {"scale": 4.5, "offset": 0.0}
+    assert "set_gripper_map" in status["actions"]
+
+    scheduler.control_actions()["set_gripper_map"]({"scale": 2.0, "offset": 0.5})
+    assert scheduler.get_status()["gripper_map"] == {"scale": 2.0, "offset": 0.5}
+
+    sent = []
+    scheduler._slave_udp_client = type(
+        "CaptureUDP", (), {
+            "send": lambda self, host, port, msg: sent.append(msg),
+            "close": lambda self: None,
+        },
+    )()
+    action = [float(i) for i in range(14)]
+    action[6], action[13] = 1.0, 0.5  # raw button travel
+
+    def packet():
+        return {"cmd": "state", "seq": 0, "ts": 1.0, "action": list(action)}
+
+    scheduler._on_master_state(packet(), ("127.0.0.1", 0))
+    assert not sent  # idle: relay off
+
+    scheduler._mode = "teleop"
+    scheduler._on_master_state(packet(), ("127.0.0.1", 0))
+    out = sent[0]["action"]
+    assert out[6] == pytest.approx(2.0 * 1.0 + 0.5)
+    assert out[13] == pytest.approx(2.0 * 0.5 + 0.5)
+    assert out[:6] == action[:6]      # poses untouched
+    assert out[7:13] == action[7:13]
 
 
 def test_enter_autonomous_keeps_phase_and_runs(stack):

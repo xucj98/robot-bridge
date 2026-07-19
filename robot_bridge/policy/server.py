@@ -12,8 +12,7 @@ import logging
 from typing import Any, Dict
 
 from robot_bridge.policy.backends.base import PolicyBackend
-from robot_bridge.transport.base import TransportServer
-from robot_bridge.transport.websocket import WebSocketServer
+from robot_bridge.transport import WebSocketServer
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +50,7 @@ def create_policy_server(
     backend: PolicyBackend,
     host: str = "0.0.0.0",
     port: int = 8000,
-) -> TransportServer:
+) -> WebSocketServer:
     """Create a policy server with the given backend.
 
     Args:
@@ -81,7 +80,7 @@ def create_policy_server_from_config(
     config: Dict[str, Any],
     host: str = "0.0.0.0",
     port: int = 8000,
-) -> TransportServer:
+) -> WebSocketServer:
     """Create a policy server from a config dict.
 
     Args:

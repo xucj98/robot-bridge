@@ -5,7 +5,10 @@
 # The target machine should have RB_* env vars configured in .profile.
 #
 # Env vars (on the target machine):
-#   RB_ROBOT_PORT            — TCP listen port (default: 9000)
+#   RB_ROBOT_PORT            — TCP listen port（master 也是 robot，
+#                              每台机器一份 RB_ROBOT_PORT；master 机器
+#                              应为 9948，由 deployment/x1pro_master.sh
+#                              写入 — 别在 master 机上跑 x1pro.sh）
 #   RB_MASTER_PY             — python executable (default: python)
 #   RB_X1PRO_MASTER_SDK_URL  — SDK URL (injected into params.sdk_url)
 #

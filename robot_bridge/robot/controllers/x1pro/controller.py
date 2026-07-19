@@ -433,10 +433,8 @@ class X1ProController(RobotControllerBase):
         self._action_queue.insert(exec_ts, action)
         self._action_exec_queue.put((exec_ts, action))
 
-    def handle_udp(self, packet: bytes, addr: tuple):
-        """Handle a raw UDP packet from the server's UDP listener."""
-        import msgpack
-        msg = msgpack.unpackb(packet)
+    def handle_udp(self, msg: dict, addr: tuple):
+        """Handle a decoded UDP message from the server's UDP listener."""
         cmd = msg.get("cmd")
         if cmd in ("execute", "state"):
             self.push_action(msg["ts"], np.array(msg["action"], dtype=np.float32))

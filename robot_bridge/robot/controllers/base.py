@@ -256,8 +256,8 @@ class RobotControllerBase:
         """
         raise NotImplementedError("This controller does not support push_action")
 
-    def handle_udp(self, packet: bytes, addr: tuple):
-        """Handle a raw UDP packet (server dispatch).
+    def handle_udp(self, msg: dict, addr: tuple):
+        """Handle a decoded UDP message (server dispatch).
 
         The default implementation raises ``NotImplementedError``.
         """

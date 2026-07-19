@@ -25,6 +25,7 @@
 | **mode / pending_mode** | idle / teleop / autonomous | i/t/a 键 / UI，迭代边界生效 |
 | **homing_requested** | homing 排队标志 | h 键置位；执行后清除 |
 | **recording** | 录制状态（robot 侧为准，scheduler 镜像） | r 键 / UI |
+| **gripper 映射**（scale/offset） | teleop 时 `slave = scale × master(0-1) + offset`，relay 转发时应用（master 上报原始行程）；任务语义——有的任务不需要张满，调小更顺手 | UI `set_gripper_map`；默认 4.5 / 0（config 可覆盖）；与模式切换无关，不影响 autonomous |
 
 ### robot 侧（scheduler 的假设依赖它们）
 

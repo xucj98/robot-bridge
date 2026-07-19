@@ -53,6 +53,11 @@
   button.active small { color: #dbeafe; }
   .prompt-btn { text-align: left; width: 100%; }
   .kv { color: var(--dim); font-size: 13px; margin-right: 6px; }
+  input[type=number] {
+    background: #0d1014; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 9px 10px; width: 90px; font-size: 15px;
+  }
+  input[type=number]:focus { outline: none; border-color: var(--accent); }
   .val { font-variant-numeric: tabular-nums; min-width: 2ch; display: inline-block; text-align: center; }
   #record-btn.active { animation: pulse 1.2s infinite; }
   @keyframes pulse { 50% { opacity: .65; } }
@@ -117,6 +122,17 @@
   <section id="sec-prompt" style="display:none">
     <h2>Prompt（任务指令）</h2>
     <div id="prompt-btns" style="display:flex; flex-direction:column; gap:8px"></div>
+  </section>
+
+  <section id="sec-gripper" style="display:none">
+    <h2>Gripper 映射 <span class="kv">从端夹爪 = a × 主端行程(0-1) + b</span></h2>
+    <div class="row">
+      <span class="kv">a</span>
+      <input id="gripper-a" type="number" step="0.1">
+      <span class="kv">b</span>
+      <input id="gripper-b" type="number" step="0.1">
+      <span class="kv" id="gripper-cur"></span>
+    </div>
   </section>
 
   <section id="sec-exec" style="display:none">
@@ -189,6 +205,35 @@ function toast(msg) {
 
 function homingConfirm() {
   if (confirm("确认执行 homing（机械臂回零）？")) action("homing");
+}
+
+// Gripper 输入自动应用：停止输入 800ms（或 Enter/失焦）后提交。
+// 脏标记防止状态轮询覆盖正在编辑/尚未确认送达的值 —— 只靠焦点判断
+// 防不住"失焦到提交之间"的轮询窗口。
+const gripperDirty = {};
+let gripperTimer = null;
+for (const id of ["gripper-a", "gripper-b"]) {
+  const el = document.getElementById(id);
+  el.addEventListener("input", () => {
+    gripperDirty[id] = true;
+    clearTimeout(gripperTimer);
+    gripperTimer = setTimeout(applyGripperMap, 800);
+  });
+  el.addEventListener("change", () => {  // Enter / 失焦 / 步进箭头
+    clearTimeout(gripperTimer);
+    applyGripperMap();
+  });
+}
+
+async function applyGripperMap() {
+  const a = parseFloat(document.getElementById("gripper-a").value);
+  const b = parseFloat(document.getElementById("gripper-b").value);
+  if (!isFinite(a) || !isFinite(b)) return;  // 数字没输完，等下一次
+  const resp = await call({cmd: "action", name: "set_gripper_map",
+                           args: {scale: a, offset: b}});
+  if (resp && resp.status !== "ok") { toast(resp.message || "设置失败"); return; }
+  gripperDirty["gripper-a"] = gripperDirty["gripper-b"] = false;
+  refreshStatus();
 }
 
 // 与终端相同的快捷键（按 scheduler 能力绑定；数字键经 press_digit
@@ -323,6 +368,19 @@ function render() {
       b.onclick = () => action("set_prompt", {index: i});
       box.appendChild(b);
     });
+  }
+
+  // gripper map (takeover teleop)
+  const gm = s.gripper_map;
+  setShown("sec-gripper", !!gm);
+  if (gm) {
+    // don't clobber a value being edited or not yet acknowledged
+    for (const [id, v] of [["gripper-a", gm.scale], ["gripper-b", gm.offset]]) {
+      const el = document.getElementById(id);
+      if (document.activeElement !== el && !gripperDirty[id]) el.value = v;
+    }
+    document.getElementById("gripper-cur").textContent =
+      `当前: ${gm.scale} × x + ${gm.offset}`;
   }
 
   // execution control (smp2smp)

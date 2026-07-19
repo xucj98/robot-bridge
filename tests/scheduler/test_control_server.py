@@ -196,7 +196,7 @@ def test_control_serves_operator_page(control_stack):
 
 def test_robot_server_get_log_cmd(control_stack):
     """get_log over the msgpack transport (robot/policy servers)."""
-    from robot_bridge.transport.websocket import WebSocketClient
+    from robot_bridge.transport import WebSocketClient
     client = WebSocketClient(url=f"ws://127.0.0.1:{PORT}")
     try:
         resp = client.call({"cmd": "get_log", "lines": 10})

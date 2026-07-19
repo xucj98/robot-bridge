@@ -309,6 +309,18 @@ JSON 每帧字段：
 
 > X1 Pro 的具体代码设计和验证结果见 [x1pro-server-design.md](x1pro-server-design.md)。
 
+### X1 Pro Master（主臂）
+
+主臂设备上的 server（`configs/robot_controllers/x1pro_master.yaml`），供 takeover
+scheduler 调用：`get_obs`（主臂位姿+夹爪）、`execute`（TOPPRA 对齐到目标位姿）、
+`set_mode`（teleop 重力补偿 / end_pose / idle）、`start_state_push` /
+`stop_state_push`（UDP 状态推送，teleop 链路）。
+
+**夹爪单位约定**：master 上报的 gripper 一律是**原始按钮行程（0-1）**，不做
+到从端夹爪单位的换算。任务级映射 `slave = a × master + b` 由 takeover
+scheduler 在 relay 转发时应用（UI 可实时调整，见
+[scheduler-control-ui.md](scheduler-control-ui.md)）。
+
 ### X2Robot Offline（数据集回放）
 
 回放录制的数据集用于离线评估（配套 scheduler：`openpi_smp2smp_offline`）。`get_obs`

@@ -95,6 +95,7 @@ policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理�
 | `toggle_digit_mode` | — | smp2smp（phase+prompt 模型） |
 | `adjust_latency` | `{"delta": ±1}` | smp2smp |
 | `toggle_single_step` / `step` | — | smp2smp |
+| `set_gripper_map` | `{"scale": a, "offset": b}` | smp2smp takeover（teleop 夹爪映射 `slave = a × master + b`，master 上报原始 0-1 行程，映射在 relay 转发时应用；默认 a=4.5, b=0） |
 
 `status` 返回的 `actions` 字段是当前 scheduler 注册的动作名列表，UI 据此
 决定按钮显示与快捷键绑定。

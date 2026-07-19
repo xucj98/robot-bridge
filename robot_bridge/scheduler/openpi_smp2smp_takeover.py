@@ -5,8 +5,10 @@ with three modes:
 
   - **idle** (key i): master arm idle, no commands to the slave.
   - **teleop** (key t): master aligns to the slave, enters gravity
-    comp, then pushes state via UDP.  The scheduler is a dumb UDP
-    relay (master → scheduler → slave).  No policy calls.
+    comp, then pushes state via UDP.  The scheduler relays each packet
+    (master → scheduler → slave), applying only the task-level gripper
+    map ``slave = scale * master + offset`` (UI-settable; the master
+    reports raw 0-1 button travel).  No policy calls.
   - **autonomous** (key a): runs the parent's policy loop.
 
 Entering autonomous is a pipeline re-entry (``_reset_pipeline``):
@@ -40,9 +42,7 @@ from urllib.parse import urlparse
 import numpy as np
 
 from robot_bridge.scheduler.openpi_smp2smp import OpenPiSmp2SmpScheduler
-from robot_bridge.transport.udp_client import UDPClient
-from robot_bridge.transport.udp_server import UDPServer
-from robot_bridge.transport.websocket import WebSocketClient
+from robot_bridge.transport import UDPClient, UDPServer, WebSocketClient
 from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
@@ -53,9 +53,14 @@ MODES = ["idle", "teleop", "autonomous"]
 class OpenPiSmp2SmpTakeoverScheduler(OpenPiSmp2SmpScheduler):
     """smp2smp scheduler with autonomous ↔ teleop mode switching.
 
-    UDP ports are derived as TCP port + 1:
-        slave_udp_port  = robot_url port + 1
-        master_udp_port = master_url port + 1
+    Teleop UDP ports:
+        slave_udp_port = robot_url port + 1 — the slave *server's* own
+            UDP listener (each server owns TCP port P and UDP P+1).
+        master-state listener — an ephemeral port picked by *this*
+            process and told to the master via ``start_state_push``;
+            it is the scheduler's port, not derived from the master's
+            port space (deriving it as master TCP+1 would steal the
+            master server's UDP port when they share a machine).
     """
 
     def __init__(
@@ -63,28 +68,35 @@ class OpenPiSmp2SmpTakeoverScheduler(OpenPiSmp2SmpScheduler):
         policy_url: str,
         robot_url: str,
         master_url: str,
+        gripper_scale: float = 4.5,
+        gripper_offset: float = 0.0,
         **kwargs,
     ):
         super().__init__(policy_url=policy_url, robot_url=robot_url, **kwargs)
 
+        # Task-level gripper map, applied in the teleop relay:
+        #   slave_gripper = scale * master_button(0-1) + offset
+        # Settable from the control UI — some tasks are more comfortable
+        # to teleop with a smaller opening range.
+        self._gripper_scale = float(gripper_scale)
+        self._gripper_offset = float(gripper_offset)
+
         self._master_client = WebSocketClient(url=master_url)
-        self._slave_udp = UDPClient()
+        self._slave_udp_client = UDPClient()
 
         parsed_robot = urlparse(robot_url)
         self._slave_udp_host = parsed_robot.hostname
         self._slave_udp_port = (parsed_robot.port or 9946) + 1
 
-        parsed_master = urlparse(master_url)
-        self._master_host = parsed_master.hostname
-        self._master_udp_port = (parsed_master.port or 9948) + 1
+        self._master_host = urlparse(master_url).hostname
 
         self._mode: str = "idle"
         self._pending_mode: Optional[str] = None
-        self._master_udp_server: Optional[UDPServer] = None
+        self._master_state_listener: Optional[UDPServer] = None
 
         logger.info(
-            "Takeover scheduler: master=%s, slave_udp=%s:%d, master_udp_listen=:%d",
-            master_url, self._slave_udp_host, self._slave_udp_port, self._master_udp_port,
+            "Takeover scheduler: master=%s, slave_udp=%s:%d",
+            master_url, self._slave_udp_host, self._slave_udp_port,
         )
 
     # ------------------------------------------------------------------
@@ -103,13 +115,28 @@ class OpenPiSmp2SmpTakeoverScheduler(OpenPiSmp2SmpScheduler):
             "mode": self._mode,
             "pending_mode": self._pending_mode,
             "modes": MODES,
+            "gripper_map": {
+                "scale": self._gripper_scale,
+                "offset": self._gripper_offset,
+            },
         })
         return status
 
     def control_actions(self) -> Dict[str, Any]:
         actions = super().control_actions()
         actions["set_mode"] = lambda args: self._set_pending(str(args["mode"]))
+        actions["set_gripper_map"] = lambda args: self._set_gripper_map(args)
         return actions
+
+    def _set_gripper_map(self, args: Dict[str, Any]):
+        if "scale" in args:
+            self._gripper_scale = float(args["scale"])
+        if "offset" in args:
+            self._gripper_offset = float(args["offset"])
+        logger.info(
+            "Gripper map: slave = %.3f × master + %.3f",
+            self._gripper_scale, self._gripper_offset,
+        )
 
     def _set_pending(self, mode: str):
         if mode not in MODES:
@@ -156,10 +183,15 @@ class OpenPiSmp2SmpTakeoverScheduler(OpenPiSmp2SmpScheduler):
     # ------------------------------------------------------------------
     # UDP relay (master → scheduler → slave)
     # ------------------------------------------------------------------
-    def _on_master_state(self, packet: bytes, addr: tuple):
-        """Forward master state to slave via UDP (dumb relay)."""
-        if self._mode == "teleop":
-            self._slave_udp.send(self._slave_udp_host, self._slave_udp_port, packet)
+    def _on_master_state(self, msg: dict, addr: tuple):
+        """Forward master state to slave via UDP, mapping the raw
+        gripper button travel (0-1) to slave gripper units."""
+        if self._mode != "teleop":
+            return
+        action = msg["action"]
+        for i in (6, 13):  # gripper_l, gripper_r
+            action[i] = self._gripper_scale * action[i] + self._gripper_offset
+        self._slave_udp_client.send(self._slave_udp_host, self._slave_udp_port, msg)
 
     def _get_local_ip(self) -> str:
         """Get the local IP that the master can reach."""
@@ -223,12 +255,13 @@ class OpenPiSmp2SmpTakeoverScheduler(OpenPiSmp2SmpScheduler):
             return
         logger.info("Master in gravity comp mode")
 
-        # 5. Start UDP state push
+        # 5. Start UDP state push (to this scheduler's own listener)
         local_ip = self._get_local_ip()
+        listen_port = self._master_state_listener.port
         resp = self._master_client.call({
             "cmd": "start_state_push",
             "addr": local_ip,
-            "port": self._master_udp_port,
+            "port": listen_port,
             "hz": 100,
         })
         if resp.get("status") != "ok":
@@ -236,7 +269,7 @@ class OpenPiSmp2SmpTakeoverScheduler(OpenPiSmp2SmpScheduler):
             return
         logger.info(
             "Teleop relay: master → scheduler(%s:%d) → slave(%s:%d)",
-            local_ip, self._master_udp_port, self._slave_udp_host, self._slave_udp_port,
+            local_ip, listen_port, self._slave_udp_host, self._slave_udp_port,
         )
 
     def _exit_teleop(self):
@@ -283,12 +316,12 @@ class OpenPiSmp2SmpTakeoverScheduler(OpenPiSmp2SmpScheduler):
         self.setup_keyboard_handlers(self._keyboard)
         self._keyboard.start()
 
-        self._master_udp_server = UDPServer(
+        self._master_state_listener = UDPServer(
             handler=self._on_master_state,
             host="0.0.0.0",
-            port=self._master_udp_port,
+            port=0,  # ephemeral; told to the master via start_state_push
         )
-        self._master_udp_server.start()
+        self._master_state_listener.start()
 
         self._start_control()
 
@@ -343,8 +376,8 @@ class OpenPiSmp2SmpTakeoverScheduler(OpenPiSmp2SmpScheduler):
 
             if self._keyboard is not None:
                 self._keyboard.stop()
-            if self._master_udp_server is not None:
-                self._master_udp_server.shutdown()
+            if self._master_state_listener is not None:
+                self._master_state_listener.shutdown()
 
             if self._is_recording():
                 logger.info("Stopping recording before shutdown...")
@@ -353,7 +386,7 @@ class OpenPiSmp2SmpTakeoverScheduler(OpenPiSmp2SmpScheduler):
                 except Exception:
                     pass
 
-            self._slave_udp.close()
+            self._slave_udp_client.close()
             self._master_client.close()
             self._robot_client.close()
             self._policy_client.close()
