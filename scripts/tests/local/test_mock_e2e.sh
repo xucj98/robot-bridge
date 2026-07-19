@@ -14,12 +14,12 @@ cleanup() { kill %1 %2 2>/dev/null || true; wait 2>/dev/null || true; }
 trap cleanup EXIT
 
 echo "=== Mock Policy Server ==="
-.venv/bin/python scripts/run_policy_server.py \
+${RB_PY:-.venv/bin/python} scripts/run_policy_server.py \
     --config configs/policy_backends/mock.yaml \
     --port 8000 &
 
 echo "=== Mock Robot Server ==="
-.venv/bin/python scripts/run_robot_server.py \
+${RB_PY:-.venv/bin/python} scripts/run_robot_server.py \
     --config configs/robot_controllers/mock.yaml \
     --port 9000 &
 
@@ -27,7 +27,7 @@ echo "Waiting for servers to start..."
 sleep 2
 
 echo "=== Scheduler (3 iterations) ==="
-.venv/bin/python scripts/run_scheduler.py \
+${RB_PY:-.venv/bin/python} scripts/run_scheduler.py \
     --config configs/scheduler/openpi_sm2sm_sync.yaml \
     --policy-url ws://127.0.0.1:8000 \
     --robot-url ws://127.0.0.1:9000 \
