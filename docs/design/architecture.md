@@ -9,22 +9,22 @@
 ```
 ┌──────────────────────┐       ┌─────────────┐        ┌──────────────────────┐
 │   Policy Server      │       │  Scheduler  │        │   Robot Server       │
-│   (云端 / GPU)        │       │  (边缘)     │        │   (机器人 / 设备)      │
+│   (cloud / GPU)      │       │  (edge)     │        │   (robot / device)   │
 │                      │       │             │        │                      │
 │  robot_bridge.       │       │ robot_bridge│        │  robot_bridge.       │
 │  policy.server       │       │ .scheduler  │        │  robot.server        │
 │                      │       │             │        │                      │
-│  ├─ 直接加载模型       │◄──────┤             ├───────►│  ├─ controller       │
-│  ├─ Pi0 推理          │ infer │  业务逻辑:   │  obs   │  │   (x1pro 等)      │
-│  ├─ get_metadata     │       │  state seq  │        │  ├─ 传感器采集         │
-│  ├─ WebSocket Server │       │  master_q   │◄───────│  │   - 3 相机         │
-│  │                   │──────►│  interp     │ execute│  │   - 双臂位姿/夹爪   │
-│  └─ PolicyBackend    │ action│             │        │  ├─ 动作执行队列       │
-│                      │       │             │        │  └─ 100Hz 执行        │
-│                      │       │             │        │      线程/进程         │
+│  ├─ load checkpoint  │◄──────┤ main loop:  ├───────►│  ├─ controller       │
+│  ├─ Pi0 inference    │ infer │  obs req    │  obs   │  │   (x1pro, ...)    │
+│  ├─ get_metadata     │       │  state seq  │        │  ├─ sensor streams   │
+│  ├─ WebSocket Server │       │  interp     │◄───────│  │   cams/pose/grip  │
+│  │                   │──────►│  phase/     │ execute│  ├─ action queue     │
+│  └─ PolicyBackend    │ action│  prompt     │        │  │  (= master hist)  │
+│                      │       │             │        │  └─ 100Hz exec       │
+│                      │       │             │        │      thread/process  │
 └──────────────────────┘       └─────────────┘        └──────────────────────┘
          ▼                                                       ▼
-         └────────── robot_bridge.transport ──────────────────────┘
+         └────────── robot_bridge.transport ─────────────────────┘
 ```
 
 ## 设计原则
@@ -108,7 +108,7 @@ python scripts/run_robot_server.py --config configs/robot_controllers/mock.yaml
 **职责**:
 - 通过 `robot_bridge.transport` 连接 Policy Server 和 Robot Server（takeover 模式再加主臂）
 - 运行主循环（见下节）
-- 状态序列构建（history + current + future）、master_queue 管理、`move_steps` / `latency_step` 控制、动作插值（control_hz / policy_hz）
+- 状态序列构建（history + current + future；master 历史由 robot server 的动作队列按时间戳提供，scheduler 不自己维护）、`move_steps` / `latency_step` 控制、动作插值（control_hz / policy_hz）、phase/prompt 上下文
 
 **子类接口**（`scheduler/base.py`，基类负责连接、主循环、键盘监听、录制、控制面）:
 ```python

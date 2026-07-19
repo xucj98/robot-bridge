@@ -9,16 +9,16 @@
 ```
 ┌──────────────────────┐       ┌─────────────┐        ┌──────────────────────┐
 │   Policy Server      │       │  Scheduler  │        │   Robot Server       │
-│   (云端 / GPU)        │       │  (边缘)     │        │   (机器人 / 设备)      │
+│   (cloud / GPU)      │       │   (edge)    │        │   (robot / device)   │
 │                      │ infer │             │  obs   │                      │
-│   policy backend     │◄──────┤             ├───────►│   robot controller   │
-│   (e.g. openpi Pi0)  │──────►│  state seq  │◄───────│   (e.g. x2robot)     │
-│                      │ action│  master_q   │ execute│                      │
-│   port 8000          │       │  interp     │        │   100Hz 本地循环      │
+│   policy backend     │◄──────┤  state seq  ├───────►│   robot controller   │
+│   (e.g. openpi Pi0)  │──────►│  interp     │◄───────│   (e.g. x1pro)       │
+│                      │ action│  phase/     │ execute│   action queue       │
+│   port 8000          │       │  prompt     │        │   100Hz exec loop    │
 │                      │       │             │        │   port 9000          │
 └──────────────────────┘       └─────────────┘        └──────────────────────┘
          ▼                                                       ▼
-         └────────── robot_bridge.transport (WebSocket) ────────┘
+         └────────── robot_bridge.transport (WebSocket) ─────────┘
 ```
 
 ## 部署
