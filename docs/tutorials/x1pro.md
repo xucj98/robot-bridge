@@ -13,8 +13,16 @@ ssh robot-server
 如果机器人不能直接访问 GitHub，本机需要有可用代理，例如 WSL 下 Clash 常见为：
 
 ```bash
-172.27.240.1:7897
+export ALL_PROXY=socks5h://127.0.0.1:7897
 ```
+
+也可以使用专门给部署脚本读取的变量：
+
+```bash
+export RB_DEPLOY_PROXY=socks5h://127.0.0.1:7897
+```
+
+部署脚本只有在传入 `--proxy` 时才会使用本机代理；代理地址会优先从 `RB_DEPLOY_PROXY` 读取，其次读取 `ALL_PROXY` / `all_proxy`。当前 GitHub SSH 访问链路要求本机代理是 SOCKS 代理。
 
 部署脚本默认使用本机 `~/.ssh/id_ed25519` 创建临时 `ssh-agent`，并通过 `ssh -A` 转发给机器人，用于在机器人上 clone GitHub 私有仓库。
 
@@ -30,12 +38,12 @@ bash scripts/deployment/x1pro.sh robot-server
 如果机器人不能直接访问 GitHub，用 `--proxy` 让机器人通过本机代理访问 GitHub：
 
 ```bash
-bash scripts/deployment/x1pro.sh --proxy 172.27.240.1:7897 robot-server
+bash scripts/deployment/x1pro.sh --proxy robot-server
 ```
 
 脚本会完成以下事情：
 
-- 在机器人上 clone `robot-bridge` 和 `sdk_robot`
+- 在机器人上 clone 或强制同步 `robot-bridge` 和 `sdk_robot` 到最新 `origin/main`
 - 安装 `python3.12-venv` 和 `curl`
 - 创建 `~/Projects/sdk_robot/.venv`
 - 安装 `x2robot==1.0.9`
@@ -185,7 +193,7 @@ bash scripts/deployment/x1pro_master.sh x1pro-m
 如果主臂机器不能直接访问 GitHub，同样可以走本机代理：
 
 ```bash
-bash scripts/deployment/x1pro_master.sh --proxy 172.27.240.1:7897 x1pro-m
+bash scripts/deployment/x1pro_master.sh --proxy x1pro-m
 ```
 
 部署后，主臂机器上的关键环境变量应为：

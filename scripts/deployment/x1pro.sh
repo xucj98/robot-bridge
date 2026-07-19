@@ -4,18 +4,52 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage: bash scripts/deployment/x1pro.sh <ssh-host>
-       bash scripts/deployment/x1pro.sh --proxy <host:port> <ssh-host>
+       bash scripts/deployment/x1pro.sh --proxy <ssh-host>
 
 Example:
   bash scripts/deployment/x1pro.sh jx-x1pro-H1
-  bash scripts/deployment/x1pro.sh --proxy 172.27.240.1:7897 jx-x1pro-H1
+  ALL_PROXY=socks5h://127.0.0.1:7897 bash scripts/deployment/x1pro.sh --proxy jx-x1pro-H1
 EOF
 }
 
+proxy_from_env() {
+  local raw="${RB_DEPLOY_PROXY:-${ALL_PROXY:-${all_proxy:-}}}"
+
+  if [[ -z "${raw}" ]]; then
+    echo "Error: --proxy requires RB_DEPLOY_PROXY, ALL_PROXY, or all_proxy to be set" >&2
+    exit 2
+  fi
+
+  case "${raw}" in
+    socks://*|socks4://*|socks4a://*|socks5://*|socks5h://*)
+      raw="${raw#*://}"
+      ;;
+    *://*)
+      echo "Error: --proxy requires a SOCKS proxy, got: ${raw}" >&2
+      exit 2
+      ;;
+  esac
+
+  raw="${raw%%/*}"
+  raw="${raw##*@}"
+
+  if [[ "${raw}" != *:* ]]; then
+    echo "Error: proxy must resolve to host:port, got: ${raw}" >&2
+    exit 2
+  fi
+
+  printf '%s\n' "${raw}"
+}
+
 proxy=""
-if [[ $# -eq 3 && "$1" == "--proxy" ]]; then
-  proxy="$2"
-  shift 2
+if [[ $# -ge 1 && "$1" == "--proxy" ]]; then
+  shift
+  if [[ $# -eq 1 ]]; then
+    proxy="$(proxy_from_env)"
+  else
+    usage
+    exit 2
+  fi
 fi
 
 if [[ $# -ne 1 ]]; then
@@ -59,11 +93,6 @@ trap cleanup EXIT
 ensure_ssh_agent
 
 if [[ -n "${proxy}" ]]; then
-  if [[ "${proxy}" != *:* ]]; then
-    echo "Error: --proxy must be in host:port format"
-    exit 2
-  fi
-
   local_socks_host="${proxy%:*}"
   local_socks_port="${proxy##*:}"
 
@@ -90,6 +119,20 @@ cd "\$HOME/Projects"
 
 git_ssh_command='${git_ssh_command}'
 
+cleanup_stale_deploy_state() {
+  echo "Cleaning stale deployment state"
+  pkill -f "git.*(robot-bridge|sdk_robot)" >/dev/null 2>&1 || true
+  pkill -f "nc -X 5 -x 127[.]0[.]0[.]1:${remote_socks_port} github[.]com 22" >/dev/null 2>&1 || true
+
+  local name
+  for name in robot-bridge sdk_robot; do
+    if [[ -d "\$name/.git" ]] && ! git -C "\$name" rev-parse --verify HEAD >/dev/null 2>&1; then
+      echo "Removing incomplete \$name checkout"
+      rm -rf "\$name"
+    fi
+  done
+}
+
 clone_or_update() {
   local name="\$1"
   local url="\$2"
@@ -97,17 +140,19 @@ clone_or_update() {
   if [[ -d "\$name/.git" ]]; then
     echo "Updating \$name"
     git -C "\$name" remote set-url origin "\$url"
-    if git -C "\$name" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
-      GIT_SSH_COMMAND="\$git_ssh_command" git -C "\$name" pull --progress --ff-only --prune
-    else
-      GIT_SSH_COMMAND="\$git_ssh_command" git -C "\$name" fetch --progress --prune origin
-    fi
+    GIT_SSH_COMMAND="\$git_ssh_command" git -C "\$name" fetch --progress --prune origin main
+    git -C "\$name" reset --hard
+    git -C "\$name" clean -fdx -e .venv/
+    git -C "\$name" checkout -B main origin/main
+    git -C "\$name" reset --hard origin/main
+    git -C "\$name" clean -fdx -e .venv/
   else
     echo "Cloning \$name"
-    GIT_SSH_COMMAND="\$git_ssh_command" git clone --progress --depth 1 "\$url" "\$name"
+    GIT_SSH_COMMAND="\$git_ssh_command" git clone --progress --depth 1 --branch main "\$url" "\$name"
   fi
 }
 
+cleanup_stale_deploy_state
 clone_or_update robot-bridge "${robot_bridge_repo}"
 clone_or_update sdk_robot "${sdk_robot_repo}"
 
