@@ -11,6 +11,8 @@
 | 文档 | 内容 |
 |------|------|
 | [quick-start.md](tutorials/quick-start.md) | 从零跑通三端部署（policy/从臂/主臂 + 端到端测试） |
+| [development.md](tutorials/development.md) | 开发指南：本地开发模式、代码同步与部署、RB_* 环境变量表、远端 tmux、测试 |
+| [policy-server.md](tutorials/policy-server.md) | Policy server 部署（openpi 环境 + robot-bridge 安装、离线验证） |
 | [x1pro.md](tutorials/x1pro.md) | X1Pro 机器人侧部署细节（自动部署脚本、代理、手动步骤） |
 
 ## reference/ — 接口参考
@@ -28,6 +30,7 @@
 | 文档 | 性质 | 内容 |
 |------|------|------|
 | [architecture.md](design/architecture.md) | as-built | 三服务架构、scheduler 主循环与子类接口、传输层、端口约定 |
+| [conventions.md](design/conventions.md) | as-built | 设计原则与规范：参数四层、职责划分、transport/端口/命名、抽象时机 |
 | [x1pro-server.md](design/x1pro-server.md) | as-built | X1 Pro controller 三进程架构、时间戳缓冲、UDP 遥操路径 |
 | [smp2smp-takeover-state-machine.md](design/smp2smp-takeover-state-machine.md) | as-built | takeover scheduler 的状态清单与事件耦合分析 |
 | [master-takeover.md](design/master-takeover.md) | 历史提案 | 主臂接管的设计论证（通信选型、统一 buffer、时钟/延迟估计推导）；落地细节以代码为准 |

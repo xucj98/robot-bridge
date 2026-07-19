@@ -2,9 +2,9 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: bash scripts/rsync/pull_logs.sh [--dry-run|-n] <ssh-host>"
-  echo "Example: bash scripts/rsync/pull_logs.sh jx-4090-2"
-  echo "Example: bash scripts/rsync/pull_logs.sh --dry-run jx-4090-2"
+  echo "Usage: bash scripts/utils/pull_logs.sh [--dry-run|-n] <ssh-host>"
+  echo "Example: bash scripts/utils/pull_logs.sh jx-4090-2"
+  echo "Example: bash scripts/utils/pull_logs.sh --dry-run jx-4090-2"
 }
 
 dry_run=0

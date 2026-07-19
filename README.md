@@ -21,63 +21,19 @@
          └────────── robot_bridge.transport (WebSocket) ─────────┘
 ```
 
-## 部署
+## 部署与快速开始
 
-| 位置 | 前置条件 | 安装 | 启动 |
-|------|---------|------|------|
-| **云端** (GPU 服务器) | openpi (JAX+CUDA) | `pip install -e .` | `python scripts/run_policy_server.py` |
-| **设备** (机器人) | x2robot SDK | `pip install -e .` | `python scripts/run_robot_server.py` |
-| **边缘** (任意) | 无 | `pip install -e .` | `python scripts/run_scheduler.py` |
+见 [docs/tutorials/](docs/tutorials/)：
 
-## 快速开始
+- [quick-start.md](docs/tutorials/quick-start.md) — 从零跑通三端部署 + 端到端测试
+- [policy-server.md](docs/tutorials/policy-server.md) — Policy server（openpi 环境 + `pip install -e .`）
+- [x1pro.md](docs/tutorials/x1pro.md) — 机器人侧一键部署（从臂/主臂）
 
-### 1. Policy Server（GPU 机器，openpi 环境）
-
-```bash
-cd ~/Projects/robot-bridge
-pip install -e .
-python scripts/run_policy_server.py \
-    --config configs/policy_backends/openpi.yaml \
-    --host 0.0.0.0 \
-    --port 8000 \
-    --overrides \
-        params.policy_dir=/path/to/checkpoint/
-# 训练配置从 checkpoint 的 metadata/ 自动加载；
-# 老 checkpoint（无 metadata）需额外给 params.policy_config 和 params.policy_hz
-
-```
-
-### 2. Robot Server（机器人，sdk_robot 环境）
-
-```bash
-cd ~/Projects/robot-bridge
-pip install -e .
-python scripts/run_robot_server.py \
-    --config configs/robot_controllers/x1pro.yaml \
-    --host 0.0.0.0 \
-    --port 9000 \
-    --overrides \
-        params.sdk_url=x2://<x2robot-sdk-ip>:50051
-```
-
-### 3. Scheduler（任意位置）
-
-```bash
-cd ~/Projects/robot-bridge
-pip install -e .
-python scripts/run_scheduler.py \
-    --config configs/scheduler/openpi_sm2sm_sync.yaml \
-    --policy-url ws://<policy-ip>:8000 \
-    --robot-url ws://<robot-ip>:9000
-```
-
-### 本地测试（无需机器人和 GPU）
+本地冒烟测试（无需机器人和 GPU）：
 
 ```bash
 bash scripts/tests/local/test_mock_e2e.sh
 ```
-
-> 完整的三端部署教程见 [docs/tutorials/quick-start.md](docs/tutorials/quick-start.md)。
 
 ## 仓库结构
 
@@ -122,7 +78,7 @@ robot-bridge/
 │   ├── run_policy_server.py / run_robot_server.py / run_scheduler.py
 │   ├── remote_server/              # ssh + tmux 拉起远端服务
 │   ├── deployment/                 # x1pro.sh / x1pro_master.sh 一键部署
-│   ├── rsync/push_code.sh          # 代码同步（auto 推所有 RB_*_SSH）
+│   ├── utils/                      # push_code.sh 同步、pull_logs.sh、reset_arm.py 等
 │   ├── bench/                      # 基准测试脚本
 │   └── tests/                      # local / openpi / x1pro 分级测试
 └── docs/                           # 见 docs/README.md 索引

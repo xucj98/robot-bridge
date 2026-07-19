@@ -1,0 +1,88 @@
+# 设计原则与开发规范
+
+> 与代码同步维护；最后核对：2026-07-19。
+> 这些原则多数是踩过坑之后定下的，改动它们之前先理解坑是什么。
+
+## 1. 参数配置：四层与放置规则
+
+一个参数的取值来源，优先级从低到高：
+
+```
+代码默认值  <  config yaml  <  env_map（yaml 声明的环境变量注入）  <  CLI 参数 / --overrides
+```
+
+**什么参数放哪一层**，按参数的性质决定：
+
+| 参数性质 | 放哪 | 例子 | 理由 |
+|---------|------|------|------|
+| 机器拓扑：端口、URL、ssh target、解释器路径 | CLI 参数 + `RB_*` 环境变量，**永不进 yaml** | `--port` / `RB_ROBOT_PORT`、`RB_PY` | 同一份 config 要在不同拓扑下复用；机器相关的值属于机器（`~/.robot_bridge_env.sh`），不属于仓库 |
+| 任务/算法参数 | scheduler yaml | `latency_step`、`move_steps`、`gripper_scale` | 跟任务走，跟机器无关；可被 `--overrides` 临时覆盖 |
+| 模型结构参数 | checkpoint `metadata/`，yaml 只用于 override | `state_history_size`、`policy_hz`、`image_resolutions`、`prompts` | 训练侧是唯一事实源；config 与 metadata 冲突时 **warning + metadata 优先** |
+| 设备接入 | controller yaml + env_map | `sdk_url` ← `RB_X1PRO_SDK_URL` | 结构在 yaml，机器差异经 env 注入 |
+| 默认关闭的功能 | 只有显式 CLI 一种开启方式，**不给环境变量兜底** | `--control-port`（0=关闭） | 环境变量一设置，"默认关闭"就名存实亡 |
+
+**环境变量按机器不按角色**：每台机器一份 `RB_ROBOT_PORT`（master 也是 robot，
+将来 VR 设备同理）、一份 `RB_PY`。不发明 `RB_MASTER_PORT`、`RB_SCHEDULER_PY`
+这类角色变量——角色变量的数量随部署组合爆炸，而且换机器部署时总会忘设某一个
+（RB_SCHEDULER_PY 忘设、master 机被 x1pro.sh 写错端口，都是真实事故）。
+
+## 2. 职责划分
+
+```
+policy/robot server：薄，无业务逻辑     controller：设备抽象      scheduler：任务语义
+```
+
+- **server 只做分发**。robot server 对未知 cmd 依次尝试 `handle_{cmd}` 方法、
+  同名方法直调——新增设备命令不改 server。server 不解释任何业务字段。
+- **controller 拥有硬件细节**：SDK 封装、流采集、时间戳缓冲、执行队列、
+  录制。它对外输出统一格式（14 维 `[pose_l, gripper_l, pose_r, gripper_r]`），
+  硬件细节不外泄；但**不做任务级换算**。
+- **scheduler 拥有任务语义**：phase/prompt、接管状态机、以及一切"和这个任务
+  有关"的参数。判例：gripper 映射 `slave = a×master + b`——曾考虑放 master
+  controller（"标定"），最终放 scheduler，因为"这个任务不需要张那么大"是任务
+  语义；master 只上报原始 0-1 行程。**分不清标定还是任务参数时，问：换一个
+  任务这个值会变吗？会变 → scheduler。**
+- **操作入口走同一代码路径**：键盘快捷键和控制 UI 调 `control_actions()` 里
+  同一组方法，永不实现两份。
+
+## 3. Transport：按通信模式组织，不设公共基类
+
+- 三种模式各自成对：request-response（`websocket.py`，同步 `call`）、
+  fire-and-forget 推送（`udp.py`）、将来的媒体流（WebRTC，自成一类）。
+  共享的只有 `codec.py` 的消息契约（str-key dict + msgpack）。
+- **不设抽象基类**：换实现靠鸭子类型（带 `call`/`close` 即 RPC client）。
+  曾有 `TransportServer/Client` 基类，各只有一个实现、类型标注还在撒谎，已删。
+- 编解码只在 transport 层发生，业务代码只见 dict——msgpack 出现在
+  controller/scheduler 里就是分层泄漏。
+- UDP 包长两档保护：>65507 抛错（装不下），>1472 warning 一次（IP 分片放大丢包）。
+  UDP 监听**不设 SO_REUSEADDR**——端口冲突必须大声失败，静默吞包比报错难查得多。
+
+## 4. 端口与网络
+
+- 每个 server 拥有 TCP 端口 P 和 UDP 端口 P+1（`run_robot_server.py` 自动推导）。
+  UDP 监听只在 controller 真正覆写 `handle_udp` 时才绑定。
+- **进程自己的监听端口自己挑，绝不从别人的端口空间推导**。scheduler 收 master
+  推流用临时端口（bind 0），经 `start_state_push` 告知对方。判例：曾把该端口
+  推导为 master TCP+1，与同机 master server 冲突且静默吞包。
+- teleop 状态流走 UDP（可容丢包、低延迟），RPC 一律 WebSocket。
+
+## 5. 命名
+
+- **对端资源和连向对端的 client 冠对端名**（`_master_client`、`_slave_udp_client`、
+  `_slave_udp_port`——那真是 slave server 的端口）；
+- **自己进程拥有的资源按职能命名，绝不冠对端名**（`_master_state_listener`，
+  不是 `_master_udp_server`）。判例：`_master_udp_port` 这个名字让"从 master URL
+  推导自己的监听端口"显得天经地义，是第 4 条事故的语言学根源。
+
+## 6. 抽象时机
+
+**等第二个实现出现再抽接口。** 从一个实现里抽出来的抽象，大概率把该实现的
+偶然细节（如 host:port 寻址）烧进签名；错误抽象比重复代码贵。MQTT 到来时再从
+UDP + MQTT 一起提炼推送接口；WebRTC 到来时再定义流接口。同理，功能默认值、
+配置项也不为想象中的需求预留。
+
+## 7. 文档
+
+分类（tutorials/reference/design/bench）、as-built 与历史提案的维护约定、
+溯源戳规则见 [../README.md](../README.md)。核心一条：**说不清测于哪个代码
+状态的数字，不如没有**——bench 报告必须带日期，设计文档必须区分提案与现状。
