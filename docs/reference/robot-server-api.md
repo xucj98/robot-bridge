@@ -332,7 +332,7 @@ scheduler 在 relay 转发时应用（UI 可实时调整，见
 
 ### X2Robot Offline（数据集回放）
 
-回放录制的数据集用于离线评估（配套 scheduler：`openpi_smp2smp_offline`）。`get_obs`
+回放录制的数据集用于离线评估（配套 scheduler：`openpi_offline`）。`get_obs`
 按 target 时间轴逐帧返回录制数据，`execute` 记录预测动作，episode 结束时生成
 pred-vs-GT 对比图并更新 `metrics.json`（robot_mae / phase_mae / phase_accuracy）。
 

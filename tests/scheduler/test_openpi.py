@@ -21,7 +21,7 @@ from robot_bridge.policy.backends.base import PolicyBackend
 from robot_bridge.policy.server import create_policy_server
 from robot_bridge.robot.controllers.x2robot_offline import X2RobotOfflineController
 from robot_bridge.robot.server import create_robot_server
-from robot_bridge.scheduler.openpi_smp2smp import OpenPiSmp2SmpScheduler
+from robot_bridge.scheduler.openpi import OpenPiScheduler
 from robot_bridge.transport import WebSocketClient
 
 # ----------------------------------------------------------------------
@@ -125,7 +125,7 @@ class FakePlainSm2SmBackend(FakePhaseBackend):
         return {"actions": result["actions"][:, :28]}
 
 
-def test_smp2smp_no_phase_e2e(dataset_dir, tmp_path):
+def test_no_phase_e2e(dataset_dir, tmp_path):
     """Plain sm2sm checkpoint: phase column stays 0 (= padding), the
     tracker is unused, master pipeline works as usual."""
     port = 18770
@@ -145,7 +145,7 @@ def test_smp2smp_no_phase_e2e(dataset_dir, tmp_path):
     cfg_client.close()
 
     try:
-        scheduler = OpenPiSmp2SmpScheduler(
+        scheduler = OpenPiScheduler(
             policy_url=f"ws://127.0.0.1:{port + 1}",
             robot_url=f"ws://127.0.0.1:{port}",
             latency_step=LATENCY,
@@ -168,7 +168,7 @@ def test_smp2smp_no_phase_e2e(dataset_dir, tmp_path):
     np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 15, atol=1e-4)
 
 
-def test_smp2smp_e2e(dataset_dir, tmp_path):
+def test_phase_e2e(dataset_dir, tmp_path):
     port = 18760
     controller = X2RobotOfflineController({
         "dataset_dir": str(dataset_dir),
@@ -190,7 +190,7 @@ def test_smp2smp_e2e(dataset_dir, tmp_path):
     cfg_client.close()
 
     try:
-        scheduler = OpenPiSmp2SmpScheduler(
+        scheduler = OpenPiScheduler(
             policy_url=f"ws://127.0.0.1:{port + 1}",
             robot_url=f"ws://127.0.0.1:{port}",
             latency_step=LATENCY,

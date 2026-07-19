@@ -27,12 +27,18 @@ echo "Waiting for servers to start..."
 sleep 2
 
 echo "=== Scheduler (3 iterations) ==="
+# mock backend 没有 checkpoint metadata，模型结构参数经 overrides 显式给出
+# （与 configs/policy_backends/mock.yaml 的 schema 匹配：state (6,32)，actions (30,28)）
 ${RB_PY:-.venv/bin/python} scripts/run_scheduler.py \
-    --config configs/scheduler/openpi_sm2sm_sync.yaml \
+    --config configs/scheduler/openpi.yaml \
     --policy-url ws://127.0.0.1:8000 \
     --robot-url ws://127.0.0.1:9000 \
     --overrides \
-        params.debug_iterations=5
+        params.debug_iterations=5 \
+        params.state_history_size=3 \
+        params.state_future_size=2 \
+        params.state_step=1 \
+        params.policy_hz=20
 
 
 echo "=== Done ==="

@@ -130,11 +130,11 @@ class SchedulerBase:
         """注册键盘快捷键。默认无操作。"""
 ```
 
-当前实现（`scripts/run_scheduler.py` 注册）: `openpi_sm2sm_sync`、`openpi_sm2sm_async`、`openpi_smp2smp`、`openpi_smp2smp_offline`、`openpi_smp2smp_takeover`、`openpi_sm2sm_async_takeover`。
+当前实现（`scripts/run_scheduler.py` 注册）: `openpi`（真机）、`openpi_takeover`（+主臂接管）、`openpi_offline`（数据集回放评测）。phase/prompt 是 checkpoint metadata 声明才激活的可选能力——无 phase 模型下相关键位与 UI 区块不存在，因此同一套调度器覆盖 sm2sm 与 smp2smp 模型。
 
 **启动**:
 ```bash
-python scripts/run_scheduler.py --config configs/scheduler/openpi_sm2sm_async.yaml
+python scripts/run_scheduler.py --config configs/scheduler/openpi.yaml
 # --policy-url / --robot-url / --master-url 默认取 RB_POLICY_URL / RB_ROBOT_URL /
 # RB_MASTER_URL，否则 ws://127.0.0.1:8946 / :9946 / :9948
 ```
@@ -143,9 +143,20 @@ python scripts/run_scheduler.py --config configs/scheduler/openpi_sm2sm_async.ya
 
 Scheduler 启动时向 Policy Server 发 `get_metadata`，训练期参数（`state_history_size`、`policy_hz`、`image_resolutions` 等）经 `resolve_param` / `resolve_image_format` 解析：**config 显式值 > checkpoint metadata > 默认值**（`scheduler/base.py`）。图像分辨率以 metadata 为准，冲突时警告并覆盖。
 
+#### 上下文来源模型
+
+模型输入的每一路上下文，按**来源**分两类：
+
+- **实测**：slave state、图像——来自 robot server 的传感器流，每次观测取最新。
+- **last-infer 环路**：`上次推理输出 → proc → 下次推理输入` 的自环。同一机制有两处物化：
+  - **robot 侧：master 历史**。proc = 执行队列按时间戳采样——policy chunk 和 teleop 的 `push_action` 都写入同一队列，所以模型看到的 master 历史在自主/遥操间无缝。
+  - **scheduler 侧：phase**。proc = 取 chunk 第 `end−latency−1` 步（下次观测时正在执行的那步）。**lock = 冻结 proc**（推理照跑，环路不更新）；手动 override 经 `context_epoch` 使在飞 chunk 失效。
+
+prompt 是第三种：纯手动上下文，无推理反馈。关键性质是**机制与 channel 内容无关**——epoch 失效、丢弃过期 chunk 的逻辑不知道 channel 里装的是 phase 还是别的；将来的记忆类信息走同一环路。phase 只是这个通用环路当前唯一的 scheduler 侧实例（等第二个实例出现再抽象出 Channel 类，见 [conventions.md §6](conventions.md)）。VR 等新接管方式的差异在交互层（不注册手动 override 的键位），环路本身照常。
+
 #### Takeover 与主臂
 
-Takeover 调度器（`openpi_smp2smp_takeover`、`openpi_sm2sm_async_takeover`）连接第三个服务 `--master-url`（`x1pro_master` controller），在 idle / teleop / autonomous 三模式间切换：teleop 时主臂状态经 UDP 转发到从臂，autonomous 时运行策略循环。详见 [smp2smp Takeover 状态机](smp2smp-takeover-state-machine.md)；遥操链路的设计论证（UDP 选型、时钟/延迟估计）见 [Master Takeover](master-takeover.md)。
+Takeover 调度器（`openpi_takeover`）连接第三个服务 `--master-url`（`x1pro_master` controller），在 idle / teleop / autonomous 三模式间切换：teleop 时主臂状态经 UDP 转发到从臂，autonomous 时运行策略循环。详见 [Takeover 状态机](takeover-state-machine.md)；遥操链路的设计论证（UDP 选型、时钟/延迟估计）见 [Master Takeover](master-takeover.md)。
 
 #### 控制界面
 
@@ -196,7 +207,7 @@ Takeover 调度器（`openpi_smp2smp_takeover`、`openpi_sm2sm_async_takeover`�
 
 **同步模式是特例**：`latency_step = 0`（或 `execute(blocking=True)`）——队列排空才观测，无流水线重叠，未来 master 状态全部填充（inpainting）。
 
-以 sm2sm 同步模式、`move_steps=15` 为例：actions `(30, 28)` → 取 master 段 15 步 `(15, 14)` → 插值 factor = control_hz / policy_hz = 100/20 = 5 → `(75, 14)` → Robot Server 以 100Hz 执行（75 帧 ≈ 750ms）。
+以 `move_steps=15` 为例：actions `(30, 28)` → 取 master 段 15 步 `(15, 14)` → 插值 factor = control_hz / policy_hz = 100/20 = 5 → `(75, 14)` → Robot Server 以 100Hz 执行（75 帧 ≈ 750ms）。
 
 ---
 

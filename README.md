@@ -63,11 +63,9 @@ robot-bridge/
 │   ├── scheduler/
 │   │   ├── base.py                 # SchedulerBase（run_iteration、control 接入）
 │   │   ├── control.py + static/    # 操作 Web UI + JSON WebSocket 控制面
-│   │   ├── openpi_sm2sm_sync.py    # sm2sm 同步调度器
-│   │   ├── openpi_sm2sm_async.py   # sm2sm 异步流水线调度器（+takeover 变体）
-│   │   ├── openpi_smp2smp.py       # sm2sm+phase+prompt 真机调度器
-│   │   ├── openpi_smp2smp_takeover.py # smp2smp + 接管（idle/teleop/autonomous）
-│   │   └── openpi_smp2smp_offline.py  # smp2smp 离线评估调度器
+│   │   ├── openpi.py               # openpi 真机调度器（phase/prompt 按 metadata 激活）
+│   │   ├── openpi_takeover.py      # + 主臂接管（idle/teleop/autonomous）
+│   │   └── openpi_offline.py       # 数据集回放评测调度器
 │   ├── schema.py                   # schema 校验 / 生成
 │   └── config.py                   # YAML 配置加载 + CLI 覆盖
 ├── configs/

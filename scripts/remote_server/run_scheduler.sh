@@ -24,7 +24,7 @@ set -uo pipefail
 
 : "${RB_SCHEDULER_SSH:?RB_SCHEDULER_SSH is required (e.g. xr@192.168.31.118)}"
 
-CONFIG=${1:-configs/scheduler/openpi_sm2sm_async_takeover.yaml}
+CONFIG=${1:-configs/scheduler/openpi_takeover.yaml}
 
 # Runs inside a remote tmux session (rb_scheduler): ssh disconnects no
 # longer kill the scheduler; rerunning this script reattaches.  The

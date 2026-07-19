@@ -1,6 +1,6 @@
 """Takeover scheduler for smp2smp — autonomous ↔ teleop mode switching.
 
-Extends :class:`OpenPiSmp2SmpScheduler` (phase + prompt + homing reset)
+Extends :class:`OpenPiScheduler` (phase + prompt + homing reset)
 with three modes:
 
   - **idle** (key i): master arm idle, no commands to the slave.
@@ -41,7 +41,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-from robot_bridge.scheduler.openpi_smp2smp import OpenPiSmp2SmpScheduler
+from robot_bridge.scheduler.openpi import OpenPiScheduler
 from robot_bridge.transport import UDPClient, UDPServer, WebSocketClient
 from robot_bridge.utils.keyboard import KeyboardListener
 
@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 MODES = ["idle", "teleop", "autonomous"]
 
 
-class OpenPiSmp2SmpTakeoverScheduler(OpenPiSmp2SmpScheduler):
+class OpenPiTakeoverScheduler(OpenPiScheduler):
     """smp2smp scheduler with autonomous ↔ teleop mode switching.
 
     Teleop UDP ports:

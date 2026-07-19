@@ -42,7 +42,7 @@ ROBOT_PANE=$(tmux split-window -h -t "$SESSION:0.0" -P -F '#{pane_id}')
 tmux send-keys -t "$SESSION:0.0" "bash $SERVER_DIR/run_policy_server.sh" Enter
 tmux send-keys -t "$ROBOT_PANE" "bash $SERVER_DIR/run_x1pro_server.sh" Enter
 sleep 2
-tmux send-keys -t "$SCHED_PANE" "bash $SERVER_DIR/run_scheduler.sh configs/scheduler/openpi_sm2sm_async.yaml" Enter
+tmux send-keys -t "$SCHED_PANE" "bash $SERVER_DIR/run_scheduler.sh configs/scheduler/openpi.yaml" Enter
 
 tmux select-pane -t "$SCHED_PANE"
 tmux attach -t "$SESSION"

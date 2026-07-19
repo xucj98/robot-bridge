@@ -1,4 +1,4 @@
-scheduler: openpi_smp2smp_offline
+scheduler: openpi_offline
 params:
   # state_history_size / state_future_size / state_step / policy_hz
   # come from the policy server metadata; set here only to override.

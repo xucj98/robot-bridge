@@ -21,10 +21,10 @@ from robot_bridge.policy.server import create_policy_server
 from robot_bridge.robot.controllers.x2robot_offline import X2RobotOfflineController
 from robot_bridge.robot.server import create_robot_server
 from robot_bridge.scheduler.control import ControlServer
-from robot_bridge.scheduler.openpi_smp2smp import OpenPiSmp2SmpScheduler
+from robot_bridge.scheduler.openpi import OpenPiScheduler
 from robot_bridge.utils.logging import configure_logging, get_recent_logs
 
-from tests.scheduler.test_openpi_smp2smp import FakePhaseBackend, dataset_dir  # noqa: F401
+from tests.scheduler.test_openpi import FakePhaseBackend, dataset_dir  # noqa: F401
 
 PORT = 18800
 
@@ -61,7 +61,7 @@ def control_stack(dataset_dir, tmp_path_factory):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     time.sleep(0.5)
 
-    scheduler = OpenPiSmp2SmpScheduler(
+    scheduler = OpenPiScheduler(
         policy_url=f"ws://127.0.0.1:{PORT + 1}",
         robot_url=f"ws://127.0.0.1:{PORT}",
         control_hz=20.0,
@@ -104,7 +104,7 @@ def test_control_status_and_actions(control_stack):
         resp = c.call({"cmd": "status"})
         assert resp["status"] == "ok"
         state = resp["state"]
-        assert state["scheduler"] == "OpenPiSmp2SmpScheduler"
+        assert state["scheduler"] == "OpenPiScheduler"
         assert state["has_phase"] is True
         assert state["prompts"] == ["pour tea", "observe and pour tea"]
         assert state["prompt"] == "pour tea"

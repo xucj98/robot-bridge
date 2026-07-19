@@ -1,4 +1,8 @@
-"""Real-robot scheduler for openpi smp2smp mode (slave+master+phase).
+"""Real-robot scheduler for openpi checkpoints (sm2sm / smp2smp).
+
+Phase and prompt are optional capabilities activated by checkpoint
+metadata (``key_state`` / ``prompts``); plain sm2sm models run with
+those features inert — no phase keys, no phase UI.
 
 A pure asynchronous pipeline: execute() is always non-blocking and
 each get_obs waits until ``latency_step`` actions remain in the
@@ -43,15 +47,53 @@ import threading
 from typing import Any, Dict
 
 import numpy as np
+from scipy.spatial.transform import Rotation as R
 
 from robot_bridge.scheduler.base import SchedulerBase
-from robot_bridge.scheduler.openpi_sm2sm_sync import interpolate_actions
 from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
 
 
-class OpenPiSmp2SmpScheduler(SchedulerBase):
+def interpolate_actions(actions: np.ndarray, factor: int) -> np.ndarray:
+    """Interpolate action trajectory to increase density.
+
+    Args:
+        actions: (N, 14) where each row is [left(7), right(7)]
+                 and 7 = [x,y,z, r,p,y, gripper]
+        factor: multiplier (2 = 2x points)
+
+    Returns:
+        (M, 14) interpolated actions
+    """
+    if factor <= 1 or len(actions) < 2:
+        return actions
+
+    n = len(actions)
+    target_n = (n - 1) * factor + 1
+    orig_idx = np.linspace(0, n - 1, n)
+    target_idx = np.linspace(0, n - 1, target_n)
+
+    result = np.zeros((target_n, 14), dtype=np.float32)
+
+    for offset in [0, 7]:
+        for i in [0, 1, 2, 6]:
+            col = offset + i
+            result[:, col] = np.interp(target_idx, orig_idx, actions[:, col])
+
+        quats = R.from_euler("xyz", actions[:, offset + 3 : offset + 6]).as_quat()
+        interp_quats = np.zeros((target_n, 4))
+        for i in range(4):
+            interp_quats[:, i] = np.interp(target_idx, orig_idx, quats[:, i])
+        norms = np.linalg.norm(interp_quats, axis=1, keepdims=True)
+        norms[norms == 0] = 1
+        interp_quats /= norms
+        result[:, offset + 3 : offset + 6] = R.from_quat(interp_quats).as_euler("xyz")
+
+    return result
+
+
+class OpenPiScheduler(SchedulerBase):
     """Real-robot async scheduler for phase-augmented sm2sm checkpoints.
 
     Config params:
@@ -101,10 +143,12 @@ class OpenPiSmp2SmpScheduler(SchedulerBase):
         self._policy_hz = policy_hz
         self._image_format = image_format
 
-        # Interactive state.  Always start paused (single-step mode):
-        # nothing executes until the operator releases the first step
-        # or turns single-step off.
-        self._single_step = True
+        # Interactive state.  Interactive deployments always start
+        # paused (single-step mode): nothing executes until the
+        # operator releases the first step or turns single-step off.
+        # debug_iterations > 0 means an unattended batch run (smoke
+        # tests, CI) — no operator, so no pause.
+        self._single_step = debug_iterations == 0
         self._step_event = threading.Event()
         self._homing_requested = False
 

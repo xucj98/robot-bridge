@@ -52,7 +52,7 @@ tmux send-keys -t "$ROBOT_PANE" \
 
 sleep 2
 tmux send-keys -t "$SCHED_PANE" \
-    "echo '=== Scheduler (openpi_smp2smp_offline ${SCHED_OVERRIDES:-defaults}) ==='; $RB_PY scripts/run_scheduler.py --config configs/scheduler/openpi_smp2smp_offline.yaml --policy-url ws://localhost:$POLICY_PORT --robot-url ws://localhost:$ROBOT_PORT --overrides $SCHED_OVERRIDES" Enter
+    "echo '=== Scheduler (openpi_offline ${SCHED_OVERRIDES:-defaults}) ==='; $RB_PY scripts/run_scheduler.py --config configs/scheduler/openpi_offline.yaml --policy-url ws://localhost:$POLICY_PORT --robot-url ws://localhost:$ROBOT_PORT --overrides $SCHED_OVERRIDES" Enter
 
 tmux select-pane -t "$SCHED_PANE"
 tmux attach -t "$SESSION"

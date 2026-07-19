@@ -3,7 +3,7 @@
 Builds a synthetic 30fps dataset (20fps training rate), serves it via
 the real robot server + x2robot_offline controller, serves a fake
 phase-aware policy via the real policy server, and drives the
-OpenPiSmp2SmpOfflineScheduler through the source/mode combinations,
+OpenPiOfflineScheduler through the source/mode combinations,
 asserting on the states the policy actually receives.
 """
 
@@ -21,7 +21,7 @@ from robot_bridge.robot.controllers.x2robot_offline import (
     source_indices_for_target_frames,
 )
 from robot_bridge.robot.server import create_robot_server
-from robot_bridge.scheduler.openpi_smp2smp_offline import OpenPiSmp2SmpOfflineScheduler
+from robot_bridge.scheduler.openpi_offline import OpenPiOfflineScheduler
 
 SOURCE_FPS = 30.0
 TARGET_FPS = 20.0
@@ -171,7 +171,7 @@ def _run_case(dataset_dir, out_dir, master_source, phase_source,
     time.sleep(0.5)
 
     try:
-        scheduler = OpenPiSmp2SmpOfflineScheduler(
+        scheduler = OpenPiOfflineScheduler(
             policy_url=f"ws://127.0.0.1:{port + 1}",
             robot_url=f"ws://127.0.0.1:{port}",
             master_source=master_source,

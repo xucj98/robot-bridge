@@ -38,7 +38,7 @@ $RB_PY scripts/run_robot_server.py \
 
 echo "=== Scheduler (10 iterations) ==="
 $RB_PY scripts/run_scheduler.py \
-    --config configs/scheduler/openpi_sm2sm_sync.yaml \
+    --config configs/scheduler/openpi.yaml \
     --policy-url ws://localhost:8000 \
     --robot-url ws://localhost:9000 \
     --overrides \

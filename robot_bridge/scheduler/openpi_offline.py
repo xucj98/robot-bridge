@@ -52,7 +52,7 @@ from robot_bridge.scheduler.base import SchedulerBase
 logger = logging.getLogger(__name__)
 
 
-class OpenPiSmp2SmpOfflineScheduler(SchedulerBase):
+class OpenPiOfflineScheduler(SchedulerBase):
     """Offline evaluation scheduler for phase-augmented sm2sm checkpoints.
 
     Config params:

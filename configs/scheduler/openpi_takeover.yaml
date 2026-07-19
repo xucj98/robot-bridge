@@ -1,6 +1,6 @@
-scheduler: openpi_smp2smp_takeover
+scheduler: openpi_takeover
 params:
-  # smp2smp（phase+prompt）+ 接管：idle / teleop / autonomous 三模式。
+  # openpi 调度器 + 主臂接管：idle / teleop / autonomous 三模式。
   # 启动处于 idle；进入 autonomous 即开始自主运行（保持接管前的 phase，
   # 手动 0-9 设置的 phase 优先）；homing = 任务重置（主+从并行归零，
   # phase 回 initial_phase），任意模式可用。

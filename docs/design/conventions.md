@@ -5,21 +5,30 @@
 
 ## 1. 参数配置：四层与放置规则
 
-一个参数的取值来源，优先级从低到高：
+一个参数的取值来源，优先级从低到高。理解这个次序的钥匙是
+**进不进 git、谁持有、变化频率**——优先级越高的层，越接近"现场"：
 
-```
-代码默认值  <  config yaml  <  env_map（yaml 声明的环境变量注入）  <  CLI 参数 / --overrides
-```
+| 层（优先级递增） | 进 git | 谁持有 | 变化频率 | 含义 |
+|----------------|--------|--------|---------|------|
+| 代码默认值 | ✓ | 仓库 | 最低 | 所有人共享的兜底事实 |
+| config yaml | ✓ | 仓库 | 低（随任务/算法演进） | 共享约定，改它 = 改约定，要过 review |
+| 环境变量 `RB_*`（含 env_map 注入） | ✗ | 每台机器 / 每个人 | 中（换部署机器、因人而异） | 现场状态：同一份代码在不同机器/不同人手里的差异都吸收在这一层 |
+| CLI 参数 / `--overrides` | ✗ | 单次命令 | 最高 | 一次性实验。**日常操作不应需要手输 CLI**——脚本封装 + 环境变量就该够用 |
 
 **什么参数放哪一层**，按参数的性质决定：
 
 | 参数性质 | 放哪 | 例子 | 理由 |
 |---------|------|------|------|
-| 机器拓扑：端口、URL、ssh target、解释器路径 | CLI 参数 + `RB_*` 环境变量，**永不进 yaml** | `--port` / `RB_ROBOT_PORT`、`RB_PY` | 同一份 config 要在不同拓扑下复用；机器相关的值属于机器（`~/.robot_bridge_env.sh`），不属于仓库 |
+| 机器拓扑：端口、URL、ssh target、解释器路径 | `RB_*` 环境变量（CLI 可覆盖），**永不进 yaml** | `RB_ROBOT_PORT`、`RB_PY` | 同一份 config 要在不同拓扑下复用；机器相关的值属于机器（`~/.robot_bridge_env.sh`），不属于仓库 |
 | 任务/算法参数 | scheduler yaml | `latency_step`、`move_steps`、`gripper_scale` | 跟任务走，跟机器无关；可被 `--overrides` 临时覆盖 |
 | 模型结构参数 | checkpoint `metadata/`，yaml 只用于 override | `state_history_size`、`policy_hz`、`image_resolutions`、`prompts` | 训练侧是唯一事实源；config 与 metadata 冲突时 **warning + metadata 优先** |
 | 设备接入 | controller yaml + env_map | `sdk_url` ← `RB_X1PRO_SDK_URL` | 结构在 yaml，机器差异经 env 注入 |
 | 默认关闭的功能 | 只有显式 CLI 一种开启方式，**不给环境变量兜底** | `--control-port`（0=关闭） | 环境变量一设置，"默认关闭"就名存实亡 |
+
+**没有必要不加参数。** 每个新参数（不论哪一层）都是使用者的认知负担和一处
+将来会配错的地方。加之前先问：能不能用现有参数表达？能不能定死成固定行为？
+（判例：start_paused 曾想做成参数，最终定死为固定行为；RB_MASTER_PORT、
+RB_SCHEDULER_PY 曾存在，后被并入每机一份的通用变量。）
 
 **环境变量按机器不按角色**：每台机器一份 `RB_ROBOT_PORT`（master 也是 robot，
 将来 VR 设备同理）、一份 `RB_PY`。不发明 `RB_MASTER_PORT`、`RB_SCHEDULER_PY`

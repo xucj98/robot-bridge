@@ -32,7 +32,7 @@
 | [architecture.md](design/architecture.md) | as-built | 三服务架构、scheduler 主循环与子类接口、传输层、端口约定 |
 | [conventions.md](design/conventions.md) | as-built | 设计原则与规范：参数四层、职责划分、transport/端口/命名、抽象时机 |
 | [x1pro-server.md](design/x1pro-server.md) | as-built | X1 Pro controller 三进程架构、时间戳缓冲、UDP 遥操路径 |
-| [smp2smp-takeover-state-machine.md](design/smp2smp-takeover-state-machine.md) | as-built | takeover scheduler 的状态清单与事件耦合分析 |
+| [takeover-state-machine.md](design/takeover-state-machine.md) | as-built | takeover scheduler 的状态清单与事件耦合分析 |
 | [master-takeover.md](design/master-takeover.md) | 历史提案 | 主臂接管的设计论证（通信选型、统一 buffer、时钟/延迟估计推导）；落地细节以代码为准 |
 
 ## bench/ — 实验与优化报告

@@ -32,8 +32,8 @@ http://<scheduler-host>:8088/
 | 录制 | 总是 | 开始/停止录制（录制中红色脉冲） |
 | Phase | 模型带 key_state | 0-9 阶段按钮（含标注名）、phase 锁定 |
 | Prompt | 模型带 prompts | 任务指令列表选择 |
-| 执行控制 | smp2smp scheduler | latency_step 加减、单步模式、下一步 |
-| Gripper 映射 | smp2smp takeover | teleop 夹爪映射 a/b 输入（停止输入 800ms 或 Enter/失焦自动应用） |
+| 执行控制 | openpi scheduler | latency_step 加减、单步模式、下一步 |
+| Gripper 映射 | openpi_takeover | teleop 夹爪映射 a/b 输入（停止输入 800ms 或 Enter/失焦自动应用） |
 | 调试 | 总是 | scheduler / policy / robot / master 四路日志查看 |
 
 UI 操作与终端快捷键调用**同一组方法**，两边可以混用；状态每 0.5s 刷新。
@@ -41,8 +41,9 @@ UI 操作与终端快捷键调用**同一组方法**，两边可以混用；状�
 数字键经 `press_digit` 走 scheduler 侧同一状态机，phase/prompt 模式与终端一致，
 页面顶部有当前数字模式指示）。
 
-smp2smp scheduler **启动即暂停**（单步模式）：第一条动作要按 Enter（或 UI
-"下一步"）放行，或按 s 切到连续执行。
+openpi scheduler **启动即暂停**（单步模式）：第一条动作要按 Enter（或 UI
+"下一步"）放行，或按 s 切到连续执行。例外：`debug_iterations > 0` 的批处理
+运行（冒烟测试等无人值守场景）不暂停。
 
 **homing = 任务重置**（快捷键 h，UI 有确认框）：请求后立即强制暂停并丢弃
 飞行中的预测 chunk（它基于 homing 前的观测，直接执行会导致机器人摆回原轨迹），
@@ -88,15 +89,15 @@ policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理�
 |--------|------|-----------|
 | `toggle_recording` | — | 所有 |
 | `set_mode` | `{"mode": "idle"/"teleop"/"autonomous"}` | takeover 系列 |
-| `homing` | — | takeover（主+从并行）、smp2smp（从臂） |
-| `set_phase` | `{"phase": 0-9}` | smp2smp（带 phase 模型） |
-| `toggle_phase_lock` | — | smp2smp（带 phase 模型） |
-| `set_prompt` | `{"index": N}` | smp2smp（带 prompt 模型） |
-| `press_digit` | `{"digit": 0-9}` | smp2smp（按 digit_mode 设 phase 或选 prompt） |
-| `toggle_digit_mode` | — | smp2smp（phase+prompt 模型） |
-| `adjust_latency` | `{"delta": ±1}` | smp2smp |
-| `toggle_single_step` / `step` | — | smp2smp |
-| `set_gripper_map` | `{"scale": a, "offset": b}` | smp2smp takeover（teleop 夹爪映射 `slave = a × master + b`，master 上报原始 0-1 行程，映射在 relay 转发时应用；默认 a=4.5, b=0） |
+| `homing` | — | takeover（主+从并行）、openpi scheduler（从臂） |
+| `set_phase` | `{"phase": 0-9}` | openpi scheduler（带 phase 模型） |
+| `toggle_phase_lock` | — | openpi scheduler（带 phase 模型） |
+| `set_prompt` | `{"index": N}` | openpi scheduler（带 prompt 模型） |
+| `press_digit` | `{"digit": 0-9}` | openpi scheduler（按 digit_mode 设 phase 或选 prompt） |
+| `toggle_digit_mode` | — | openpi scheduler（phase+prompt 模型） |
+| `adjust_latency` | `{"delta": ±1}` | openpi scheduler |
+| `toggle_single_step` / `step` | — | openpi scheduler |
+| `set_gripper_map` | `{"scale": a, "offset": b}` | openpi_takeover（teleop 夹爪映射 `slave = a × master + b`，master 上报原始 0-1 行程，映射在 relay 转发时应用；默认 a=4.5, b=0） |
 
 `status` 返回的 `actions` 字段是当前 scheduler 注册的动作名列表，UI 据此
 决定按钮显示与快捷键绑定。

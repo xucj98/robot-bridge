@@ -17,10 +17,10 @@ from robot_bridge.policy.server import create_policy_server
 from robot_bridge.robot.controllers.mock import MockRobotController
 from robot_bridge.robot.controllers.x2robot_offline import X2RobotOfflineController
 from robot_bridge.robot.server import create_robot_server
-from robot_bridge.scheduler.openpi_smp2smp_takeover import OpenPiSmp2SmpTakeoverScheduler
+from robot_bridge.scheduler.openpi_takeover import OpenPiTakeoverScheduler
 from robot_bridge.transport import WebSocketClient
 
-from tests.scheduler.test_openpi_smp2smp import (  # noqa: F401
+from tests.scheduler.test_openpi import (  # noqa: F401
     FakePhaseBackend, dataset_dir, H, F, MOVE, LATENCY, SOURCE_FPS,
 )
 
@@ -47,7 +47,7 @@ def stack(dataset_dir, tmp_path):
     assert cfg_client.call({"cmd": "configure", "master_source": "last_infer"})["status"] == "ok"
     cfg_client.close()
 
-    scheduler = OpenPiSmp2SmpTakeoverScheduler(
+    scheduler = OpenPiTakeoverScheduler(
         policy_url=f"ws://127.0.0.1:{PORT + 1}",
         robot_url=f"ws://127.0.0.1:{PORT}",
         master_url=f"ws://127.0.0.1:{PORT + 2}",
