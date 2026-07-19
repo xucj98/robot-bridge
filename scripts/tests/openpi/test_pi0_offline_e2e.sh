@@ -44,15 +44,30 @@ tmux new-session -d -s "$SESSION" -n e2e
 SCHED_PANE=$(tmux split-window -v -t "$SESSION:0" -P -F '#{pane_id}')
 ROBOT_PANE=$(tmux split-window -h -t "$SESSION:0.0" -P -F '#{pane_id}')
 
+# Env vars are inlined into the pane commands: tmux panes inherit the
+# tmux *server's* environment, so on a machine with a long-lived tmux
+# server the caller's exported RB_* values would be silently replaced
+# by stale ones from whenever that server started.  Optional vars are
+# only included when set — an empty value would be YAML-parsed to None
+# and override the config default.
+POLICY_ENV="RB_LOG_LEVEL=$RB_LOG_LEVEL RB_OPENPI_POLICY_DIR=$RB_OPENPI_POLICY_DIR"
+if [ -n "${RB_OPENPI_POLICY_CONFIG:-}" ]; then
+    POLICY_ENV="$POLICY_ENV RB_OPENPI_POLICY_CONFIG=$RB_OPENPI_POLICY_CONFIG"
+fi
+ROBOT_ENV="RB_LOG_LEVEL=$RB_LOG_LEVEL RB_X2ROBOT_OFFLINE_DATASET_DIR=$RB_X2ROBOT_OFFLINE_DATASET_DIR"
+if [ -n "${RB_X2ROBOT_OFFLINE_NUM_EPISODES:-}" ]; then
+    ROBOT_ENV="$ROBOT_ENV RB_X2ROBOT_OFFLINE_NUM_EPISODES=$RB_X2ROBOT_OFFLINE_NUM_EPISODES"
+fi
+
 tmux send-keys -t "$SESSION:0.0" \
-    "echo '=== Pi0 Policy Server (dir=$RB_OPENPI_POLICY_DIR) ==='; CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0} $RB_PY scripts/run_policy_server.py --config configs/policy_backends/openpi.yaml --port $POLICY_PORT" Enter
+    "echo '=== Pi0 Policy Server (dir=$RB_OPENPI_POLICY_DIR) ==='; CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0} $POLICY_ENV $RB_PY scripts/run_policy_server.py --config configs/policy_backends/openpi.yaml --port $POLICY_PORT" Enter
 
 tmux send-keys -t "$ROBOT_PANE" \
-    "echo '=== Offline Robot Server (dataset=$RB_X2ROBOT_OFFLINE_DATASET_DIR) ==='; $RB_PY scripts/run_robot_server.py --config configs/robot_controllers/x2robot_offline.yaml --port $ROBOT_PORT" Enter
+    "echo '=== Offline Robot Server (dataset=$RB_X2ROBOT_OFFLINE_DATASET_DIR) ==='; $ROBOT_ENV $RB_PY scripts/run_robot_server.py --config configs/robot_controllers/x2robot_offline.yaml --port $ROBOT_PORT" Enter
 
 sleep 2
 tmux send-keys -t "$SCHED_PANE" \
-    "echo '=== Scheduler (openpi_offline ${SCHED_OVERRIDES:-defaults}) ==='; $RB_PY scripts/run_scheduler.py --config configs/scheduler/openpi_offline.yaml --policy-url ws://localhost:$POLICY_PORT --robot-url ws://localhost:$ROBOT_PORT --overrides $SCHED_OVERRIDES" Enter
+    "echo '=== Scheduler (openpi_offline ${SCHED_OVERRIDES:-defaults}) ==='; RB_LOG_LEVEL=$RB_LOG_LEVEL $RB_PY scripts/run_scheduler.py --config configs/scheduler/openpi_offline.yaml --policy-url ws://localhost:$POLICY_PORT --robot-url ws://localhost:$ROBOT_PORT --overrides $SCHED_OVERRIDES" Enter
 
 tmux select-pane -t "$SCHED_PANE"
 tmux attach -t "$SESSION"
