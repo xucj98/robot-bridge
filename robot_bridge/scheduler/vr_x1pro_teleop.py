@@ -69,6 +69,16 @@ GRIPPER_OPEN_POS = 4.5
 GRIPPER_CLOSE_POS = 0.0
 CONTROL_RATE_HZ = 100.0
 
+# Dead zone + EMA smoothing for VR controller jitter.
+# VR controllers have ~1-3mm optical tracking noise even when held still;
+# without filtering this passes straight through to the arm as "tremor".
+# - Dead zone: zero out sub-threshold deltas so a still hand stays still.
+# - EMA: smooth high-frequency noise during motion (adds ~10ms lag at 100Hz).
+POS_DEAD_ZONE = 0.005        # 5mm — sub-threshold position deltas are zeroed
+ROT_DEAD_ZONE = 0.02         # ~1.1deg — sub-threshold rotation deltas are zeroed
+POS_EMA_ALPHA = 0.5          # 0..1; higher = less smoothing, less lag
+ROT_EMA_ALPHA = 0.5
+
 _ARM_SIDES = ("left", "right")
 
 
@@ -113,6 +123,10 @@ class VrX1ProTeleop:
         self._ref_end_rot: Dict[str, Any] = {s: None for s in _ARM_SIDES}
         self._ref_ctrl_pos = {s: None for s in _ARM_SIDES}
         self._ref_ctrl_rot: Dict[str, Any] = {s: None for s in _ARM_SIDES}
+
+        # EMA smoothing state (per arm).  Reset on (re)activation.
+        self._smoothed_pos = {s: None for s in _ARM_SIDES}
+        self._smoothed_rpy = {s: None for s in _ARM_SIDES}
 
         self._lock = threading.Lock()
 
@@ -167,6 +181,9 @@ class VrX1ProTeleop:
             ctrl_pos, ctrl_rot = self._vr_controller_world(vr, side)
             self._ref_ctrl_pos[side] = ctrl_pos
             self._ref_ctrl_rot[side] = ctrl_rot
+            # Reset EMA state so the first target is delivered as-is.
+            self._smoothed_pos[side] = None
+            self._smoothed_rpy[side] = None
             self._active[side] = True
             logger.info("%s arm activated. end_pos=%s", side, cur_pos.round(4))
         elif not active and self._active[side]:
@@ -174,6 +191,8 @@ class VrX1ProTeleop:
             self._ref_end_rot[side] = None
             self._ref_ctrl_pos[side] = None
             self._ref_ctrl_rot[side] = None
+            self._smoothed_pos[side] = None
+            self._smoothed_rpy[side] = None
             self._active[side] = False
             logger.info("%s arm deactivated.", side)
 
@@ -181,9 +200,42 @@ class VrX1ProTeleop:
             ctrl_pos, ctrl_rot = self._vr_controller_world(vr, side)
             delta_pos = (ctrl_pos - self._ref_ctrl_pos[side]) * self._scale
             delta_rot = ctrl_rot * self._ref_ctrl_rot[side].inv()
+
+            # Dead zone: zero out sub-threshold jitter so a still hand
+            # translates to a still arm.  Only the delta is zeroed; the
+            # reference is preserved, so resuming motion beyond the dead
+            # zone picks up the full displacement correctly.
+            if np.linalg.norm(delta_pos) < POS_DEAD_ZONE:
+                delta_pos = np.zeros(3)
+            delta_rotvec = delta_rot.as_rotvec()
+            if np.linalg.norm(delta_rotvec) < ROT_DEAD_ZONE:
+                delta_rot = Rot.identity()
+
             target_pos = self._ref_end_pos[side] + delta_pos
             target_rot = delta_rot * self._ref_end_rot[side]
             target_rpy = target_rot.as_euler("xyz")
+
+            # EMA low-pass: smooth high-frequency VR noise during motion.
+            # First iteration after (re)activation passes through unsmoothed
+            # to avoid a one-frame jump from the initial 0 state.
+            if self._smoothed_pos[side] is None:
+                self._smoothed_pos[side] = target_pos.copy()
+            else:
+                self._smoothed_pos[side] = (
+                    POS_EMA_ALPHA * target_pos
+                    + (1.0 - POS_EMA_ALPHA) * self._smoothed_pos[side]
+                )
+            target_pos = self._smoothed_pos[side]
+
+            if self._smoothed_rpy[side] is None:
+                self._smoothed_rpy[side] = target_rpy.copy()
+            else:
+                self._smoothed_rpy[side] = (
+                    ROT_EMA_ALPHA * target_rpy
+                    + (1.0 - ROT_EMA_ALPHA) * self._smoothed_rpy[side]
+                )
+            target_rpy = self._smoothed_rpy[side]
+
             self._dbg += 1
             if self._dbg % 20 == 0:
                 raw = float(np.linalg.norm(ctrl_pos - self._ref_ctrl_pos[side]))
