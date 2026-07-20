@@ -1,0 +1,388 @@
+# Robot Server 接口文档
+
+> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+
+## 概述
+
+Robot Server 运行在机器人设备上，提供观测采集和动作执行服务。客户端通过 WebSocket 发送命令 dict，服务端返回结果 dict。
+
+- **地址**：`ws://<host>:<port>`（默认 `ws://0.0.0.0:9000`）
+- **协议**：WebSocket，同步请求-响应
+- **序列化**：msgpack，支持 numpy ndarray、bytes、str、int/float/bool、None、list、dict
+
+## 通用接口
+
+所有请求都带 `"cmd"` 字段。所有响应都带 `"status"` 字段（`"ok"` / `"error"`）。
+
+**命令分发约定**：命令 `xxx` 由 controller 的 `handle_xxx(request)` 方法服务，
+`handle_` 前缀就是全部的远程命令面——没有前缀的方法是进程内 API，永远不可远程
+调用。基类为所有命令提供了包装（含 ndarray 编解码等 marshalling），controller
+通常只实现普通方法。controller 未实现的可选能力（如 mock 不支持录制）返回
+`{"status": "error", ...}`。唯一的 server 级命令是 `get_log`。
+
+### `get_obs` — 获取观测
+
+**请求**：
+
+```python
+{
+    "cmd": "get_obs",
+    "slave_state_ts": [offset, ...],    # 可选，时间戳偏移列表（秒）
+    "master_state_ts": [offset, ...],   # 可选，时间戳偏移列表（秒）
+    "image_ts": [offset, ...],          # 可选，时间戳偏移列表（秒）
+    "phase_ts": [offset, ...],          # 可选，仅支持 phase 的 controller（如 x2robot_offline）
+    "image_format": {...},              # 可选，图像 resize / 编码格式，见下
+    "wait_condition": {"action_queue_remaining": N},  # 可选，等待条件
+}
+```
+
+除 `cmd` 外的所有请求字段原样转发给 controller 的 `get_obs`，因此 controller
+特有的扩展参数（如 `phase_ts`）不需要 server 支持；发给不支持该参数的
+controller（或拼错参数名）会得到明确的错误响应，而不是被静默忽略。
+
+所有 `*_ts` 参数都是**时间戳偏移列表**，相对于服务端所有相关 buffer 的最新公共时间戳（`latest_ts`）。偏移为负表示过去，为正表示未来。
+
+- 如果某个 `*_ts` 参数省略（`None`），则响应中**不包含**对应字段。
+- 如果提供了 `*_ts`，则返回对应字段，形状为 `(len(ts), ...)`。
+
+**`wait_condition`**（可选）：如果提供，服务端在返回观测前阻塞等待条件满足。当前支持：
+
+| 条件 | 含义 |
+|------|------|
+| `{"action_queue_remaining": N}` | 等待动作队列中剩余（`ts > now`）的 action 数 ≤ N 时返回 |
+
+此机制使 scheduler 可以用单次原子请求完成"等待执行时机 + 获取观测"，避免分开轮询的时钟抖动。
+
+**`image_format`**（可选）：控制返回图像的 resize 与编码：
+
+```python
+{
+    "size": [H, W],              # 或 {"face_view": [H, W], ...} 按相机分别指定，
+                                 # 未列出的相机不 resize；resize 为非等比拉伸
+    "encoding": "jpeg",          # "jpeg" / "raw"（默认），jpeg 时 images 值为 list[bytes]
+    "quality": 90,               # jpeg 质量 1-100
+}
+```
+
+按相机的 `size` dict 用于复现训练管线：转 LeRobot 数据集时每路相机被非等比拉伸到
+训练分辨率（如 16:9 的 face 拉到 320x240），scheduler 从 policy checkpoint metadata
+的 `image_resolutions` 取得各相机训练分辨率后逐相机下发，openpi 输入变换再做保持
+宽高比的 pad-resize 到 224，使推理像素与训练一致。
+
+**响应**：
+
+```python
+{
+    "status": "ok",
+    "obs": {
+        "slave_state": np.ndarray,    # (len(slave_state_ts), 14) float32，仅当请求时返回
+        "master_state": np.ndarray,   # (len(master_state_ts), 14) float32，仅当请求时返回
+        "images": {                    # 仅当请求时返回
+            "face_view": np.ndarray,        # (len(image_ts), H, W, 3) uint8 RGB
+            "left_wrist_view": np.ndarray,
+            "right_wrist_view": np.ndarray,
+        },
+        "prompt": str,                 # 可选；x2robot_offline 在 key_state 配置了
+                                       # prompt_relative_path 且 episode 有 prompt
+                                       # 文件时返回当前 episode 的 prompt
+        "obs_lag_ms": float,           # 诊断字段（x1pro / x1pro_master）：
+                                       # 观测滞后 now - latest_ts（毫秒）
+    }
+}
+```
+
+### `execute` — 推入动作序列
+
+**请求**：
+
+```python
+{
+    "cmd": "execute",
+    "actions": {"arms": np.ndarray},  # (N, 14) float32
+    "blocking": False,                 # 可选，默认 False
+}
+```
+
+- `actions` 必须是 dict，值为命名数组序列
+- 所有数组第 0 维长度必须相同（N）
+- `blocking=False`（默认）：为每个 action step 分配时间戳（从当前时间起，间隔 `1/control_hz`），推入内部动作队列后立即返回
+- `blocking=True`：推入队列后阻塞等待，直到所有 queued action 执行完毕再返回
+- 如果队列中仍有未执行的 action，新 chunk 的时间戳从最后一个已排队 action 之后开始，保证连续
+
+**响应**：
+
+```python
+{"status": "ok", "queued": N}
+```
+
+### `configure` — 运行时配置（scheduler 握手）
+
+**请求**：
+
+```python
+{
+    "cmd": "configure",
+    "control_hz": float,        # 可选，执行/回放频率
+    # 以下仅 x2robot_offline 支持：
+    "key_state": dict,          # 可选，phase 标注 spec（来自 policy checkpoint metadata）
+    "master_source": str,       # 可选，"dataset" / "last_infer"
+    "phase_source": str,        # 可选，"dataset" / "last_infer"
+}
+```
+
+**响应**：
+
+```python
+{"status": "ok", "applied": {...}}
+```
+
+scheduler 启动时下发部署级参数（如 `control_hz`、从 policy checkpoint metadata 取得的
+`key_state` spec），避免在 controller 配置里重复维护。controller 未收到 configure 时使用
+自身 config/默认值。x2robot_offline 要求 configure 在第一次 `get_obs`/`execute` 之前到达。
+
+**x1pro 拒绝运行时修改 `control_hz`**：该值在启动时已固化进动作时间戳步长和
+exec worker 进程，运行时只改一半会静默半生效，所以与当前值不同的 `control_hz`
+直接返回 error（在 robot config 里配置）。
+
+### `is_idle` — 查询执行状态
+
+**请求**：
+
+```python
+{"cmd": "is_idle"}
+```
+
+**响应**：
+
+```python
+{"status": "ok", "idle": bool}
+```
+
+`idle=True` 表示动作队列中没有未来（`ts > now`）的 action。
+
+### `homing` — 回零位（任务复位）
+
+**请求**：`{"cmd": "homing"}`　　**响应**：`{"status": "ok"}`
+
+阻塞执行回零。x1pro：张开夹爪 → 双臂回零位 → 闭合夹爪，随后清空动作队列
+（任务复位语义——master 历史回落到实测 slave 位姿）；x1pro_master：TOPPRA
+对齐到零位。
+
+### `start_recording` — 开始录制
+
+**请求**：
+
+```python
+{
+    "cmd": "start_recording",
+    "episode_name": str,     # 可选，episode 目录名（默认自动生成 episode_YYYYMMDD_HHMMSS）
+    "record_dir": str,       # 可选，录制根目录（默认见 controller 配置）
+}
+```
+
+**响应**：
+
+```python
+{"status": "ok", "episode_dir": str}
+```
+
+开始录制一个新 episode。x1pro 的实现是在 recorder 容器内启动
+`ros2 bag record`（`docker exec ex001-recorder-1 ... ros2 bag record -o <dir>
+--topics ...`），录制固定的 topic 清单（双臂末端位姿/关节、夹爪、头部、升降、
+里程计、三路压缩图像、控制指令等，见 `X1ProController._RECORD_TOPICS`）。
+录制独立于控制模式（遥操或推理），无需 scheduler 额外干预。
+
+如果 controller 不支持录制（如 MockRobotController），返回错误。
+
+### `stop_recording` — 停止录制
+
+**请求**：
+
+```python
+{"cmd": "stop_recording"}
+```
+
+**响应**：
+
+```python
+{"status": "ok", "episode_dir": str, "duration": float}
+```
+
+停止录制。x1pro 通过第二个 `docker exec` 向容器内的 `ros2 bag record` 进程发
+SIGINT，使其优雅退出并写出 `metadata.yaml`。返回 episode 目录和时长（秒）。
+如果当前未在录制，返回 `episode_dir=None, duration=0.0`。
+
+录制产物是标准 ROS2 bag 目录（`.mcap`/`.db3` + `metadata.yaml`）；转训练数据
+格式见 `scripts/mcap_to_training.py` 与 [data-collection-format.md](data-collection-format.md)。
+
+### `is_recording` — 查询录制状态
+
+**请求**：
+
+```python
+{"cmd": "is_recording"}
+```
+
+**响应**：
+
+```python
+{"status": "ok", "recording": bool}
+```
+
+### `get_log` — 查询最近日志
+
+**请求**：`{"cmd": "get_log", "lines": 200}`
+
+**响应**：`{"status": "ok", "lines": [str, ...]}`
+
+返回进程内环形缓冲（最近 2000 行）中的最后 N 行格式化日志。policy server
+支持同名命令。scheduler 的 control UI 通过此命令远程查看各 server 日志。
+
+### 错误响应
+
+```python
+{"status": "error", "message": str}
+```
+
+---
+
+## Controller 实例
+
+### X1 Pro
+
+连接 X1 Pro 双臂机器人，通过 x2robot SDK 流式接口采集传感器数据，在 `control_hz` 下执行动作。
+
+**配置**（`configs/robot_controllers/x1pro.yaml`）：
+
+```yaml
+controller: x1pro
+params:
+  sdk_url: x2://192.168.31.174:50051
+  control_hz: 100.0
+  # recorder: {output_dir: /home/xr/bagfiles/bags}  # 可选，录制根目录
+```
+
+`params.recorder.output_dir` 可选，指定 `start_recording` 的默认根目录
+（默认 `/home/xr/bagfiles/bags`，为 recorder 容器内路径）。
+
+**`get_obs` 请求示例**：
+
+```python
+{
+    "cmd": "get_obs",
+    "slave_state_ts": [-0.1, -0.08, -0.06, -0.04, -0.02, 0.0],
+    "master_state_ts": [-0.1, -0.08, -0.06, -0.04, -0.02, 0.0, 0.02, 0.04],
+    "image_ts": [0.0],
+}
+```
+
+**`get_obs` 响应示例**：
+
+```python
+{
+    "status": "ok",
+    "obs": {
+        "slave_state": np.ndarray,    # (6, 14) float32
+        "master_state": np.ndarray,   # (8, 14) float32
+        "images": {
+            "face_view": np.ndarray,        # (1, H, W, 3) uint8 RGB
+            "left_wrist_view": np.ndarray,
+            "right_wrist_view": np.ndarray,
+        },
+    }
+}
+```
+
+**数据格式**：
+
+| 字段 | 形状 | dtype | 说明 |
+|------|------|-------|------|
+| `slave_state` | (N, 14) | float32 | `[left_pose(6), left_gripper(1), right_pose(6), right_gripper(1)]` |
+| `master_state` | (N, 14) | float32 | 同上格式，从动作队列按时间戳查询 |
+| `images.face_view` | (N, H, W, 3) | uint8 | 头部相机 RGB |
+| `images.left_wrist_view` | (N, H, W, 3) | uint8 | 左腕相机 RGB |
+| `images.right_wrist_view` | (N, H, W, 3) | uint8 | 右腕相机 RGB |
+
+- pose 6 维：`[x, y, z, roll, pitch, yaw]`
+- `master_state` 的时间戳偏移可以为正（未来），查的是动作队列中已排队但尚未执行的 action
+- `master_state` 查询时如果动作队列为空，返回当前 slave_state 作为 fallback
+
+**`execute` 请求**：
+
+```python
+{
+    "cmd": "execute",
+    "actions": {"arms": np.ndarray},  # (N, 14) float32，绝对末端位姿 + 夹爪
+}
+```
+
+每个 action step 的 14 维格式同 `slave_state`：`[left_pose(6), left_gripper(1), right_pose(6), right_gripper(1)]`。
+
+**录制输出**：标准 ROS2 bag 目录（mcap + `metadata.yaml`）。录制的 topic 清单、
+转训练格式（`<episode>.json` + 三路 MP4）的完整定义见
+[data-collection-format.md](data-collection-format.md)。
+
+> X1 Pro 的具体代码设计和验证结果见 [x1pro-server.md](../design/x1pro-server.md)。
+
+### X1 Pro Master（主臂）
+
+主臂设备上的 server（`configs/robot_controllers/x1pro_master.yaml`），供 takeover
+scheduler 调用：`get_obs`（主臂位姿+夹爪）、`execute`（TOPPRA 对齐到目标位姿）、
+`set_mode`（teleop 重力补偿 / end_pose / idle）、`start_state_push` /
+`stop_state_push`（UDP 状态推送，teleop 链路）。
+
+**夹爪单位约定**：master 上报的 gripper 一律是**原始按钮行程（0-1）**，不做
+到从端夹爪单位的换算。任务级映射 `slave = a × master + b` 由 takeover
+scheduler 在 relay 转发时应用（UI 可实时调整，见
+[scheduler-control-ui.md](scheduler-control-ui.md)）。
+
+### X2Robot Offline（数据集回放）
+
+回放录制的数据集用于离线评估（配套 scheduler：`openpi_offline`）。`get_obs`
+按 target 时间轴逐帧返回录制数据，`execute` 记录预测动作，episode 结束时生成
+pred-vs-GT 对比图并更新 `metrics.json`（robot_mae / phase_mae / phase_accuracy）。
+
+**帧率**：`control_hz`（经 `configure` 下发，= 训练 fps）定义回放时间轴；原始数据帧率
+从每个 episode 的 json 读取，自动做 target→source 帧映射（与 openpi
+`x2robot_offline_test.py` 相同算法）。未配置时按源帧率回放。
+
+**phase**：配置了 `key_state` spec 后，按 episode 的标注（如 `anno/subtask_human.json`）
+解析 phase 边界；无标注或标注非法的 episode 被跳过。`get_obs` 支持 `phase_ts`，
+`execute` 的 `actions` 可带 `"phase": (N,)` 预测序列参与评估。
+
+**虚拟执行队列**：`execute(blocking=True)` 立即执行整段（sync 模拟）；
+`blocking=False` 时由下一次 `get_obs` 的 `wait_condition
+{"action_queue_remaining": N}` 把队列消费到剩 N 条（async 模拟），剩余动作可作为
+future master/phase 供给。
+
+**上下文来源**（经 `configure` 下发）：`master_source` / `phase_source` 取
+`"dataset"`（GT）或 `"last_infer"`（历史 = 已执行的预测、future = 待执行队列；
+episode 开始时 master 用 GT 播种、phase 为 0），用于模拟真机上模型消费自身输出的
+误差累积。
+
+`obs` 中额外包含 `"offline_dataset_status"` 字段，取值：
+
+| 值 | 含义 |
+|---|---|
+| `"running"` | 正常帧 |
+| `"ep_init"` | 新 episode 的第一帧（scheduler 应调用 `init_state()` 重置内部状态） |
+| `"dataset_done"` | 所有 episode 已耗尽（scheduler 应停止循环） |
+
+**`get_obs` 响应**：
+
+```python
+{
+    "status": "ok",
+    "obs": {
+        "images": {<name>: list[bytes] | np.ndarray, ...},
+        "slave_state": np.ndarray,   # (len(slave_state_ts), 14) float32
+        "master_state": np.ndarray,  # (len(master_state_ts), 14) float32
+        "phase": np.ndarray,         # (len(phase_ts),) float32，仅当请求且配置了 key_state
+        "offline_dataset_status": str,  # "running" / "ep_init" / "dataset_done"
+    }
+}
+```
+
+> 当 `offline_dataset_status` 为 `"dataset_done"` 时，`obs` 中除该字段外无其他数据。
+
+**`execute` 请求**：同 X1 Pro，另支持可选 `"phase": (N,)`。

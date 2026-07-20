@@ -50,8 +50,16 @@ class KeyboardListener:
         self._handlers[key] = handler
 
     def start(self) -> None:
-        """Start the background listener thread."""
+        """Start the background listener thread.
+
+        No-op when stdin is not a tty (headless batch runs): there is
+        no keyboard to listen to, and termios would fail.
+        """
         if self._thread is not None:
+            return
+        import sys
+        if not sys.stdin.isatty():
+            logger.info("stdin is not a tty, keyboard shortcuts disabled")
             return
         self._stop_flag.clear()
         self._thread = threading.Thread(target=self._run, name="keyboard", daemon=True)
@@ -96,5 +104,5 @@ class KeyboardListener:
             try:
                 termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
             except Exception:
-                pass
+                logger.exception("Failed to restore terminal settings")
             logger.info("KeyboardListener stopped")

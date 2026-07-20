@@ -6,7 +6,7 @@
 #
 # Env vars (on the target machine):
 #   RB_ROBOT_PORT       — TCP listen port (default: 9000, UDP = TCP + 1)
-#   RB_ROBOT_PY         — python executable (default: python)
+#   RB_PY               — python 解释器（默认 sdk_robot venv）
 #   RB_X1PRO_SDK_URL    — SDK URL (injected into params.sdk_url)
 #
 # Env vars (locally, for SSH):
@@ -22,4 +22,4 @@ set -uo pipefail
 # Runs inside a remote tmux session (rb_robot): ssh disconnects no
 # longer kill the server; rerunning this script reattaches.
 exec ssh -t "$RB_ROBOT_SSH" \
-    "bash -lc 'cd \${RB_REPO:-\$HOME/Projects/robot-bridge} && exec bash scripts/remote_server/_tmux_run.sh rb_robot \${RB_ROBOT_PY:-\$HOME/Projects/sdk_robot/.venv/bin/python} scripts/run_robot_server.py --config configs/robot_controllers/x1pro.yaml'"
+    "bash -lc 'cd \${RB_REPO:-\$HOME/Projects/robot-bridge} && exec bash scripts/remote_server/_tmux_run.sh rb_robot \${RB_PY:-\$HOME/Projects/sdk_robot/.venv/bin/python} scripts/run_robot_server.py --config configs/robot_controllers/x1pro.yaml'"

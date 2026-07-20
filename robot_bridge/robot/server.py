@@ -1,45 +1,23 @@
 """Robot server — generic request-response server wrapping a controller.
 
-Exposes the following commands over the transport layer:
+Command dispatch: ``{"cmd": "xxx", ...}`` is served by the controller
+method ``handle_xxx(request) -> dict``; the ``handle_`` prefix is the
+whole wire surface.  ``RobotControllerBase`` provides the wrappers for
+every command (get_obs, execute, is_idle, configure, recording, teleop
+commands, ...) including the request/response marshalling, so this
+server carries no controller knowledge at all.  The only server-level
+command is ``get_log`` (recent server-process log lines).
 
-* ``{"cmd": "get_obs", "slave_state_ts": [...], "master_state_ts": [...],
-  "image_ts": [...], "wait_condition": {...}}`` -> query observations by
-  timestamp offsets.  All ``*_ts`` parameters are optional; omitted
-  fields are not included in the response.
-* ``{"cmd": "execute", "actions": dict, "blocking": bool}`` -> push
-  action sequence to the controller's execution queue.  If
-  ``blocking`` is True, waits until all queued actions have been
-  executed before returning.  Default False.
-* ``{"cmd": "is_idle"}`` -> query whether the controller has finished
-  executing all queued actions.
-* ``{"cmd": "start_recording", "episode_name": str?}`` -> start
-  recording a new episode.  Returns the episode directory path.
-* ``{"cmd": "stop_recording"}`` -> stop recording and finalize files.
-  Returns episode path, frame count, and duration.
-* ``{"cmd": "is_recording"}`` -> query whether recording is in progress.
-
-Actions is a dict of named array sequences, e.g.::
-
-    {
-        "arms": np.ndarray,  # (N, 14)
-        "head": np.ndarray,  # (N, 2)
-    }
+Commands whose underlying capability a controller does not implement
+(e.g. recording on the mock controller) raise ``NotImplementedError``,
+which is returned as an error response.
 
 The controller owns the execution thread, action queue, and recorder.
-The server is generic: it works with any ``RobotControllerBase``.
-Robot-specific logic lives in the controller, not in the server.
-
-Recording commands are delegated to the controller's ``start_recording``
-/ ``stop_recording`` / ``is_recording`` methods.  If the controller
-does not support recording (e.g. MockRobotController), those commands
-return an error.
 """
 
 
 import logging
 from typing import Any, Dict, Optional
-
-import numpy as np
 
 from robot_bridge.robot.controllers.base import RobotControllerBase
 from robot_bridge.transport import WebSocketServer
@@ -62,10 +40,7 @@ class DualServer:
 
     def shutdown(self):
         if self._controller is not None:
-            try:
-                self._controller.shutdown()
-            except Exception:
-                pass
+            self._controller.shutdown()
         if self._udp is not None:
             self._udp.shutdown()
         self._ws.shutdown()
@@ -110,9 +85,9 @@ def create_robot_server(
     """Create a robot server with the given controller.
 
     The server dispatches ``cmd`` to the controller via ``handle_{cmd}``
-    if available, otherwise falls back to calling the method directly.
-    This avoids hardcoding a command list in the server — each
-    controller defines its own supported commands.
+    — the prefix is the whole wire surface, so there is no command list
+    to keep in sync here, and plain controller methods are never
+    remotely callable.
 
     Args:
         controller: Any implementation of ``RobotControllerBase``.
@@ -120,70 +95,28 @@ def create_robot_server(
         port: WebSocket (TCP) listen port.
         udp_port: Optional UDP listen port.  If given, the server opens
             a UDP listener and forwards decoded messages to
-            ``controller.handle_udp(msg, addr)``.
+            ``controller.on_udp(msg, addr)``.
     """
 
     def handler(request: Dict[str, Any]) -> Dict[str, Any]:
         try:
             cmd = request.get("cmd")
 
-            # Built-in commands that need special handling
-            if cmd == "get_obs":
-                kwargs = {
-                    "slave_state_ts": request.get("slave_state_ts"),
-                    "master_state_ts": request.get("master_state_ts"),
-                    "image_ts": request.get("image_ts"),
-                    "image_format": request.get("image_format"),
-                    "wait_condition": request.get("wait_condition"),
-                }
-                # Optional extension — only controllers that support it
-                # (e.g. x2robot_offline) accept phase_ts.
-                if "phase_ts" in request:
-                    kwargs["phase_ts"] = request.get("phase_ts")
-                obs = controller.get_obs(**kwargs)
-                return {"status": "ok", "obs": obs}
-
-            if cmd == "execute":
-                actions = request["actions"]
-                if not isinstance(actions, dict):
-                    return {"status": "error", "message": "actions must be a dict"}
-                actions = {k: np.asarray(v, dtype=np.float32) for k, v in actions.items()}
-                blocking = bool(request.get("blocking", False))
-                controller.execute(actions, blocking=blocking)
-                return {"status": "ok", "queued": len(next(iter(actions.values())))}
-
-            if cmd == "is_idle":
-                return {"status": "ok", "idle": controller.is_idle()}
-
-            if cmd == "is_recording":
-                return {"status": "ok", "recording": controller.is_recording()}
-
+            # Server-level command (server-process log, not controller state)
             if cmd == "get_log":
                 from robot_bridge.utils.logging import get_recent_logs
                 return {"status": "ok", "lines": get_recent_logs(request.get("lines", 200))}
 
-            # Dispatch to handle_{cmd} method on the controller
+            if not isinstance(cmd, str):
+                return {"status": "error", "message": f"Unknown cmd: {cmd}"}
+
             handler_method = getattr(controller, f"handle_{cmd}", None)
-            if handler_method is not None:
-                result = handler_method(request)
-                if isinstance(result, dict) and "status" in result:
-                    return result
-                return {"status": "ok", **(result or {})}
-
-            # Fallback: call method directly (backward compat)
-            method = getattr(controller, cmd, None)
-            if method is not None and callable(method):
-                params = {k: v for k, v in request.items() if k != "cmd"}
-                result = method(**params)
-                if isinstance(result, dict) and "status" in result:
-                    return result
-                if result is None:
-                    return {"status": "ok"}
-                if isinstance(result, dict):
-                    return {"status": "ok", **result}
-                return {"status": "ok", "result": result}
-
-            return {"status": "error", "message": f"Unknown cmd: {cmd}"}
+            if handler_method is None:
+                return {"status": "error", "message": f"Unknown cmd: {cmd}"}
+            result = handler_method(request)
+            if isinstance(result, dict) and "status" in result:
+                return result
+            return {"status": "ok", **(result or {})}
 
         except NotImplementedError as e:
             return {"status": "error", "message": str(e)}
@@ -193,15 +126,14 @@ def create_robot_server(
 
     ws_server = WebSocketServer(handler, host=host, port=port)
 
-    # The base class defines handle_udp (raising NotImplementedError), so
+    # The base class defines on_udp (raising NotImplementedError), so
     # hasattr is always true — open the UDP listener only for controllers
-    # that actually override it.  E.g. the master server must NOT bind
-    # TCP+1: on a shared machine that's the scheduler's relay listen port.
-    overrides_udp = type(controller).handle_udp is not RobotControllerBase.handle_udp
-    if udp_port is not None and overrides_udp:
+    # that actually override it.  A listener that can't handle packets
+    # (e.g. on the master server) would just occupy the port and raise.
+    if udp_port is not None and controller.supports("on_udp"):
         from robot_bridge.transport import UDPServer
         udp_server = UDPServer(
-            handler=lambda packet, addr: controller.handle_udp(packet, addr),
+            handler=lambda packet, addr: controller.on_udp(packet, addr),
             host=host, port=udp_port,
         )
         return DualServer(ws_server, udp_server, controller=controller)

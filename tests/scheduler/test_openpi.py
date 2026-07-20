@@ -1,0 +1,257 @@
+"""Tests for the real-robot smp2smp scheduler.
+
+The phase is a single scalar (one phase per sample window, matching
+the openpi training pipeline) with a lock and an override epoch for
+invalidating chunks inferred from a stale phase.
+
+The e2e test uses the x2robot_offline controller as a stand-in robot
+(it implements the same action-queue/wait_condition semantics as
+x1pro), configured with master_source=last_infer so master history
+comes from executed predictions — as on the real robot.
+"""
+
+import json
+import threading
+import time
+
+import numpy as np
+import pytest
+
+from robot_bridge.policy.backends.base import PolicyBackend
+from robot_bridge.policy.server import create_policy_server
+from robot_bridge.robot.controllers.x2robot_offline import X2RobotOfflineController
+from robot_bridge.robot.server import create_robot_server
+from robot_bridge.scheduler.openpi import OpenPiScheduler
+from robot_bridge.transport import WebSocketClient
+
+# ----------------------------------------------------------------------
+# E2E with offline controller as stand-in robot
+# ----------------------------------------------------------------------
+
+SOURCE_FPS = 20.0  # == policy_hz → no fps mapping, no configure needed
+N_SOURCE = 90
+H, F, STEP = 3, 3, 1
+HORIZON, MOVE, LATENCY = 20, 15, 4
+
+KEY_STATE = {
+    "phase_dim_index": 28,
+    "base_sm2sm_dim": 28,
+    "annotation_relative_path": "anno/subtask_human.json",
+    "ordered_key_frame_specs": [["0", 0]],
+    "phase_labels": {"0": "a", "1": "b"},
+}
+
+TRAINING_PROMPTS = ["pour tea", "observe and pour tea"]
+
+
+@pytest.fixture(scope="module")
+def dataset_dir(tmp_path_factory):
+    cv2 = pytest.importorskip("cv2")
+    root = tmp_path_factory.mktemp("smp2smp_ds")
+    ep = root / "ep_0001"
+    ep.mkdir(parents=True)
+
+    frames = []
+    for i in range(N_SOURCE):
+        v = 0.1 * i
+        s = v + 1000.0
+        frames.append({
+            "follow_left_position": [s, s, s], "follow_left_rotation": [0, 0, 0],
+            "follow_left_gripper": s,
+            "follow_right_position": [s, s, s], "follow_right_rotation": [0, 0, 0],
+            "follow_right_gripper": s,
+            "master_left_position": [v, v, v], "master_left_rotation": [0, 0, 0],
+            "master_left_gripper": v,
+            "master_right_position": [v, v, v], "master_right_rotation": [0, 0, 0],
+            "master_right_gripper": v,
+        })
+    (ep / "ep_0001.json").write_text(
+        json.dumps({"fps": SOURCE_FPS, "total": N_SOURCE, "data": frames})
+    )
+    for name in ["left", "face", "right"]:
+        w = cv2.VideoWriter(
+            str(ep / f"{name}Img.mp4"), cv2.VideoWriter_fourcc(*"mp4v"),
+            SOURCE_FPS, (64, 64),
+        )
+        for i in range(N_SOURCE):
+            w.write(np.full((64, 64, 3), i % 255, dtype=np.uint8))
+        w.release()
+    return root
+
+
+class FakePhaseBackend(PolicyBackend):
+    """master pred = current master + 0.001*(j+1);
+    phase pred = current phase + 0.1*(j+1).  Records received states."""
+
+    def __init__(self):
+        self.received = []
+        self.received_prompts = []
+
+    def get_metadata(self):
+        return {
+            "mode": "sm2sm",
+            "state_history_size": H, "state_future_size": F, "state_step": STEP,
+            "slave_state_dim": 14, "action_dim": 29,
+            "action_horizon": HORIZON, "model_action_dim": 32,
+            "policy_hz": SOURCE_FPS,
+            "prompts": TRAINING_PROMPTS,
+            "key_state": KEY_STATE,
+        }
+
+    def infer(self, obs):
+        state = np.asarray(obs["state"], dtype=np.float32)
+        self.received.append(state.copy())
+        self.received_prompts.append(obs.get("prompt"))
+        cur = state[H]
+        actions = np.zeros((HORIZON, 29), dtype=np.float32)
+        for j in range(HORIZON):
+            actions[j, :14] = cur[:14]
+            actions[j, 14:28] = cur[14:28] + 0.001 * (j + 1)
+            actions[j, 28] = cur[28] + 0.1 * (j + 1)
+        return {"actions": actions}
+
+
+class FakePlainSm2SmBackend(FakePhaseBackend):
+    """sm2sm model without phase: no key_state, 28-dim actions."""
+
+    def get_metadata(self):
+        meta = super().get_metadata()
+        del meta["key_state"]
+        meta["action_dim"] = 28
+        return meta
+
+    def infer(self, obs):
+        result = super().infer(obs)
+        return {"actions": result["actions"][:, :28]}
+
+
+def test_no_phase_e2e(dataset_dir, tmp_path):
+    """Plain sm2sm checkpoint: phase column stays 0 (= padding), the
+    tracker is unused, master pipeline works as usual."""
+    port = 18770
+    controller = X2RobotOfflineController({
+        "dataset_dir": str(dataset_dir),
+        "output_dir": str(tmp_path),
+    })
+    robot_server = create_robot_server(controller, host="127.0.0.1", port=port)
+    backend = FakePlainSm2SmBackend()
+    policy_server = create_policy_server(backend, host="127.0.0.1", port=port + 1)
+    for srv in (robot_server, policy_server):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    time.sleep(0.5)
+
+    cfg_client = WebSocketClient(url=f"ws://127.0.0.1:{port}")
+    assert cfg_client.call({"cmd": "configure", "master_source": "last_infer"})["status"] == "ok"
+    cfg_client.close()
+
+    try:
+        scheduler = OpenPiScheduler(
+            policy_url=f"ws://127.0.0.1:{port + 1}",
+            robot_url=f"ws://127.0.0.1:{port}",
+            latency_step=LATENCY,
+            move_steps=MOVE,
+            control_hz=SOURCE_FPS,
+        )
+        assert scheduler._has_phase is False
+        scheduler._single_step = False
+        scheduler.run()
+    finally:
+        robot_server.shutdown()
+        policy_server.shutdown()
+
+    states = backend.received
+    assert states[0].shape == (H + 1 + F, 32)
+    # phase column untouched (= padding), master chain advances
+    for st in states:
+        assert (st[:, 28] == 0.0).all()
+    cur0_master = states[0][H, 14]
+    np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 15, atol=1e-4)
+
+
+def test_phase_e2e(dataset_dir, tmp_path):
+    port = 18760
+    controller = X2RobotOfflineController({
+        "dataset_dir": str(dataset_dir),
+        "output_dir": str(tmp_path),
+    })
+    robot_server = create_robot_server(controller, host="127.0.0.1", port=port)
+    backend = FakePhaseBackend()
+    policy_server = create_policy_server(backend, host="127.0.0.1", port=port + 1)
+    for srv in (robot_server, policy_server):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    time.sleep(0.5)
+
+    # Stand-in for the real robot: master history from executed
+    # predictions / pending queue (the scheduler does not configure —
+    # on a real robot the queue semantics are native).
+    cfg_client = WebSocketClient(url=f"ws://127.0.0.1:{port}")
+    resp = cfg_client.call({"cmd": "configure", "master_source": "last_infer"})
+    assert resp["status"] == "ok"
+    cfg_client.close()
+
+    try:
+        scheduler = OpenPiScheduler(
+            policy_url=f"ws://127.0.0.1:{port + 1}",
+            robot_url=f"ws://127.0.0.1:{port}",
+            latency_step=LATENCY,
+            move_steps=MOVE,
+            control_hz=SOURCE_FPS,  # factor 1, no interpolation
+            initial_phase=0.0,
+            image_format={"size": [32, 32], "encoding": "jpeg", "quality": 90},
+        )
+        # The scheduler always starts paused (single-step); release it
+        # for the automated run.
+        scheduler._single_step = False
+        scheduler.run()
+    finally:
+        robot_server.shutdown()
+        policy_server.shutdown()
+
+    states = backend.received
+    assert states[0].shape == (H + 1 + F, 32)
+
+    # iter0: nothing enqueued → phase all initial (0)
+    np.testing.assert_allclose(states[0][:, 28], 0.0, atol=1e-6)
+
+    # iter0 = fresh autonomous start: training-style drop-master —
+    # master := current slave on every row, all rows masked
+    np.testing.assert_allclose(states[0][:, 14], states[0][H, 0], atol=1e-6)
+    assert (states[0][:, 31] == 1.0).all()
+
+    # iter0 predictions: phase_j = 0.1*(j+1); the scalar phase advances
+    # to the step executing at the next obs (chunk index end-latency-1
+    # = 14 → 0.1*15 = 1.5), filled into every row of the window.
+    np.testing.assert_allclose(states[1][:, 28], 1.5, atol=1e-5)
+
+    # master window: controller executed 11 steps (queue drained to 4),
+    # current master = 11th executed = cur0 + 0.001*15; future from queue.
+    cur0_master = states[0][H, 14]
+    np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 15, atol=1e-4)
+    np.testing.assert_allclose(states[1][H + 3, 14], cur0_master + 0.001 * 18, atol=1e-4)
+    # future fully served from queue (min(4,3)=3) → no mask
+    assert (states[1][:, 31] == 0.0).all()
+
+    # phase/master step alignment: both echo chains advance 15 steps
+    # per chunk, so the scalar phase and the current master describe
+    # the same policy step
+    # (atol: master values sit at ~1e3 since iter0 anchors at the
+    # slave pose, so float32 rounding accumulates in the echo chain)
+    for st in states[2:4]:
+        k_phase = st[H, 28] / 0.1
+        k_master = (st[H, 14] - cur0_master) / 0.001
+        np.testing.assert_allclose(k_phase, k_master, atol=0.1)
+
+    # Default prompt = first training prompt from metadata.
+    assert backend.received_prompts[0] == TRAINING_PROMPTS[0]
+
+    # Digit-mode toggle: p switches 0-9 between phase and prompt input.
+    assert scheduler._digit_mode == "phase"
+    scheduler._toggle_digit_mode()
+    scheduler._on_digit(1)
+    assert scheduler._prompt == TRAINING_PROMPTS[1]
+    scheduler._on_digit(9)  # out of range → warn, unchanged
+    assert scheduler._prompt == TRAINING_PROMPTS[1]
+    scheduler._toggle_digit_mode()
+    scheduler._on_digit(3)  # back to phase input
+    assert scheduler._phase == 3.0
+    assert scheduler._prompt == TRAINING_PROMPTS[1]

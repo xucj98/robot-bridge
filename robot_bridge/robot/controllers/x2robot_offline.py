@@ -51,7 +51,7 @@ Context sources (configure params):
 The controller iterates through episodes sequentially; on episode end
 a pred-vs-GT plot and metrics are saved and ``metrics.json`` is
 updated.  When no episodes remain, ``get_obs`` returns
-``dataset_done``.
+``{"offline_dataset_status": "dataset_done"}``.
 
 Requires ``opencv-python`` and ``matplotlib`` (lazy-imported).
 """
@@ -562,9 +562,10 @@ class X2RobotOfflineController(RobotControllerBase):
         slave_state_ts: Optional[List[float]] = None,
         master_state_ts: Optional[List[float]] = None,
         image_ts: Optional[List[float]] = None,
-        phase_ts: Optional[List[float]] = None,
         image_format: Optional[Dict[str, Any]] = None,
         wait_condition: Optional[Dict[str, Any]] = None,
+        *,
+        phase_ts: Optional[List[float]] = None,
     ) -> Dict[str, Any]:
         """Query observations by timestamp offset (target timeline).
 
@@ -572,6 +573,11 @@ class X2RobotOfflineController(RobotControllerBase):
         current frame).  ``wait_condition {"action_queue_remaining": N}``
         drains the virtual queue down to N pending actions before
         serving (simulating the async wait on a real robot).
+
+        ``phase_ts`` is a controller-specific extension (keyword-only,
+        after the base signature): phase values on the target timeline,
+        served from GT annotation or last-infer depending on
+        ``phase_source``.
         """
         self._ensure_initialized()
 
@@ -693,3 +699,10 @@ class X2RobotOfflineController(RobotControllerBase):
 
     def homing(self):
         pass
+
+    def shutdown(self):
+        """Release the per-episode video capture handles."""
+        for cap in self._videos.values():
+            if hasattr(cap, "release"):
+                cap.release()
+        self._videos = {}

@@ -231,6 +231,26 @@ class X1ProController(RobotControllerBase):
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
+    def handle_configure(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Reject runtime ``control_hz`` changes.
+
+        ``control_hz`` is baked into ``self._dt`` and the already-spawned
+        exec worker process at init; updating only ``self.control_hz``
+        would half-apply (timestamps and the worker keep the old rate)
+        while reporting success.  Set ``control_hz`` in the robot config
+        instead.
+        """
+        hz = request.get("control_hz")
+        if hz is not None and float(hz) != self.control_hz:
+            return {
+                "status": "error",
+                "message": (
+                    f"x1pro control_hz is fixed at startup (current: "
+                    f"{self.control_hz}); set it in the robot config"
+                ),
+            }
+        return super().handle_configure(request)
+
     def get_obs(self, slave_state_ts: Optional[List[float]] = None,
                 master_state_ts: Optional[List[float]] = None,
                 image_ts: Optional[List[float]] = None,
@@ -260,6 +280,8 @@ class X1ProController(RobotControllerBase):
                 images: dict of {name: (len(image_ts), H, W, 3) uint8}
                     or dict of {name: list[bytes]} if image_format
                     specifies jpeg encoding.
+                obs_lag_ms: diagnostic — age of the observation
+                    (now - latest_ts) in milliseconds.
         """
         if wait_condition is not None:
             self._wait(wait_condition)
@@ -378,7 +400,6 @@ class X1ProController(RobotControllerBase):
             result["images"] = process_images(images, image_format)
 
         result["obs_lag_ms"] = lag_ms
-        result["stream_lags"] = stream_lags
         return result
 
     def execute(self, actions: Dict[str, np.ndarray], blocking: bool = False):
@@ -433,7 +454,7 @@ class X1ProController(RobotControllerBase):
         self._action_queue.insert(exec_ts, action)
         self._action_exec_queue.put((exec_ts, action))
 
-    def handle_udp(self, msg: dict, addr: tuple):
+    def on_udp(self, msg: dict, addr: tuple):
         """Handle a decoded UDP message from the server's UDP listener."""
         cmd = msg.get("cmd")
         if cmd in ("execute", "state"):
@@ -640,9 +661,6 @@ class X1ProController(RobotControllerBase):
 
         # Close main-process SDK connection
         if hasattr(self, "_image_robot"):
-            try:
-                self._image_robot.close()
-            except Exception:
-                pass
+            self._image_robot.close()
 
         logger.info("X1ProController shut down")

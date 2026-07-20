@@ -55,7 +55,7 @@ bash scripts/deployment/x1pro.sh --proxy robot-server
 ```bash
 export RB_REPO=$HOME/Projects/robot-bridge
 export RB_ROBOT_PORT=9946
-export RB_ROBOT_PY=$HOME/Projects/sdk_robot/.venv/bin/python
+export RB_PY=$HOME/Projects/sdk_robot/.venv/bin/python
 export RB_X1PRO_SDK_URL=x2://127.0.0.1:50051
 ```
 
@@ -107,7 +107,7 @@ grep -qxF 'source ~/.robot_bridge_env.sh' ~/.profile || echo 'source ~/.robot_br
 cat > ~/.robot_bridge_env.sh <<'EOF'
 export RB_REPO=$HOME/Projects/robot-bridge
 export RB_ROBOT_PORT=9946
-export RB_ROBOT_PY=$HOME/Projects/sdk_robot/.venv/bin/python
+export RB_PY=$HOME/Projects/sdk_robot/.venv/bin/python
 export RB_X1PRO_SDK_URL=x2://127.0.0.1:50051
 EOF
 ```
@@ -152,7 +152,7 @@ python scripts/tests/x1pro/x1pro_server_async.py \
 默认 URL 是 `ws://127.0.0.1:9946`，适合验证 robot server、SDK 控制链路和测试脚本本身。测试完成后，可以从本机把日志拉回来：
 
 ```bash
-bash scripts/rsync/pull_logs.sh robot-server
+bash scripts/utils/pull_logs.sh robot-server
 ```
 
 日志会同步到本地 `logs/robot-server/` 下。
@@ -201,7 +201,7 @@ bash scripts/deployment/x1pro_master.sh --proxy x1pro-m
 ```bash
 export RB_REPO=$HOME/Projects/robot-bridge
 export RB_ROBOT_PORT=9948
-export RB_MASTER_PY=$HOME/Projects/sdk_robot/.venv/bin/python
+export RB_PY=$HOME/Projects/sdk_robot/.venv/bin/python
 export RB_X1PRO_MASTER_SDK_URL=x2://127.0.0.1:50051
 ```
 

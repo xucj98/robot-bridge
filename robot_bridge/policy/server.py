@@ -1,10 +1,14 @@
 """Policy server — generic request-response server wrapping a backend.
 
-Receives an obs dict, calls ``backend.infer(obs)``, returns the result.
-The server is stateless and contains no business logic.
+Commands (explicit ``cmd`` required; anything else is an error):
 
-The server is generic: it works with any ``PolicyBackend``.
-Policy-specific logic lives in the backend.
+* ``{"cmd": "infer", ...obs...}`` -> ``backend.infer(obs)`` result.
+* ``{"cmd": "get_metadata"}`` -> checkpoint metadata for scheduler
+  auto-configuration.
+* ``{"cmd": "get_log", "lines": int?}`` -> recent server log lines.
+
+The server is stateless and contains no business logic; it works with
+any ``PolicyBackend``.  Policy-specific logic lives in the backend.
 """
 
 
@@ -61,16 +65,20 @@ def create_policy_server(
 
     def handler(request: Dict[str, Any]) -> Dict[str, Any]:
         try:
-            if request.get("cmd") == "get_metadata":
+            cmd = request.get("cmd")
+            if cmd == "get_metadata":
                 return {"status": "ok", "metadata": backend.get_metadata()}
-            if request.get("cmd") == "get_log":
+            if cmd == "get_log":
                 from robot_bridge.utils.logging import get_recent_logs
                 return {"status": "ok", "lines": get_recent_logs(request.get("lines", 200))}
-            result = backend.infer(request)
-            result["status"] = "ok"
-            return result
+            if cmd == "infer":
+                obs = {k: v for k, v in request.items() if k != "cmd"}
+                result = backend.infer(obs)
+                # New dict — don't mutate what the backend returned.
+                return {**result, "status": "ok"}
+            return {"status": "error", "message": f"Unknown cmd: {cmd}"}
         except Exception as e:
-            logger.exception("Inference failed")
+            logger.exception("Handler error")
             return {"status": "error", "message": str(e)}
 
     return WebSocketServer(handler, host=host, port=port)

@@ -15,11 +15,12 @@ keyboard listener lifecycle, and logging.  Subclasses implement the
 policy-specific logic: how to build the obs request, the policy input,
 and the execute request.
 
-Subclass interface::
+Subclass interface (per-iteration hooks)::
 
     def init_state(self)
         Called after transport connections are established.  Initialise
-        any internal state (queues, history, norm_stats, etc.).
+        any internal state (queues, history, norm_stats, etc.).  Also
+        re-invoked by run_iteration on an episode boundary (see below).
 
     def build_obs_request(self) -> dict
         Build the ``get_obs`` request dict specifying which timestamped
@@ -36,6 +37,28 @@ Subclass interface::
         Register key bindings on the keyboard listener.  Default does
         nothing.  Override to add interactive controls (e.g. single-step,
         recording toggle).
+
+Lifecycle hooks (override with super() to own extra resources —
+the takeover scheduler adds its UDP listener and master client)::
+
+    _startup() / _shutdown()
+        Shared runtime setup/teardown around the loop.
+
+    _loop_step() -> bool
+        One iteration plus bookkeeping (retry backoff, iteration count,
+        debug_iterations).  Mode-machine subclasses call this from
+        their own run() loop instead of duplicating it.
+
+Control-plane extension points (consumed by ControlServer)::
+
+    get_status() / control_actions() / log_clients()
+        Status snapshot, named UI actions, and remote get_log targets.
+        Extend (with super()) in subclasses.
+
+Data-source status protocol: a robot obs may carry
+``offline_dataset_status`` — ``"ep_init"`` makes run_iteration re-call
+``init_state()`` (episode boundary), ``"dataset_done"`` stops the loop.
+Only the offline controller emits it today.
 """
 
 import logging
@@ -58,6 +81,9 @@ class SchedulerBase:
         policy_url: WebSocket URL of the policy server.
         robot_url: WebSocket URL of the robot server.
         debug_iterations: Number of iterations before stopping (0 = run forever).
+        control_port: Control UI / API port (None = disabled).
+        cli_overrides: Param names given via ``--overrides params.*`` on
+            the command line; see ``resolve_param``.
     """
 
     def __init__(
@@ -66,9 +92,13 @@ class SchedulerBase:
         robot_url: str,
         debug_iterations: int = 0,
         control_port: int = None,
+        cli_overrides=(),
     ):
         self._debug_iterations = debug_iterations
         self._control_port = control_port
+        # Param names that came from --overrides on the command line —
+        # the operator's explicit one-off intent, see resolve_param.
+        self._cli_overrides = frozenset(cli_overrides or ())
         self._control_server = None
         self._iteration = 0
 
@@ -105,18 +135,39 @@ class SchedulerBase:
             logger.info("Policy metadata: %s", meta)
         return meta
 
-    def resolve_param(self, name: str, config_value, default=None):
-        """Resolve a parameter: config override > policy metadata > default.
+    def resolve_param(self, name: str, config_value):
+        """Resolve a model-structure parameter: CLI override > metadata > yaml.
 
-        Config values are explicit overrides, so they win.  Raises if
-        the parameter is nowhere to be found and no default is given.
+        The checkpoint metadata is the source of truth, so it beats a
+        (possibly stale) yaml value with a warning.  A ``--overrides``
+        value on the command line is the operator's explicit one-off
+        intent and wins over everything (logged when it conflicts with
+        metadata).  Yaml is authoritative only for sources without
+        metadata (legacy checkpoints, mock).
+
+        There is deliberately no fallback default: guessing a
+        model-structure parameter would silently feed the model a
+        wrong-shaped input — missing everywhere must fail loudly.
         """
+        meta_value = self._policy_meta.get(name)
+        if name in self._cli_overrides and config_value is not None:
+            if meta_value is not None and config_value != meta_value:
+                logger.warning(
+                    "CLI override %s=%r takes precedence over checkpoint "
+                    "metadata %r.",
+                    name, config_value, meta_value,
+                )
+            return config_value
+        if meta_value is not None:
+            if config_value is not None and config_value != meta_value:
+                logger.warning(
+                    "Config %s=%r differs from checkpoint metadata %r — "
+                    "using the metadata value (use --overrides to force).",
+                    name, config_value, meta_value,
+                )
+            return meta_value
         if config_value is not None:
             return config_value
-        if name in self._policy_meta:
-            return self._policy_meta[name]
-        if default is not None:
-            return default
         raise ValueError(
             f"Parameter {name!r} not in scheduler config and policy server "
             "provided no metadata for it."
@@ -227,12 +278,12 @@ class SchedulerBase:
         }
 
     def log_clients(self) -> Dict[str, Any]:
-        """Transport clients usable as remote ``get_log`` targets."""
-        clients = {"policy": self._policy_client, "robot": self._robot_client}
-        master = getattr(self, "_master_client", None)
-        if master is not None:
-            clients["master"] = master
-        return clients
+        """Transport clients usable as remote ``get_log`` targets.
+
+        Extend in subclass to expose extra servers (e.g. the takeover
+        scheduler adds its master client).
+        """
+        return {"policy": self._policy_client, "robot": self._robot_client}
 
     def _start_control(self):
         if self._control_port is None:
@@ -347,9 +398,10 @@ class SchedulerBase:
         # 2. Build policy input
         policy_obs = self.build_policy_obs(robot_obs)
 
-        # 3. Infer
+        # 3. Infer.  The cmd is transport protocol, not policy input —
+        # the base adds it so build_policy_obs stays a pure converter.
         t_infer = time.time()
-        policy_result = self._policy_client.call(policy_obs)
+        policy_result = self._policy_client.call({"cmd": "infer", **policy_obs})
         t_infer_end = time.time()
 
         if policy_result.get("status") != "ok":
@@ -381,49 +433,72 @@ class SchedulerBase:
         )
         return "ok"
 
-    def run(self):
-        # Start keyboard listener
+    def _startup(self):
+        """Start the shared runtime: keyboard listener and control server.
+
+        Subclasses that own extra runtime resources (UDP listeners,
+        extra clients) override this and ``_shutdown``, calling super().
+        """
         self._keyboard = KeyboardListener()
         self.setup_keyboard_handlers(self._keyboard)
         self._keyboard.start()
-
         self._start_control()
 
+    def _shutdown(self):
+        """Tear down the shared runtime and close the transport clients.
+
+        Called from ``run()``'s finally block.  Subclass overrides
+        should release their own resources first, then call super().
+        """
+        self._stop_control()
+        if self._keyboard is not None:
+            self._keyboard.stop()
+        # Stop recording if still active
+        if self._is_recording():
+            logger.info("Stopping recording before shutdown...")
+            with self._recording_lock:
+                self._recording = False
+            try:
+                resp = self._robot_client.call({"cmd": "stop_recording"})
+                logger.info("Recording stopped: %s", resp.get("episode_dir"))
+            except Exception:
+                logger.exception("Error stopping recording")
+        self._robot_client.close()
+        self._policy_client.close()
+        logger.info("Scheduler stopped.")
+
+    def _loop_step(self) -> bool:
+        """Run one iteration with the shared bookkeeping.
+
+        Handles the ``run_iteration`` result (retry backoff, skip),
+        counts iterations, and enforces ``debug_iterations``.  Shared
+        by the plain ``run()`` loop and mode-machine subclasses (the
+        takeover scheduler calls this from its autonomous branch).
+
+        Returns:
+            False when the loop should stop, True otherwise.
+        """
+        result = self.run_iteration()
+        if result == "stop":
+            return False
+        if result == "retry":
+            time.sleep(0.1)
+            return True
+        if result == "skip":
+            return True
+        self._iteration += 1
+        if self._debug_iterations > 0 and self._iteration >= self._debug_iterations:
+            logger.info("Reached %d iterations, stopping.", self._debug_iterations)
+            return False
+        return True
+
+    def run(self):
+        self._startup()
         logger.info("Starting scheduler loop")
-
         try:
-            while True:
-                result = self.run_iteration()
-                if result == "stop":
-                    break
-                if result == "retry":
-                    time.sleep(0.1)
-                    continue
-                if result == "skip":
-                    continue
-
-                self._iteration += 1
-                if self._debug_iterations > 0 and self._iteration >= self._debug_iterations:
-                    logger.info("Reached %d iterations, stopping.", self._debug_iterations)
-                    break
-
+            while self._loop_step():
+                pass
         except KeyboardInterrupt:
             logger.info("Interrupted by user.")
         finally:
-            self._stop_control()
-            # Stop keyboard listener
-            if self._keyboard is not None:
-                self._keyboard.stop()
-            # Stop recording if still active
-            if self._is_recording():
-                logger.info("Stopping recording before shutdown...")
-                with self._recording_lock:
-                    self._recording = False
-                try:
-                    resp = self._robot_client.call({"cmd": "stop_recording"})
-                    logger.info("Recording stopped: %s", resp.get("episode_dir"))
-                except Exception:
-                    logger.exception("Error stopping recording")
-            self._robot_client.close()
-            self._policy_client.close()
-            logger.info("Scheduler stopped.")
+            self._shutdown()

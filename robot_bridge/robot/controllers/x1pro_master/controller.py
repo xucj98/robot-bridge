@@ -129,13 +129,37 @@ class X1ProMasterController(RobotControllerBase):
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
-    def get_obs(self, master_state_ts=None, **kwargs) -> Dict[str, Any]:
+    def get_obs(
+        self,
+        slave_state_ts: Optional[List[float]] = None,
+        master_state_ts: Optional[List[float]] = None,
+        image_ts: Optional[List[float]] = None,
+        image_format: Optional[Dict[str, Any]] = None,
+        wait_condition: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """Query master arm state by timestamp offsets.
+
+        The master arm has no slave sensors, cameras, or action queue,
+        so only ``master_state_ts`` is served; requesting any other
+        field fails loudly instead of being silently ignored.
 
         Returns ``master_state`` as (N, 14) float32:
             [pose_l(6), gripper_l(1), pose_r(6), gripper_r(1)]
         Gripper values are raw master button travel (0-1), unmapped.
         """
+        unsupported = [
+            name
+            for name, value in (
+                ("slave_state_ts", slave_state_ts),
+                ("image_ts", image_ts),
+                ("wait_condition", wait_condition),
+            )
+            if value is not None
+        ]
+        if unsupported:
+            raise ValueError(
+                f"master controller only serves master_state_ts, got: {unsupported}"
+            )
         if master_state_ts is None:
             return {}
 
@@ -317,6 +341,7 @@ class X1ProMasterController(RobotControllerBase):
 
         target: [pose_l(6), gripper_l(1), pose_r(6), gripper_r(1)]
         """
+        robot = None
         try:
             self._set_ros2_mode_raw(_MODE_MAP["end_pose"])
 
@@ -346,13 +371,16 @@ class X1ProMasterController(RobotControllerBase):
                 logger.info("Alignment: %s arm done", arm_name)
 
             logger.info("Alignment complete")
-        except Exception as e:
-            logger.error("Alignment failed: %s", e)
+        except Exception:
+            logger.exception("Alignment failed")
         finally:
-            try:
-                robot.close()
-            except Exception:
-                pass
+            # done_event.set() must run even if close() fails, or a
+            # blocking execute() would hang until its 60s timeout.
+            if robot is not None:
+                try:
+                    robot.close()
+                except Exception:
+                    logger.exception("Alignment: failed to close SDK connection")
             done_event.set()
 
     def _move_arm_toppra(self, master_arm, target_pose: np.ndarray, arm_name: str):

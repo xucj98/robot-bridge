@@ -185,9 +185,11 @@ env_path = Path.home() / ".robot_bridge_env.sh"
 updates = {
     "RB_REPO": "\$HOME/Projects/robot-bridge",
     "RB_ROBOT_PORT": "${robot_port}",
-    "RB_ROBOT_PY": "\$HOME/Projects/sdk_robot/.venv/bin/python",
+    "RB_PY": "\$HOME/Projects/sdk_robot/.venv/bin/python",
     "RB_X1PRO_SDK_URL": "${sdk_url}",
 }
+# 本机统一用 RB_PY；旧的角色变量清掉，避免残留值覆盖 RB_PY
+legacy = {"RB_ROBOT_PY", "RB_MASTER_PY", "RB_SCHEDULER_PY", "RB_POLICY_PY"}
 
 lines = env_path.read_text().splitlines() if env_path.exists() else []
 kept = []
@@ -197,7 +199,7 @@ for line in lines:
         kept.append(line)
         continue
     name = stripped[len("export "):].split("=", 1)[0].strip()
-    if name not in updates:
+    if name not in updates and name not in legacy:
         kept.append(line)
 
 for name, value in updates.items():

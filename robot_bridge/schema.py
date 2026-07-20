@@ -40,6 +40,8 @@ def check_schema(value: Any, schema: Dict[str, Any], name: str = ""):
     elif expected_type == "bool":
         if not isinstance(value, bool):
             raise ValueError(f"{name}: expected bool, got {type(value).__name__}")
+    else:
+        raise ValueError(f"{name}: unknown schema __type__: {expected_type!r}")
 
 
 def check_dict(data: Dict[str, Any], schema: Dict[str, Any], name: str = ""):
@@ -74,7 +76,7 @@ def generate_from_schema(schema: Dict[str, Any]) -> Any:
         return 0.0
     if expected_type == "bool":
         return False
-    return None
+    raise ValueError(f"unknown schema __type__: {expected_type!r}")
 
 
 def generate_dict(schema: Dict[str, Any]) -> Dict[str, Any]:

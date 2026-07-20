@@ -9,72 +9,30 @@
 ```
 ┌──────────────────────┐       ┌─────────────┐        ┌──────────────────────┐
 │   Policy Server      │       │  Scheduler  │        │   Robot Server       │
-│   (云端 / GPU)        │       │  (边缘)     │        │   (机器人 / 设备)      │
+│   (cloud / GPU)      │       │   (edge)    │        │   (robot / device)   │
 │                      │ infer │             │  obs   │                      │
-│   policy backend     │◄──────┤             ├───────►│   robot controller   │
-│   (e.g. openpi Pi0)  │──────►│  state seq  │◄───────│   (e.g. x2robot)     │
-│                      │ action│  master_q   │ execute│                      │
-│   port 8000          │       │  interp     │        │   200Hz 本地循环      │
+│   policy backend     │◄──────┤  state seq  ├───────►│   robot controller   │
+│   (e.g. openpi Pi0)  │──────►│  interp     │◄───────│   (e.g. x1pro)       │
+│                      │ action│  phase/     │ execute│   action queue       │
+│   port 8000          │       │  prompt     │        │   100Hz exec loop    │
 │                      │       │             │        │   port 9000          │
 └──────────────────────┘       └─────────────┘        └──────────────────────┘
          ▼                                                       ▼
-         └────────── robot_bridge.transport (WebSocket) ────────┘
+         └────────── robot_bridge.transport (WebSocket) ─────────┘
 ```
 
-## 部署
+## 部署与快速开始
 
-| 位置 | 前置条件 | 安装 | 启动 |
-|------|---------|------|------|
-| **云端** (GPU 服务器) | openpi (JAX+CUDA) | `pip install -e .` | `python scripts/run_policy_server.py` |
-| **设备** (机器人) | x2robot SDK | `pip install -e .` | `python scripts/run_robot_server.py` |
-| **边缘** (任意) | 无 | `pip install -e .` | `python scripts/run_scheduler.py` |
+见 [docs/tutorials/](docs/tutorials/)：
 
-## 快速开始
+- [quick-start.md](docs/tutorials/quick-start.md) — 从零跑通三端部署 + 端到端测试
+- [policy-server.md](docs/tutorials/policy-server.md) — Policy server（openpi 环境 + `pip install -e .`）
+- [x1pro.md](docs/tutorials/x1pro.md) — 机器人侧一键部署（从臂/主臂）
 
-### 1. Policy Server（GPU 机器，openpi 环境）
+本地冒烟测试（无需机器人和 GPU）：
 
 ```bash
-cd ~/Projects/robot-bridge
-pip install -e .
-python scripts/run_policy_server.py \
-    --config configs/policy_backends/openpi.yaml \
-    --host 0.0.0.0 \
-    --port 8000 \
-    --overrides \
-        params.policy_dir=/path/to/checkpoint/
-# 训练配置从 checkpoint 的 metadata/ 自动加载；
-# 老 checkpoint（无 metadata）需额外给 params.policy_config 和 params.policy_hz
-
-```
-
-### 2. Robot Server（机器人，sdk_robot 环境）
-
-```bash
-cd ~/Projects/robot-bridge
-pip install -e .
-python scripts/run_robot_server.py \
-    --config configs/robot_controllers/x2robot.yaml \
-    --host 0.0.0.0 \
-    --port 9000 \
-    --overrides \
-        params.sdk_url=x2://<x2robot-sdk-ip>:50051
-```
-
-### 3. Scheduler（任意位置）
-
-```bash
-cd ~/Projects/robot-bridge
-pip install -e .
-python scripts/run_scheduler.py \
-    --config configs/scheduler/openpi_sm2sm_sync.yaml \
-    --policy-url ws://<policy-ip>:8000 \
-    --robot-url ws://<robot-ip>:9000
-```
-
-### 本地测试（无需机器人和 GPU）
-
-```bash
-bash scripts/tests/test_mock_e2e.sh
+bash scripts/tests/local/test_mock_e2e.sh
 ```
 
 ## 仓库结构
@@ -84,8 +42,9 @@ robot-bridge/
 ├── pyproject.toml
 ├── robot_bridge/
 │   ├── transport/
-│   │   ├── base.py                 # TransportServer, TransportClient (抽象)
-│   │   └── websocket.py            # WebSocket 实现
+│   │   ├── codec.py                # 消息契约 + msgpack 编解码（共享）
+│   │   ├── websocket.py            # request-response（RPC）一对
+│   │   └── udp.py                  # fire-and-forget 消息推送一对
 │   ├── policy/
 │   │   ├── server.py               # 通用 policy server
 │   │   └── backends/
@@ -94,33 +53,35 @@ robot-bridge/
 │   │       ├── mock.py             # Mock 后端（测试用）
 │   │       └── move.py             # 往复移动策略（测试用）
 │   ├── robot/
-│   │   ├── server.py               # 通用 robot server + ActionExecutor
+│   │   ├── server.py               # 通用 robot server（WebSocket + 可选 UDP）
 │   │   └── controllers/
 │   │       ├── base.py             # RobotControllerBase (抽象)
 │   │       ├── mock.py             # Mock 控制器（测试用）
-│   │       ├── x2robot_offline.py  # 自变量离线数据集（测试用）
-│   │       └── x1pro.py            # X1 Pro 控制器
+│   │       ├── x2robot_offline.py  # 离线数据集回放（评测用）
+│   │       ├── x1pro/              # X1 Pro 从臂（三进程：stream/exec/main）
+│   │       └── x1pro_master/       # X1 Pro 主臂（遥操作源）
 │   ├── scheduler/
-│   │   ├── base.py                 # SchedulerBase（抽象）
-│   │   ├── openpi_sm2sm_sync.py    # sm2sm 调度器（状态序列、插值）
-│   │   ├── openpi_smp2smp.py       # sm2sm+phase 真机调度器（PhaseTracker、键盘交互）
-│   │   ├── openpi_smp2smp_takeover.py # smp2smp + 接管（idle/teleop/autonomous）
-│   │   └── openpi_smp2smp_offline.py  # sm2sm+phase 离线评估调度器
+│   │   ├── base.py                 # SchedulerBase（run_iteration、control 接入）
+│   │   ├── control.py + static/    # 操作 Web UI + JSON WebSocket 控制面
+│   │   ├── openpi.py               # openpi 真机调度器（phase/prompt 按 metadata 激活）
+│   │   ├── openpi_takeover.py      # + 主臂接管（idle/teleop/autonomous）
+│   │   └── openpi_offline.py       # 数据集回放评测调度器
 │   ├── schema.py                   # schema 校验 / 生成
 │   └── config.py                   # YAML 配置加载 + CLI 覆盖
 ├── configs/
-│   ├── policy_backends/            # mock.yaml, openpi.yaml
-│   ├── robot_controllers/          # mock.yaml, x2robot.yaml
-│   └── scheduler/                  # openpi_sm2sm_sync.yaml
-├── scripts/                        # 入口脚本和测试脚本
-│   ├── run_policy_server.py
-│   ├── run_robot_server.py
-│   ├── run_scheduler.py
-│   └── tests/
-│       ├── test_mock_e2e.sh     # mock + mock（任意环境）
-│       └── test_pi0_mock_e2e.sh # Pi0 + mock（需要 openpi 环境）
-└── docs/
-    └── architecture.md
+│   ├── policy_backends/            # mock / move / openpi
+│   ├── robot_controllers/          # mock / x1pro / x1pro_master / x2robot_offline
+│   └── scheduler/                  # 各调度器一份 yaml（端口不进 config）
+├── scripts/
+│   ├── run_policy_server.py / run_robot_server.py / run_scheduler.py
+│   ├── remote_server/              # ssh + tmux 拉起远端服务
+│   ├── deployment/                 # x1pro.sh / x1pro_master.sh 一键部署
+│   ├── utils/                      # push_code.sh 同步、pull_logs.sh、reset_arm.py 等
+│   ├── launch/                     # 真机整套系统日常启动入口
+│   ├── bench/                      # 基准测试脚本
+│   └── tests/                      # local / openpi / x1pro 分级测试
+└── docs/                           # 见 docs/README.md 索引
+    ├── tutorials/  reference/  design/  bench/
 ```
 
 ## 设计要点

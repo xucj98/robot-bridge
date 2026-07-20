@@ -5,7 +5,7 @@
 # The target machine should have RB_* env vars configured in .profile.
 #
 # Env vars (on the target machine):
-#   RB_SCHEDULER_PY    — python executable (default: ~/Projects/robot-bridge/.venv/bin/python)
+#   RB_PY              — python 解释器（默认 sdk_robot venv）
 #
 # Env vars (on the local machine):
 #   RB_POLICY_URL      — policy server WebSocket URL
@@ -24,7 +24,7 @@ set -uo pipefail
 
 : "${RB_SCHEDULER_SSH:?RB_SCHEDULER_SSH is required (e.g. xr@192.168.31.118)}"
 
-CONFIG=${1:-configs/scheduler/openpi_sm2sm_async_takeover.yaml}
+CONFIG=${1:-configs/scheduler/openpi_takeover.yaml}
 
 # Runs inside a remote tmux session (rb_scheduler): ssh disconnects no
 # longer kill the scheduler; rerunning this script reattaches.  The
@@ -32,4 +32,4 @@ CONFIG=${1:-configs/scheduler/openpi_sm2sm_async_takeover.yaml}
 # The control web UI is enabled here (interactive deployment entry
 # point); port from the target machine's RB_CONTROL_PORT, default 8088.
 exec ssh -t "$RB_SCHEDULER_SSH" \
-    "bash -lc 'cd \${RB_REPO:-\$HOME/Projects/robot-bridge} && exec bash scripts/remote_server/_tmux_run.sh rb_scheduler \${RB_SCHEDULER_PY:-\$HOME/Projects/robot-bridge/.venv/bin/python} scripts/run_scheduler.py --config $CONFIG --policy-url $RB_POLICY_URL --robot-url $RB_ROBOT_URL --master-url $RB_MASTER_URL --control-port \${RB_CONTROL_PORT:-8088}'"
+    "bash -lc 'cd \${RB_REPO:-\$HOME/Projects/robot-bridge} && exec bash scripts/remote_server/_tmux_run.sh rb_scheduler \${RB_PY:-\$HOME/Projects/sdk_robot/.venv/bin/python} scripts/run_scheduler.py --config $CONFIG --policy-url $RB_POLICY_URL --robot-url $RB_ROBOT_URL --master-url $RB_MASTER_URL --control-port \${RB_CONTROL_PORT:-8088}'"

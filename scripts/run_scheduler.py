@@ -5,7 +5,7 @@ Scheduler-specific env vars are declared in the config yaml's env_map;
 UDP ports = TCP port + 1.
 
 Usage:
-    python scripts/run_scheduler.py --config configs/scheduler/openpi_sm2sm_async_takeover.yaml
+    python scripts/run_scheduler.py --config configs/scheduler/openpi_takeover.yaml
 """
 
 import argparse
@@ -39,46 +39,31 @@ def main():
     scheduler_name = config["scheduler"]
     params = config.get("params", {})
     params["control_port"] = args.control_port or None
+    # Which params came from the command line — resolve_param gives
+    # these precedence over checkpoint metadata (one-off experiments).
+    params["cli_overrides"] = frozenset(
+        item.split("=", 1)[0].removeprefix("params.")
+        for item in args.overrides
+        if item.startswith("params.")
+    )
 
-    if scheduler_name == "openpi_sm2sm_sync":
-        from robot_bridge.scheduler.openpi_sm2sm_sync import OpenPiSm2SmSyncScheduler
-        scheduler = OpenPiSm2SmSyncScheduler(
+    if scheduler_name == "openpi":
+        from robot_bridge.scheduler.openpi import OpenPiScheduler
+        scheduler = OpenPiScheduler(
             policy_url=args.policy_url,
             robot_url=args.robot_url,
             **params,
         )
-    elif scheduler_name == "openpi_sm2sm_async":
-        from robot_bridge.scheduler.openpi_sm2sm_async import OpenPiSm2SmAsyncScheduler
-        scheduler = OpenPiSm2SmAsyncScheduler(
+    elif scheduler_name == "openpi_offline":
+        from robot_bridge.scheduler.openpi_offline import OpenPiOfflineScheduler
+        scheduler = OpenPiOfflineScheduler(
             policy_url=args.policy_url,
             robot_url=args.robot_url,
             **params,
         )
-    elif scheduler_name == "openpi_smp2smp":
-        from robot_bridge.scheduler.openpi_smp2smp import OpenPiSmp2SmpScheduler
-        scheduler = OpenPiSmp2SmpScheduler(
-            policy_url=args.policy_url,
-            robot_url=args.robot_url,
-            **params,
-        )
-    elif scheduler_name == "openpi_smp2smp_offline":
-        from robot_bridge.scheduler.openpi_smp2smp_offline import OpenPiSmp2SmpOfflineScheduler
-        scheduler = OpenPiSmp2SmpOfflineScheduler(
-            policy_url=args.policy_url,
-            robot_url=args.robot_url,
-            **params,
-        )
-    elif scheduler_name == "openpi_smp2smp_takeover":
-        from robot_bridge.scheduler.openpi_smp2smp_takeover import OpenPiSmp2SmpTakeoverScheduler
-        scheduler = OpenPiSmp2SmpTakeoverScheduler(
-            policy_url=args.policy_url,
-            robot_url=args.robot_url,
-            master_url=args.master_url,
-            **params,
-        )
-    elif scheduler_name == "openpi_sm2sm_async_takeover":
-        from robot_bridge.scheduler.openpi_sm2sm_async_takeover import OpenPiSm2SmAsyncTakeoverScheduler
-        scheduler = OpenPiSm2SmAsyncTakeoverScheduler(
+    elif scheduler_name == "openpi_takeover":
+        from robot_bridge.scheduler.openpi_takeover import OpenPiTakeoverScheduler
+        scheduler = OpenPiTakeoverScheduler(
             policy_url=args.policy_url,
             robot_url=args.robot_url,
             master_url=args.master_url,

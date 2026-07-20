@@ -1,0 +1,22 @@
+scheduler: openpi
+params:
+  # state_history_size / state_future_size / state_step / policy_hz
+  # come from the policy server metadata; set here only to override.
+  #
+  # latency_step: pipeline latency in policy steps (0 = synchronous
+  # behaviour).  Adjustable at runtime with [ / ].
+  #
+  # prompt: 初始 prompt，默认取 metadata prompts 列表的第一个。
+  #
+  # Keyboard: 0-9=set phase/prompt  p=switch digit mode  l=phase lock
+  #           [/]=latency  s=single-step  Enter=next step  r=record
+  latency_step: 4
+  move_steps: 15
+  control_hz: 100.0
+  initial_phase: 0.0
+  # image size 不要写死：按训练 LeRobot 分辨率逐相机拉伸（复现转换时的
+  # 非等比 resize），由 checkpoint metadata 的 image_resolutions 提供。
+  image_format:
+    encoding: jpeg
+    quality: 90
+  debug_iterations: 0

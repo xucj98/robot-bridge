@@ -12,10 +12,12 @@ common base class:
     join as their own concrete pairs; media streams carry video
     tracks, not messages, and share nothing here.
 
-There is deliberately no abstract base: implementations are swapped by
-duck typing (anything with ``call``/``close`` is an RPC client).  What
-the first two patterns *do* share is the message contract and the
-codec below.
+There is currently no abstract base — each pattern has a single
+implementation, so there is nothing to constrain; implementations are
+swapped by duck typing (anything with ``call``/``close`` is an RPC
+client).  When a pattern gains a second implementation (e.g. MQTT
+push), extract its interface then.  What the first two patterns *do*
+share is the message contract and the codec below.
 
 
 Data contract

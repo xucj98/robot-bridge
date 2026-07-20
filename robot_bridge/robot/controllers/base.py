@@ -7,8 +7,21 @@ dataset replay) implement this interface.
 The server (``robot_bridge.robot.server``) is generic and works with
 any controller that implements ``RobotControllerBase``.
 
+Wire surface:  a remote command ``{"cmd": "xxx", ...}`` is served by
+the method ``handle_xxx(request) -> dict``.  The ``handle_`` prefix is
+the *only* thing that makes a method remotely callable — plain methods
+(``get_obs``, ``execute``, ``shutdown``, ...) are in-process API and
+never exposed.  The base class provides ``handle_`` wrappers for every
+command, including the request/response marshalling (ndarray
+conversion, response wrapping); controllers normally override the
+plain methods only.  Optional capabilities raise ``NotImplementedError``
+from the plain method; the server converts that into an error response.
+
 The observation and action formats are not fixed by this interface —
 they are a contract between the scheduler and the controller.
+Controllers may accept extra ``get_obs`` query parameters (e.g.
+``phase_ts`` on the offline controller) as keyword-only params after
+the base ones; unknown request keys fail loudly with a ``TypeError``.
 
 Observation (timestamped query)::
 
@@ -127,6 +140,79 @@ class RobotControllerBase:
         if "control_hz" in config:
             self.control_hz = config["control_hz"]
 
+    def supports(self, name: str) -> bool:
+        """True if this controller overrides the base method *name*.
+
+        The base defines every method (so the wire surface is
+        enumerable), which makes ``hasattr`` always true — overriding
+        is what marks a capability as actually implemented.  Used e.g.
+        by the server to open a UDP listener only for controllers that
+        implement ``on_udp``.
+        """
+        return getattr(type(self), name, None) is not getattr(
+            RobotControllerBase, name, None
+        )
+
+    # ------------------------------------------------------------------
+    # Wire surface — handle_{cmd}(request) -> response dict
+    #
+    # These wrappers own the request/response marshalling so the server
+    # stays generic and controllers only implement the plain methods.
+    # ------------------------------------------------------------------
+    def handle_get_obs(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Serve ``{"cmd": "get_obs", ...}``.
+
+        All request keys except ``cmd`` are forwarded as ``get_obs``
+        keyword arguments, so controller-specific extensions (e.g.
+        ``phase_ts``) need no server support and a mistyped parameter
+        fails loudly instead of being silently dropped.
+        """
+        kwargs = {k: v for k, v in request.items() if k != "cmd"}
+        return {"status": "ok", "obs": self.get_obs(**kwargs)}
+
+    def handle_execute(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Serve ``{"cmd": "execute", "actions": dict, "blocking": bool}``."""
+        actions = request["actions"]
+        if not isinstance(actions, dict):
+            return {"status": "error", "message": "actions must be a dict"}
+        actions = {k: np.asarray(v, dtype=np.float32) for k, v in actions.items()}
+        self.execute(actions, blocking=bool(request.get("blocking", False)))
+        return {"status": "ok", "queued": len(next(iter(actions.values())))}
+
+    def handle_is_idle(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        return {"status": "ok", "idle": self.is_idle()}
+
+    def handle_homing(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        self.homing()
+        return {"status": "ok"}
+
+    def handle_start_recording(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        episode_dir = self.start_recording(
+            episode_name=request.get("episode_name"),
+            record_dir=request.get("record_dir"),
+        )
+        return {"status": "ok", "episode_dir": episode_dir}
+
+    def handle_stop_recording(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        return {"status": "ok", **self.stop_recording()}
+
+    def handle_is_recording(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        return {"status": "ok", "recording": self.is_recording()}
+
+    def handle_set_mode(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        self.set_mode(request["mode"])
+        return {"status": "ok", "mode": request["mode"]}
+
+    def handle_start_state_push(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        self.start_state_push(
+            request["addr"], int(request["port"]), float(request.get("hz", 100.0))
+        )
+        return {"status": "ok"}
+
+    def handle_stop_state_push(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        self.stop_state_push()
+        return {"status": "ok"}
+
     def handle_configure(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """Apply runtime configuration pushed by the scheduler.
 
@@ -228,7 +314,16 @@ class RobotControllerBase:
         return False
 
     def homing(self):
+        """Move the robot to its home/reset pose (blocking)."""
         raise NotImplementedError
+
+    def shutdown(self):
+        """Release resources (worker processes, streams, file handles).
+
+        Called by the server on shutdown.  The default implementation
+        does nothing; controllers that own threads, processes, or open
+        handles must override it.
+        """
 
     # ------------------------------------------------------------------
     # Optional methods for teleop / master arm support
@@ -256,12 +351,16 @@ class RobotControllerBase:
         """
         raise NotImplementedError("This controller does not support push_action")
 
-    def handle_udp(self, msg: dict, addr: tuple):
-        """Handle a decoded UDP message (server dispatch).
+    def on_udp(self, msg: dict, addr: tuple):
+        """Callback for a decoded UDP datagram (push stream, no response).
+
+        Deliberately not ``handle_``-prefixed: that prefix is the WS
+        command surface (request -> response dict); this is a stream
+        sink the server subscribes to the UDP listener.
 
         The default implementation raises ``NotImplementedError``.
         """
-        raise NotImplementedError("This controller does not support handle_udp")
+        raise NotImplementedError("This controller does not support on_udp")
 
     def start_state_push(self, addr: str, port: int, hz: float = 100.0):
         """Start pushing state to a remote UDP address.

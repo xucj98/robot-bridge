@@ -1,99 +1,52 @@
-1. install robot bridge on policy server (openpi)
-    ssh -A policy-server
-    mkdir -p ~/Projects
+# 快速开始：从零跑通三端部署
 
-    # install openpi [remote]
-    cd ~/Projects
-    git clone openpi
-    cd openpi
-    install openpi 
-        install uv
-        uv sync ...
-    uv pip install pip
-    
-    # install robot-bridge [remote]
-    cd ~/Projects
-    git clone robot-bridge
-    cd robot-bridge
-    source ~/Projects/openpi/.venv/bin/activate
-    pip install -e .
+> 目标：在 policy 机（GPU）、从臂机、主臂机上装好 robot-bridge，在本机
+> 一条命令跑起端到端接管测试。机器人侧细节见 [x1pro.md](x1pro.md)。
 
-2. set env var on policy server
+约定：所有机器的 `RB_*` 环境变量写在各自的 `~/.robot_bridge_env.sh`
+（由 `~/.bashrc` 和 `~/.profile` source）；`run_*.sh` 脚本从本机 ssh 到
+目标机器、在远端 tmux 会话中启动服务。
 
-    ssh policy-server
+## 1. Policy server（GPU 机器）
 
-    # set env vars [remote]
-    echo "source ~/.robot_bridge_env.sh" >> ~/.bashrc
-    echo "source ~/.robot_bridge_env.sh" >> ~/.profile
-    
-    echo "export RB_REPO=\$HOME/Projects/robot-bridge" >> ~/.robot_bridge_env.sh
-    echo "export RB_OPENPI_POLICY_DIR=<policy-dir>" >> ~/.robot_bridge_env.sh
-    # 老 checkpoint（无 metadata/ 目录）才需要:
-    # echo "export RB_OPENPI_POLICY_CONFIG=<config-name>" >> ~/.robot_bridge_env.sh
-    echo "export RB_POLICY_PORT=8946" >> ~/.robot_bridge_env.sh
-    
-3. run policy server 
-    # [local]
-    bash scripts/remote_server/run_policy_server.sh
-    
-    ---
-    # First run will download .cache/openpi/big_vision/paligemma_tokenizer.model 
-    # Until WebSocket server listening on 0.0.0.0:8946
+按 [policy-server.md](policy-server.md) 部署：装好 openpi 环境 →
+robot-bridge `pip install -e .` 进同一 venv → 配 `RB_OPENPI_POLICY_DIR` /
+`RB_POLICY_PORT` → 本机 `bash scripts/remote_server/run_policy_server.sh`
+启动。该文档也包含不动真机的离线数据集验证方法。
 
-4. offline dataset test
-    ssh robot-server
+## 2. 从臂与主臂（自动部署）
 
-    # set env & run [remote]
-    echo "export RB_X2ROBOT_OFFLINE_DATASET_DIR=<dataset-dir>" >> ~/.robot_bridge_env.sh
+本机执行（细节与代理配置见 [x1pro.md](x1pro.md)）：
 
-    cd ~/Projects/robot-bridge
-    bash scripts/tests/openpi/test_pi0_offline_e2e.sh
-    
-    ---
-    # Test result will be written in logs/
+```bash
+bash scripts/deployment/x1pro.sh <robot-ssh>            # 从臂，写 RB_ROBOT_PORT=9946
+bash scripts/deployment/x1pro_master.sh <master-ssh>    # 主臂，写 RB_ROBOT_PORT=9948
+# 机器不能直连 GitHub 时加 --proxy（本机需有 SOCKS 代理）
+```
 
+注意：**不要在主臂机上跑 x1pro.sh**——两个脚本写的 `RB_ROBOT_PORT` 不同
+（master 也是 robot，每台机器一份 `RB_ROBOT_PORT`）。
 
-5. install robot bridge on robot
-    # [local]
-    bash scripts/deployment/x1pro.sh robot-server
-    # If the robot cannot access GitHub directly:
-    bash scripts/deployment/x1pro.sh --proxy 172.27.240.1:7897 robot-server
+## 3. 本机环境变量
 
-    # or manually:
-    # If ssh-agent is already configured, this is enough:
-    ssh -A robot-server
+```bash
+export RB_POLICY_SSH=<policy-ssh>   RB_POLICY_URL=ws://<policy-ip>:8946
+export RB_ROBOT_SSH=<robot-ssh>     RB_ROBOT_URL=ws://<robot-ip>:9946
+export RB_MASTER_SSH=<master-ssh>   RB_MASTER_URL=ws://<master-ip>:9948
+export RB_SCHEDULER_SSH=<scheduler-ssh>
+```
 
-    # Otherwise, start a task-local agent first, then ssh -A:
-    eval "$(ssh-agent -s)"
-    ssh-add ~/.ssh/id_ed25519
-    ssh -A robot-server
+之后代码改动用 `bash scripts/utils/push_code.sh auto` 同步到所有机器。
 
-    # install [remote]
-    sudo apt-get update
-    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y python3.12-venv curl
+## 4. 端到端启动
 
-    cd ~/Projects
-    git clone --depth 1 git@github.com:xucj98/robot-bridge.git
-    git clone --depth 1 git@github.com:X-Square-Robot/sdk_robot.git
+```bash
+bash scripts/launch/x1pro_takeover.sh
+```
 
-    cd ~/Projects/sdk_robot
-    python3 -m venv .venv --prompt sdk_robot
-    .venv/bin/python -m pip install --upgrade pip
-    curl -L -o /tmp/x2robot-1.0.9-py3-none-any.whl https://github.com/X-Square-Robot/sdk_robot/releases/download/v1.0.9/x2robot-1.0.9-py3-none-any.whl
-    .venv/bin/python -m pip install /tmp/x2robot-1.0.9-py3-none-any.whl
+会在本机 tmux 里开 4 个 pane，分别拉起 policy / 从臂 / 主臂 / scheduler。
+操作界面（数据采集员用）：浏览器打开 `http://<scheduler-ip>:8088/`，
+功能与快捷键见 [scheduler-control-ui.md](../reference/scheduler-control-ui.md)。
 
-    cd ~/Projects/robot-bridge
-    ~/Projects/sdk_robot/.venv/bin/python -m pip install -e .
-
-    # set env var [remote]
-    touch ~/.robot_bridge_env.sh
-    grep -qxF 'source ~/.robot_bridge_env.sh' ~/.bashrc || echo 'source ~/.robot_bridge_env.sh' >> ~/.bashrc
-    grep -qxF 'source ~/.robot_bridge_env.sh' ~/.profile || echo 'source ~/.robot_bridge_env.sh' >> ~/.profile
-
-    echo "export RB_REPO=\$HOME/Projects/robot-bridge" >> ~/.robot_bridge_env.sh
-    echo "export RB_ROBOT_PORT=9946" >> ~/.robot_bridge_env.sh
-    echo "export RB_ROBOT_PY=\$HOME/Projects/sdk_robot/.venv/bin/python" >> ~/.robot_bridge_env.sh
-    echo "export RB_X1PRO_SDK_URL=x2://127.0.0.1:50051" >> ~/.robot_bridge_env.sh
-
-    # [local, after exiting remote ssh]
-    ssh-agent -k
+停止：`tmux kill-session -t takeover_e2e`（远端服务在各自 tmux 会话里，
+重跑 `run_*.sh` 即 reattach，Ctrl-C 停止）。

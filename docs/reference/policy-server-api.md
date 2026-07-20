@@ -1,0 +1,161 @@
+# Policy Server 接口文档
+
+> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+
+## 概述
+
+Policy Server 运行在 GPU 机器上，加载 VLA 策略模型，提供推理服务。客户端通过 WebSocket 发送观测 dict，服务端返回预测动作 dict。
+
+- **地址**：`ws://<host>:<port>`（默认 `ws://0.0.0.0:8000`）
+- **协议**：WebSocket，同步请求-响应
+- **序列化**：msgpack，支持 numpy ndarray、bytes、str、int/float/bool、None、list、dict
+
+## 通用接口
+
+三个命令：`infer`（推理）、`get_metadata`、`get_log`。所有请求都带 `"cmd"`
+字段，未知/缺失的 cmd 返回错误。
+
+### `infer` — 推理
+
+除 `cmd` 外的字段作为观测 dict 传给 backend；具体字段（图像名称、state 维度、
+actions 形状等）取决于后端实例，见下方各 backend 定义。
+
+```python
+{
+    "cmd": "infer",
+    "images": {<name>: np.ndarray, ...},   # (H, W, 3) uint8, RGB
+    "prompt": str,
+    "state":  np.ndarray,
+    ...
+}
+```
+
+### 响应（成功）
+
+```python
+{
+    "status": "ok",
+    "policy_timing": dict,
+    "actions": np.ndarray,
+}
+```
+
+### 响应（失败）
+
+```python
+{
+    "status": "error",
+    "message": str
+}
+```
+
+### `get_log` — 查询最近日志
+
+**请求**：`{"cmd": "get_log", "lines": 200}`
+
+**响应**：`{"status": "ok", "lines": [str, ...]}`
+
+返回进程内环形缓冲（最近 2000 行）中的最后 N 行格式化日志。robot server 支持同名命令。
+scheduler 的 control UI 通过此命令远程查看各 server 日志。
+
+### `get_metadata` — 查询训练时元数据
+
+**请求**：`{"cmd": "get_metadata"}`
+
+**响应**：`{"status": "ok", "metadata": {...}}`
+
+metadata 内容取决于 backend；openpi backend 从 checkpoint 的 `metadata/` 目录读取，
+字段缺失时省略（scheduler 侧按 CLI `--overrides` > metadata > config yaml 解析，
+没有兜底默认值，见 [architecture.md](../design/architecture.md)）：
+
+```python
+{
+    "mode": "sm2sm",                  # x2robot policy mode
+    "state_history_size": 3,          # state 序列布局
+    "state_future_size": 3,
+    "state_step": 1,
+    "slave_state_dim": 14,
+    "action_dim": 29,                 # 数据 action 维度（含 phase 时 = 28 + 1）
+    "action_horizon": 30,             # 模型预测步数
+    "model_action_dim": 32,           # 模型 state/action 宽度
+    "policy_hz": 15.0,                # 训练数据集帧率
+    "image_resolutions": {            # 各相机训练 LeRobot 分辨率 [H, W]，
+        "face_view": [240, 320],      # 转换时为非等比拉伸，scheduler 需在
+        "left_wrist_view": [240, 320],  # 推理时复现同样的拉伸
+        "right_wrist_view": [240, 320],
+    },
+    "prompts": [                      # 训练集中出现过的 prompt（去重，按首次
+        "Use the right arm ...",      # 出现排序）；scheduler 键盘 0-9 按此索引
+        "Move the left arm ...",      # 选择。无 prompt 模型时省略
+    ],
+    "key_state": {...},               # phase 标注 spec（无 phase 模型时省略）
+}
+```
+
+---
+
+## Backend 实例
+
+### Mock
+
+用于无 GPU / 无模型环境下的端到端测试。根据配置的 schema 校验输入，并按输出
+schema **生成**响应（内容完全由 config 定义，默认零填充，见
+`robot_bridge/schema.py` 的 `generate_dict`）。
+
+**请求**：
+
+```python
+{
+    "images": {
+        "face_view":        np.ndarray,  # (224, 224, 3) uint8, RGB
+        "left_wrist_view":  np.ndarray,  # (224, 224, 3) uint8, RGB
+        "right_wrist_view": np.ndarray,  # (224, 224, 3) uint8, RGB
+    },
+    "state":  np.ndarray,  # (seq_len, 32) float32
+    "prompt": str,
+}
+```
+
+**响应**：
+
+```python
+{
+    "actions": np.ndarray,  # (30, 28) float32，零填充
+}
+```
+
+### Move（右臂上下振荡）
+
+无模型的真机联调 backend（`configs/policy_backends/move.yaml`）：读取 state 中的
+右臂当前位姿，在 z=`z_low`/`z_high` 之间选较远目标，以 `speed` 匀速输出
+(`chunk_size`, 28) 的动作块（0:14 镜像当前 slave，14:28 为指令）。用于不加载
+模型的情况下验证 scheduler → robot 执行链路。参数：`z_low`/`z_high`/`speed`/
+`policy_hz`/`chunk_size`。
+
+### OpenPI（pick_sm2sm）
+
+加载 openpi Pi0 checkpoint，执行真实推理。
+
+**请求**：
+
+```python
+{
+    "images": {
+        "left_wrist_view":  np.ndarray,  # (H, W, 3) uint8, RGB
+        "face_view":        np.ndarray,  # (H, W, 3) uint8, RGB
+        "right_wrist_view": np.ndarray,  # (H, W, 3) uint8, RGB
+    },
+    "prompt": str,
+    "state":  np.ndarray,  # (seq_len, 32) float32
+}
+```
+
+**响应**：
+
+```python
+{
+    "actions":       np.ndarray,  # (30, 28) float32
+    "policy_timing": dict,        # 推理耗时信息，可能为 {}
+}
+```
+
