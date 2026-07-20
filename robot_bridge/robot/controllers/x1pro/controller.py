@@ -231,6 +231,20 @@ class X1ProController(RobotControllerBase):
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
+    def handle_clear_actions(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop all queued actions immediately.
+
+        Used by takeover schedulers to cut autonomous→teleop latency:
+        instead of waiting ~chunk_size/control_hz for the queue to
+        drain naturally, clear it in one shot.  The robot stops at its
+        current pose (last commanded target); the exec worker keeps
+        running and picks up the next action (from VR teleop) as soon
+        as it arrives.
+        """
+        self._action_queue.clear()
+        logger.info("Action queue cleared (handle_clear_actions)")
+        return {"status": "ok"}
+
     def handle_configure(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """Reject runtime ``control_hz`` changes.
 

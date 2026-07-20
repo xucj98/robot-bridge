@@ -154,22 +154,21 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
         logger.info("Mode: %s → %s", old, mode)
 
     def _drain_action_queue(self):
-        """Block until the slave's action queue is empty (clean handoff).
+        """Clear the slave's action queue immediately (no wait).
 
-        Uses ``get_obs`` with ``wait_condition`` so the controller waits until
-        all queued policy actions have executed before returning.  This
-        prevents VR commands from piling on top of unexecuted policy actions.
+        Previously waited for queued policy actions to drain naturally
+        (``wait_condition action_queue_remaining=0``), which added
+        ~chunk_size/control_hz latency on autonomous→vr_teleop switch
+        (typically ~200ms for a 20-action chunk at 100Hz).  Now we drop
+        them in one shot: the robot holds its current pose (last
+        commanded target) and VR commands take over instantly.
         """
-        logger.info("Draining slave action queue (autonomous → %s)...", self._pending_mode)
+        logger.info("Clearing slave action queue (autonomous → %s)...", self._pending_mode)
         try:
-            self._robot_client.call({
-                "cmd": "get_obs",
-                "slave_state_ts": [0.0],
-                "wait_condition": {"action_queue_remaining": 0},
-            })
-            logger.info("Action queue drained.")
+            self._robot_client.call({"cmd": "clear_actions"})
+            logger.info("Action queue cleared.")
         except Exception as e:
-            logger.warning("Drain failed (continuing anyway): %s", e)
+            logger.warning("Clear failed (continuing anyway): %s", e)
 
     # ------------------------------------------------------------------
     # VR → master mapping (shared with vr_x1pro_teleop)

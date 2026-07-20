@@ -182,6 +182,18 @@ class RobotControllerBase:
     def handle_is_idle(self, request: Dict[str, Any]) -> Dict[str, Any]:
         return {"status": "ok", "idle": self.is_idle()}
 
+    def handle_clear_actions(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Serve ``{"cmd": "clear_actions"}``.
+
+        Drop all queued actions immediately.  Default implementation is
+        a no-op (controllers without an action queue have nothing to clear).
+        Controllers with an action queue (e.g. x1pro) override this to
+        drop pending actions so a takeover scheduler can cut
+        autonomous→teleop latency from ~chunk_size/control_hz (typically
+        ~200ms for a 20-action chunk at 100Hz) down to a single RPC round-trip.
+        """
+        return {"status": "ok"}
+
     def handle_homing(self, request: Dict[str, Any]) -> Dict[str, Any]:
         self.homing()
         return {"status": "ok"}
