@@ -45,6 +45,9 @@ from typing import Any, Dict, Tuple
 import numpy as np
 from scipy.spatial.transform import Rotation as Rot
 
+from urllib.parse import urlparse
+
+from robot_bridge.transport.udp import UDPClient
 from robot_bridge.transport.websocket import WebSocketClient
 from robot_bridge.utils.keyboard import KeyboardListener
 
@@ -94,6 +97,13 @@ class VrX1ProTeleop:
     ):
         self._vr = WebSocketClient(url=vr_url)
         self._robot = WebSocketClient(url=robot_url)
+        # UDP fire-and-forget for execute: cuts per-iteration latency from
+        # ~3×WebSocket RTT (15-50ms) to ~1×UDP send (~1ms).  Robot server
+        # listens on robot_url's port + 1 (see run_robot_server.py).
+        _parsed = urlparse(robot_url)
+        self._robot_host = _parsed.hostname or "127.0.0.1"
+        self._robot_udp_port = (_parsed.port or 9946) + 1
+        self._udp = UDPClient()
         self._scale = float(scale)
         self._dt = 1.0 / float(rate)
 
@@ -400,11 +410,14 @@ class VrX1ProTeleop:
                 with self._lock:
                     actions = self._build_action(vr, slave_row)  # (1, 14)
                 try:
-                    self._robot.call({
-                        "cmd": "execute",
-                        "actions": {"arms": actions},
-                        "blocking": False,
-                    })
+                    # UDP fire-and-forget: no response, no ack, ~1ms.
+                    # Robot server's on_udp pushes actions into the exec
+                    # queue tagged with master_ts for delay compensation.
+                    self._udp.send(
+                        self._robot_host, self._robot_udp_port,
+                        {"cmd": "execute", "ts": time.time(),
+                         "action": actions[0].tolist()},
+                    )
                 except Exception:
                     logger.exception("execute failed")
 
@@ -436,6 +449,7 @@ class VrX1ProTeleop:
             self._keyboard.stop()
         self._vr.close()
         self._robot.close()
+        self._udp.close()
         logger.info("Teleop stopped after %d commands.", cmd_count)
 
 
