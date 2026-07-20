@@ -83,10 +83,10 @@ ROT_EMA_ALPHA = 0.5
 # Prevents the arm from snapping to a far target when the operator flicks
 # the controller — the arm ramps up smoothly instead of jumping.
 # Per-frame caps = max_speed / CONTROL_RATE_HZ.
-MAX_POS_SPEED = 0.5          # 0.5 m/s — max end-effector linear speed
-MAX_ROT_SPEED = 1.5          # 1.5 rad/s (~86 deg/s) — max angular speed
-MAX_POS_ACCEL = 2.0          # 2.0 m/s^2 — max linear acceleration
-MAX_ROT_ACCEL = 6.0          # 6.0 rad/s^2 — max angular acceleration
+MAX_POS_SPEED = 5.0           # 5.0 m/s — max end-effector linear speed
+MAX_ROT_SPEED = 15.0          # 15.0 rad/s — max angular speed
+MAX_POS_ACCEL = 20.0          # 20.0 m/s^2 — max linear acceleration
+MAX_ROT_ACCEL = 60.0          # 60.0 rad/s^2 — max angular acceleration
 
 _ARM_SIDES = ("left", "right")
 
