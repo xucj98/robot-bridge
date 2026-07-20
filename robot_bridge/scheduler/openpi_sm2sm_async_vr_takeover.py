@@ -133,11 +133,13 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
         for btn, mode in BUTTON_MODES.items():
             pressed = bool(vr.get(btn, False))
             if pressed and not self._prev_buttons[btn]:
+                logger.info("[latency] button %s pressed at %.6f", btn, time.time())
                 self._set_pending(mode)
             self._prev_buttons[btn] = pressed
 
         pressed = bool(vr.get(RECORD_BUTTON, False))
         if pressed and not self._prev_buttons[RECORD_BUTTON]:
+            logger.info("[latency] button %s pressed at %.6f", RECORD_BUTTON, time.time())
             self._toggle_recording()
         self._prev_buttons[RECORD_BUTTON] = pressed
 
@@ -151,13 +153,20 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
     # ------------------------------------------------------------------
     def _transition_to(self, mode: str):
         old = self._mode
+        t_start = time.time()
+        logger.info("[latency] _transition_to start at %.6f (from %s → %s)", t_start, old, mode)
         if old == "vr_teleop":
             self._deactivate_all()
         if old == "autonomous":
+            t_drain_start = time.time()
             self._drain_action_queue()
+            t_drain_end = time.time()
+            logger.info("[latency] _drain_action_queue took %.4fs", t_drain_end - t_drain_start)
         self._mode = mode
         if mode == "autonomous":
             self.init_state()  # reset async state (_first_iter=True, etc.)
+        t_end = time.time()
+        logger.info("[latency] _transition_to done at %.6f (total %.4fs)", t_end, t_end - t_start)
         logger.info("Mode: %s → %s", old, mode)
 
     def _drain_action_queue(self):
