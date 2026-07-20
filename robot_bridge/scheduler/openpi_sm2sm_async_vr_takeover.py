@@ -147,6 +147,12 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
         if self._pending_mode != mode:
             self._pending_mode = mode
             logger.info("Pending mode: %s → %s (next iteration)", self._mode, mode)
+            # Immediate transition: don't wait for the next iteration boundary.
+            # This lets the operator cut off a long autonomous_step (policy
+            # inference can take 50-100ms) the instant a button is pressed.
+            if self._pending_mode != self._mode:
+                self._transition_to(self._pending_mode)
+                self._pending_mode = None
 
     # ------------------------------------------------------------------
     # Mode transitions
