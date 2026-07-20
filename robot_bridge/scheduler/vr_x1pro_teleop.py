@@ -79,6 +79,15 @@ ROT_DEAD_ZONE = 0.02         # ~1.1deg — sub-threshold rotation deltas are zer
 POS_EMA_ALPHA = 0.5          # 0..1; higher = less smoothing, less lag
 ROT_EMA_ALPHA = 0.5
 
+# Velocity / acceleration limits (applied per frame at CONTROL_RATE_HZ).
+# Prevents the arm from snapping to a far target when the operator flicks
+# the controller — the arm ramps up smoothly instead of jumping.
+# Per-frame caps = max_speed / CONTROL_RATE_HZ.
+MAX_POS_SPEED = 0.5          # 0.5 m/s — max end-effector linear speed
+MAX_ROT_SPEED = 1.5          # 1.5 rad/s (~86 deg/s) — max angular speed
+MAX_POS_ACCEL = 2.0          # 2.0 m/s^2 — max linear acceleration
+MAX_ROT_ACCEL = 6.0          # 6.0 rad/s^2 — max angular acceleration
+
 _ARM_SIDES = ("left", "right")
 
 
@@ -127,6 +136,12 @@ class VrX1ProTeleop:
         # EMA smoothing state (per arm).  Reset on (re)activation.
         self._smoothed_pos = {s: None for s in _ARM_SIDES}
         self._smoothed_rpy = {s: None for s in _ARM_SIDES}
+
+        # Previous frame's delivered target (for acceleration limiting).
+        # Reset on (re)activation so the first frame after activation is
+        # delivered as-is (no ramp from a stale previous target).
+        self._prev_target_pos = {s: None for s in _ARM_SIDES}
+        self._prev_target_rpy = {s: None for s in _ARM_SIDES}
 
         self._lock = threading.Lock()
 
@@ -181,9 +196,12 @@ class VrX1ProTeleop:
             ctrl_pos, ctrl_rot = self._vr_controller_world(vr, side)
             self._ref_ctrl_pos[side] = ctrl_pos
             self._ref_ctrl_rot[side] = ctrl_rot
-            # Reset EMA state so the first target is delivered as-is.
+            # Reset EMA + accel-limiter state so the first target is
+            # delivered as-is (no ramp from stale state).
             self._smoothed_pos[side] = None
             self._smoothed_rpy[side] = None
+            self._prev_target_pos[side] = None
+            self._prev_target_rpy[side] = None
             self._active[side] = True
             logger.info("%s arm activated. end_pos=%s", side, cur_pos.round(4))
         elif not active and self._active[side]:
@@ -193,6 +211,8 @@ class VrX1ProTeleop:
             self._ref_ctrl_rot[side] = None
             self._smoothed_pos[side] = None
             self._smoothed_rpy[side] = None
+            self._prev_target_pos[side] = None
+            self._prev_target_rpy[side] = None
             self._active[side] = False
             logger.info("%s arm deactivated.", side)
 
@@ -235,6 +255,40 @@ class VrX1ProTeleop:
                     + (1.0 - ROT_EMA_ALPHA) * self._smoothed_rpy[side]
                 )
             target_rpy = self._smoothed_rpy[side]
+
+            # Velocity limit: cap |target - current| per frame so the arm
+            # can't jump more than max_speed * dt in one step.  This is the
+            # last-resort safety against "flick" motions that survived the
+            # dead zone + EMA.
+            pos_speed_cap = MAX_POS_SPEED / CONTROL_RATE_HZ
+            rot_speed_cap = MAX_ROT_SPEED / CONTROL_RATE_HZ
+            pos_err = target_pos - cur_pos
+            pos_err_norm = float(np.linalg.norm(pos_err))
+            if pos_err_norm > pos_speed_cap:
+                target_pos = cur_pos + pos_err * (pos_speed_cap / pos_err_norm)
+            rot_err = target_rpy - cur_rpy
+            rot_err_norm = float(np.linalg.norm(rot_err))
+            if rot_err_norm > rot_speed_cap:
+                target_rpy = cur_rpy + rot_err * (rot_speed_cap / rot_err_norm)
+
+            # Acceleration limit: cap |target - prev_target| per frame so
+            # the *rate of change* of the commanded target is bounded.
+            # Prevents the EMA-smoothed target from still snapping when
+            # the operator reverses direction quickly.
+            pos_accel_cap = MAX_POS_ACCEL / (CONTROL_RATE_HZ ** 2)
+            rot_accel_cap = MAX_ROT_ACCEL / (CONTROL_RATE_HZ ** 2)
+            if self._prev_target_pos[side] is not None:
+                pos_step = target_pos - self._prev_target_pos[side]
+                pos_step_norm = float(np.linalg.norm(pos_step))
+                if pos_step_norm > pos_accel_cap:
+                    target_pos = self._prev_target_pos[side] + pos_step * (pos_accel_cap / pos_step_norm)
+            if self._prev_target_rpy[side] is not None:
+                rot_step = target_rpy - self._prev_target_rpy[side]
+                rot_step_norm = float(np.linalg.norm(rot_step))
+                if rot_step_norm > rot_accel_cap:
+                    target_rpy = self._prev_target_rpy[side] + rot_step * (rot_accel_cap / rot_step_norm)
+            self._prev_target_pos[side] = target_pos.copy()
+            self._prev_target_rpy[side] = target_rpy.copy()
 
             self._dbg += 1
             if self._dbg % 20 == 0:
