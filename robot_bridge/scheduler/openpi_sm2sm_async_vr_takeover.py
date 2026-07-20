@@ -89,6 +89,13 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
         scale: float = 1.0,
         **kwargs,
     ):
+        # OpenPiTakeoverScheduler (the new parent after the sm2sm->openpi
+        # rename) requires a master_url for the physical master arm.  VR
+        # takeover replaces the physical master with the PICO VR server,
+        # so we pass a placeholder — _master_client is created but never
+        # used: every mode-switch / teleop path is overridden below to
+        # talk to the VR server instead.
+        kwargs.setdefault("master_url", "ws://localhost:0")
         super().__init__(policy_url=policy_url, robot_url=robot_url, **kwargs)
 
         self._vr = WebSocketClient(url=vr_url)
