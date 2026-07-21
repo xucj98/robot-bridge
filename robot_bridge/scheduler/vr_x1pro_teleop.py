@@ -143,6 +143,14 @@ class VrX1ProTeleop:
         self._prev_target_pos = {s: None for s in _ARM_SIDES}
         self._prev_target_rpy = {s: None for s in _ARM_SIDES}
 
+        # Hold pose: when grip is released, the arm should freeze at the
+        # last commanded position, not follow the sagging cur_pos from
+        # get_obs (which drifts down as the arm falls under gravity).
+        # Captured once on deactivation and reused every frame until grip
+        # is pressed again.
+        self._hold_pos = {s: None for s in _ARM_SIDES}
+        self._hold_rpy = {s: None for s in _ARM_SIDES}
+
         self._lock = threading.Lock()
 
         self._dbg = 0  # debug print throttle counter
@@ -218,6 +226,16 @@ class VrX1ProTeleop:
             self._active[side] = True
             logger.info("%s arm activated. end_pos=%s", side, cur_pos.round(4))
         elif not active and self._active[side]:
+            # Capture the last commanded position as the hold target.
+            # While grip is released, we keep sending this fixed pose so
+            # the arm freezes instead of following cur_pos (which drifts
+            # down as the arm sags under gravity between commands).
+            if self._prev_target_pos[side] is not None:
+                self._hold_pos[side] = self._prev_target_pos[side].copy()
+                self._hold_rpy[side] = self._prev_target_rpy[side].copy()
+            else:
+                self._hold_pos[side] = cur_pos.copy()
+                self._hold_rpy[side] = cur_rpy.copy()
             self._ref_end_pos[side] = None
             self._ref_end_rot[side] = None
             self._ref_ctrl_pos[side] = None
@@ -227,7 +245,7 @@ class VrX1ProTeleop:
             self._prev_target_pos[side] = None
             self._prev_target_rpy[side] = None
             self._active[side] = False
-            logger.info("%s arm deactivated.", side)
+            logger.info("%s arm deactivated. holding at %s", side, self._hold_pos[side].round(4))
 
         if active:
             ctrl_pos, ctrl_rot = self._vr_controller_world(vr, side)
@@ -312,9 +330,15 @@ class VrX1ProTeleop:
                     target_pos.round(4), ctrl_pos.round(4),
                 )
         else:
-            # Hold current pose; gripper still follows trigger below.
-            target_pos = cur_pos
-            target_rpy = cur_rpy
+            # Hold: re-send the frozen pose captured at deactivation.
+            # Using cur_pos here would follow the arm as it sags under
+            # gravity (cur_pos drifts down between commands).
+            if self._hold_pos[side] is not None:
+                target_pos = self._hold_pos[side]
+                target_rpy = self._hold_rpy[side]
+            else:
+                target_pos = cur_pos
+                target_rpy = cur_rpy
 
         gripper = calc_gripper_position(trigger)
         return np.concatenate([target_pos, target_rpy, [gripper]]).astype(np.float32)
