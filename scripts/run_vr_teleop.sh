@@ -130,6 +130,7 @@ mkdir -p "$LOG_DIR"
 log "starting PC Service ..."
 pushd "$PC_SERVICE_DIR" >/dev/null
 export DISPLAY=:0
+export LD_LIBRARY_PATH="$SDK_LIB_PATH:${LD_LIBRARY_PATH:-}"
 ./RoboticsServiceProcess >"$LOG_DIR/pc_service.log" 2>&1 &
 PC_PID=$!
 PIDS+=("$PC_PID")
