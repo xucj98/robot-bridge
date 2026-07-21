@@ -171,11 +171,16 @@ class VrX1ProTeleop:
         """Return (pos_world, rot_world) for one VR controller.
 
         VR pose is [x,y,z, qx,qy,qz, qw] (scalar-last quaternion).
+        Position is already in the headset/world frame and must NOT be
+        rotated by R_HEADSET_TO_WORLD — applying a rotation matrix to a
+        position vector is a bug that causes apparent drift (the arm
+        creeps forward when the hand is still).  Only the orientation
+        needs the headset->world frame transform.
         """
         pose = np.asarray(vr[f"{side}_controller_pose"], dtype=float)
         pos = pose[:3]
         rot = Rot.from_quat(pose[3:7])  # [qx,qy,qz,qw]
-        pos_w = R_HEADSET_TO_WORLD.apply(pos)
+        pos_w = pos  # position is already world-frame; no rotation needed
         rot_w = R_HEADSET_TO_WORLD * rot * R_HEADSET_TO_WORLD.inv()
         return pos_w, rot_w
 
