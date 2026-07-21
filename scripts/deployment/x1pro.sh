@@ -104,10 +104,17 @@ if [[ -n "${proxy}" ]]; then
     -R "127.0.0.1:${remote_socks_port}:${local_socks_host}:${local_socks_port}" \
     "${host}"
 
-  echo "Checking remote SOCKS access to github.com:22"
-  ssh -A "${host}" "nc -X 5 -x 127.0.0.1:${remote_socks_port} -z github.com 22"
+  # Data-path check, not just TCP connect: a local proxy that sends a
+  # port to DIRECT can accept the connection yet carry no data (git
+  # would hang forever).  The SSH server pushes its banner on connect,
+  # so an empty read means a dead data path.
+  echo "Checking remote SOCKS data path to ssh.github.com:443"
+  ssh "${host}" "timeout 10 nc -X 5 -x 127.0.0.1:${remote_socks_port} ssh.github.com 443 </dev/null | grep -q 'SSH-2.0'" \
+    || { echo "Error: SOCKS tunnel connects but carries no data (check the local proxy)"; exit 1; }
 
-  git_ssh_command="ssh -o StrictHostKeyChecking=accept-new -o ProxyCommand=\"nc -X 5 -x 127.0.0.1:${remote_socks_port} %h %p\""
+  # git over ssh.github.com:443 — local proxies commonly blackhole
+  # port 22 (connect succeeds, data doesn't flow).
+  git_ssh_command="ssh -o StrictHostKeyChecking=accept-new -o ProxyCommand=\"nc -X 5 -x 127.0.0.1:${remote_socks_port} ssh.github.com 443\""
   curl_proxy_args="--proxy socks5h://127.0.0.1:${remote_socks_port}"
 fi
 
@@ -122,7 +129,7 @@ git_ssh_command='${git_ssh_command}'
 cleanup_stale_deploy_state() {
   echo "Cleaning stale deployment state"
   pkill -f "git.*(robot-bridge|sdk_robot)" >/dev/null 2>&1 || true
-  pkill -f "nc -X 5 -x 127[.]0[.]0[.]1:${remote_socks_port} github[.]com 22" >/dev/null 2>&1 || true
+  pkill -f "nc -X 5 -x 127[.]0[.]0[.]1:${remote_socks_port}" >/dev/null 2>&1 || true
 
   local name
   for name in robot-bridge sdk_robot; do
