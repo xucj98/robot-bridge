@@ -156,6 +156,14 @@ class VrX1ProTeleop:
         self._recording_lock = threading.Lock()
         self._keyboard: KeyboardListener | None = None
 
+        # VR button edge-detection state (for logging + X-button recording).
+        # A/B/Y are logged but have no effect in teleop mode; X toggles
+        # recording (same as keyboard 'r').
+        self._prev_buttons: Dict[str, bool] = {
+            "a_button": False, "b_button": False,
+            "x_button": False, "y_button": False,
+        }
+
     # ------------------------------------------------------------------
     # VR frame transform
     # ------------------------------------------------------------------
@@ -480,6 +488,21 @@ class VrX1ProTeleop:
                     time.sleep(self._dt)
                     continue
 
+                # 1b. Edge-detect VR buttons: log all, X toggles recording.
+                #     A/B/Y have no effect in teleop mode (no mode switching),
+                #     but timestamping them is useful for latency measurement.
+                for btn in ("a_button", "b_button", "y_button"):
+                    pressed = bool(vr.get(btn, False))
+                    if pressed and not self._prev_buttons[btn]:
+                        logger.info("[latency] button %s pressed at %.6f", btn, time.time())
+                    self._prev_buttons[btn] = pressed
+
+                x_pressed = bool(vr.get("x_button", False))
+                if x_pressed and not self._prev_buttons["x_button"]:
+                    logger.info("[latency] button x_button pressed at %.6f", time.time())
+                    self._toggle_recording()
+                self._prev_buttons["x_button"] = x_pressed
+
                 # 2. Axis click (hold) = pause: stop pushing actions so the
                 #    robot holds; release the stick to resume.  References are
                 #    cleared on pause so resume re-captures a fresh pose.
@@ -585,7 +608,7 @@ def main():
     print("  TRIGGER (per side)    -> gripper opens 0..4.5 (analog)")
     print("  Release GRIP          -> arm holds position")
     print("  AXIS click (hold L/R) -> pause (release to resume)")
-    print("  Keyboard r            -> toggle recording")
+    print("  X button              -> toggle recording (or keyboard r)")
     print("  Ctrl+C                -> stop")
     print("=" * 60)
 
