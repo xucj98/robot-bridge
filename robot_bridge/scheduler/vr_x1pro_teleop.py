@@ -178,17 +178,25 @@ class VrX1ProTeleop:
     def _vr_controller_world(self, vr: Dict[str, Any], side: str) -> Tuple[np.ndarray, Rot]:
         """Return (pos_world, rot_world) for one VR controller.
 
-        VR pose is [x,y,z, qx,qy,qz, qw] (scalar-last quaternion).
-        Position is already in the headset/world frame and must NOT be
-        rotated by R_HEADSET_TO_WORLD — applying a rotation matrix to a
-        position vector is a bug that causes apparent drift (the arm
-        creeps forward when the hand is still).  Only the orientation
-        needs the headset->world frame transform.
+        VR pose is [x,y,z, qx,qy,qz, qw] (scalar-last quaternion), given
+        in the PICO headset frame (X-right, Y-up, Z-back).  BOTH position
+        and orientation must be transformed into the robot world frame
+        (X-forward, Y-left, Z-up) by R_HEADSET_TO_WORLD: the position via
+        R.apply(pos) — a pure frame change, NOT a rotation about the origin
+        that would cause drift — and the orientation via the conjugation
+        R_hw * rot * R_hw.inv().
+
+        Skipping the position transform (an earlier version did, on the
+        mistaken belief that "rotating a position is a bug") leaves hand
+        deltas interpreted along the headset axes while the arm follows
+        the world axes: every axis maps to the wrong world axis, so
+        pushing the hand forward moved the arm upward, etc.  This matches
+        the sibling implementation in openpi_sm2sm_async_vr_takeover.py.
         """
         pose = np.asarray(vr[f"{side}_controller_pose"], dtype=float)
         pos = pose[:3]
         rot = Rot.from_quat(pose[3:7])  # [qx,qy,qz,qw]
-        pos_w = pos  # position is already world-frame; no rotation needed
+        pos_w = R_HEADSET_TO_WORLD.apply(pos)
         rot_w = R_HEADSET_TO_WORLD * rot * R_HEADSET_TO_WORLD.inv()
         return pos_w, rot_w
 
