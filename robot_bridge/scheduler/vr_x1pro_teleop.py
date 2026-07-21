@@ -54,11 +54,17 @@ from robot_bridge.utils.keyboard import KeyboardListener
 logger = logging.getLogger(__name__)
 
 
-# PICO headset (X-right, Y-up, Z-back) -> robot world (X-forward, Y-left, Z-up).
+# PICO headset -> robot world (X-forward, Y-left, Z-up).
+# Calibrated on x1pro-3: with the textbook headset(X-right,Y-up,Z-back)
+# basis the world X (forward/back) and Y (left/right) axes came out mirrored
+# (push forward -> arm moved back, move left -> arm moved right) while Z
+# (up/down) was correct.  Flip world X and Y (= left-multiply diag(-1,-1,1),
+# equivalently Rz(180) about world Z) so all three axes agree with the hand.
+# Shared with openpi_sm2sm_async_vr_takeover.py (imports this constant).
 R_HEADSET_TO_WORLD = Rot.from_matrix(
     np.array([
-        [0, 0, -1],
-        [-1, 0, 0],
+        [0, 0, 1],
+        [1, 0, 0],
         [0, 1, 0],
     ])
 )
