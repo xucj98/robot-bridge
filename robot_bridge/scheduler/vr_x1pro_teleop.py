@@ -45,6 +45,9 @@ from typing import Any, Dict, Tuple
 import numpy as np
 from scipy.spatial.transform import Rotation as Rot
 
+from urllib.parse import urlparse
+
+from robot_bridge.transport.udp import UDPClient
 from robot_bridge.transport.websocket import WebSocketClient
 from robot_bridge.utils.keyboard import KeyboardListener
 
@@ -60,11 +63,30 @@ R_HEADSET_TO_WORLD = Rot.from_matrix(
     ])
 )
 
-CONTROLLER_ON_THRESHOLD = 0.25
-CONTROLLER_OFF_THRESHOLD = 0.15
+CONTROLLER_ON_THRESHOLD = 0.9
+CONTROLLER_OFF_THRESHOLD = 0.7
 GRIPPER_OPEN_POS = 4.5
 GRIPPER_CLOSE_POS = 0.0
-CONTROL_RATE_HZ = 50.0
+CONTROL_RATE_HZ = 100.0
+
+# Dead zone + EMA smoothing for VR controller jitter.
+# VR controllers have ~1-3mm optical tracking noise even when held still;
+# without filtering this passes straight through to the arm as "tremor".
+# - Dead zone: zero out sub-threshold deltas so a still hand stays still.
+# - EMA: smooth high-frequency noise during motion (adds ~10ms lag at 100Hz).
+POS_DEAD_ZONE = 0.005        # 5mm — sub-threshold position deltas are zeroed
+ROT_DEAD_ZONE = 0.02         # ~1.1deg — sub-threshold rotation deltas are zeroed
+POS_EMA_ALPHA = 0.5          # 0..1; higher = less smoothing, less lag
+ROT_EMA_ALPHA = 0.5
+
+# Velocity / acceleration limits (applied per frame at CONTROL_RATE_HZ).
+# Prevents the arm from snapping to a far target when the operator flicks
+# the controller — the arm ramps up smoothly instead of jumping.
+# Per-frame caps = max_speed / CONTROL_RATE_HZ.
+MAX_POS_SPEED = 5.0           # 5.0 m/s — max end-effector linear speed
+MAX_ROT_SPEED = 15.0          # 15.0 rad/s — max angular speed
+MAX_POS_ACCEL = 20.0          # 20.0 m/s^2 — max linear acceleration
+MAX_ROT_ACCEL = 60.0          # 60.0 rad/s^2 — max angular acceleration
 
 _ARM_SIDES = ("left", "right")
 
@@ -94,6 +116,13 @@ class VrX1ProTeleop:
     ):
         self._vr = WebSocketClient(url=vr_url)
         self._robot = WebSocketClient(url=robot_url)
+        # UDP fire-and-forget for execute: cuts per-iteration latency from
+        # ~3×WebSocket RTT (15-50ms) to ~1×UDP send (~1ms).  Robot server
+        # listens on robot_url's port + 1 (see run_robot_server.py).
+        _parsed = urlparse(robot_url)
+        self._robot_host = _parsed.hostname or "127.0.0.1"
+        self._robot_udp_port = (_parsed.port or 9946) + 1
+        self._udp = UDPClient()
         self._scale = float(scale)
         self._dt = 1.0 / float(rate)
 
@@ -103,6 +132,16 @@ class VrX1ProTeleop:
         self._ref_end_rot: Dict[str, Any] = {s: None for s in _ARM_SIDES}
         self._ref_ctrl_pos = {s: None for s in _ARM_SIDES}
         self._ref_ctrl_rot: Dict[str, Any] = {s: None for s in _ARM_SIDES}
+
+        # EMA smoothing state (per arm).  Reset on (re)activation.
+        self._smoothed_pos = {s: None for s in _ARM_SIDES}
+        self._smoothed_rpy = {s: None for s in _ARM_SIDES}
+
+        # Previous frame's delivered target (for acceleration limiting).
+        # Reset on (re)activation so the first frame after activation is
+        # delivered as-is (no ramp from a stale previous target).
+        self._prev_target_pos = {s: None for s in _ARM_SIDES}
+        self._prev_target_rpy = {s: None for s in _ARM_SIDES}
 
         self._lock = threading.Lock()
 
@@ -157,6 +196,12 @@ class VrX1ProTeleop:
             ctrl_pos, ctrl_rot = self._vr_controller_world(vr, side)
             self._ref_ctrl_pos[side] = ctrl_pos
             self._ref_ctrl_rot[side] = ctrl_rot
+            # Reset EMA + accel-limiter state so the first target is
+            # delivered as-is (no ramp from stale state).
+            self._smoothed_pos[side] = None
+            self._smoothed_rpy[side] = None
+            self._prev_target_pos[side] = None
+            self._prev_target_rpy[side] = None
             self._active[side] = True
             logger.info("%s arm activated. end_pos=%s", side, cur_pos.round(4))
         elif not active and self._active[side]:
@@ -164,6 +209,10 @@ class VrX1ProTeleop:
             self._ref_end_rot[side] = None
             self._ref_ctrl_pos[side] = None
             self._ref_ctrl_rot[side] = None
+            self._smoothed_pos[side] = None
+            self._smoothed_rpy[side] = None
+            self._prev_target_pos[side] = None
+            self._prev_target_rpy[side] = None
             self._active[side] = False
             logger.info("%s arm deactivated.", side)
 
@@ -171,9 +220,76 @@ class VrX1ProTeleop:
             ctrl_pos, ctrl_rot = self._vr_controller_world(vr, side)
             delta_pos = (ctrl_pos - self._ref_ctrl_pos[side]) * self._scale
             delta_rot = ctrl_rot * self._ref_ctrl_rot[side].inv()
+
+            # Dead zone: zero out sub-threshold jitter so a still hand
+            # translates to a still arm.  Only the delta is zeroed; the
+            # reference is preserved, so resuming motion beyond the dead
+            # zone picks up the full displacement correctly.
+            if np.linalg.norm(delta_pos) < POS_DEAD_ZONE:
+                delta_pos = np.zeros(3)
+            delta_rotvec = delta_rot.as_rotvec()
+            if np.linalg.norm(delta_rotvec) < ROT_DEAD_ZONE:
+                delta_rot = Rot.identity()
+
             target_pos = self._ref_end_pos[side] + delta_pos
             target_rot = delta_rot * self._ref_end_rot[side]
             target_rpy = target_rot.as_euler("xyz")
+
+            # EMA low-pass: smooth high-frequency VR noise during motion.
+            # First iteration after (re)activation passes through unsmoothed
+            # to avoid a one-frame jump from the initial 0 state.
+            if self._smoothed_pos[side] is None:
+                self._smoothed_pos[side] = target_pos.copy()
+            else:
+                self._smoothed_pos[side] = (
+                    POS_EMA_ALPHA * target_pos
+                    + (1.0 - POS_EMA_ALPHA) * self._smoothed_pos[side]
+                )
+            target_pos = self._smoothed_pos[side]
+
+            if self._smoothed_rpy[side] is None:
+                self._smoothed_rpy[side] = target_rpy.copy()
+            else:
+                self._smoothed_rpy[side] = (
+                    ROT_EMA_ALPHA * target_rpy
+                    + (1.0 - ROT_EMA_ALPHA) * self._smoothed_rpy[side]
+                )
+            target_rpy = self._smoothed_rpy[side]
+
+            # Velocity limit: cap |target - current| per frame so the arm
+            # can't jump more than max_speed * dt in one step.  This is the
+            # last-resort safety against "flick" motions that survived the
+            # dead zone + EMA.
+            pos_speed_cap = MAX_POS_SPEED / CONTROL_RATE_HZ
+            rot_speed_cap = MAX_ROT_SPEED / CONTROL_RATE_HZ
+            pos_err = target_pos - cur_pos
+            pos_err_norm = float(np.linalg.norm(pos_err))
+            if pos_err_norm > pos_speed_cap:
+                target_pos = cur_pos + pos_err * (pos_speed_cap / pos_err_norm)
+            rot_err = target_rpy - cur_rpy
+            rot_err_norm = float(np.linalg.norm(rot_err))
+            if rot_err_norm > rot_speed_cap:
+                target_rpy = cur_rpy + rot_err * (rot_speed_cap / rot_err_norm)
+
+            # Acceleration limit: cap |target - prev_target| per frame so
+            # the *rate of change* of the commanded target is bounded.
+            # Prevents the EMA-smoothed target from still snapping when
+            # the operator reverses direction quickly.
+            pos_accel_cap = MAX_POS_ACCEL / (CONTROL_RATE_HZ ** 2)
+            rot_accel_cap = MAX_ROT_ACCEL / (CONTROL_RATE_HZ ** 2)
+            if self._prev_target_pos[side] is not None:
+                pos_step = target_pos - self._prev_target_pos[side]
+                pos_step_norm = float(np.linalg.norm(pos_step))
+                if pos_step_norm > pos_accel_cap:
+                    target_pos = self._prev_target_pos[side] + pos_step * (pos_accel_cap / pos_step_norm)
+            if self._prev_target_rpy[side] is not None:
+                rot_step = target_rpy - self._prev_target_rpy[side]
+                rot_step_norm = float(np.linalg.norm(rot_step))
+                if rot_step_norm > rot_accel_cap:
+                    target_rpy = self._prev_target_rpy[side] + rot_step * (rot_accel_cap / rot_step_norm)
+            self._prev_target_pos[side] = target_pos.copy()
+            self._prev_target_rpy[side] = target_rpy.copy()
+
             self._dbg += 1
             if self._dbg % 20 == 0:
                 raw = float(np.linalg.norm(ctrl_pos - self._ref_ctrl_pos[side]))
@@ -400,11 +516,14 @@ class VrX1ProTeleop:
                 with self._lock:
                     actions = self._build_action(vr, slave_row)  # (1, 14)
                 try:
-                    self._robot.call({
-                        "cmd": "execute",
-                        "actions": {"arms": actions},
-                        "blocking": False,
-                    })
+                    # UDP fire-and-forget: no response, no ack, ~1ms.
+                    # Robot server's on_udp pushes actions into the exec
+                    # queue tagged with master_ts for delay compensation.
+                    self._udp.send(
+                        self._robot_host, self._robot_udp_port,
+                        {"cmd": "execute", "ts": time.time(),
+                         "action": actions[0].tolist()},
+                    )
                 except Exception:
                     logger.exception("execute failed")
 
@@ -436,6 +555,7 @@ class VrX1ProTeleop:
             self._keyboard.stop()
         self._vr.close()
         self._robot.close()
+        self._udp.close()
         logger.info("Teleop stopped after %d commands.", cmd_count)
 
 
