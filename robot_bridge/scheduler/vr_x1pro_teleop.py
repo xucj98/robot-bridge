@@ -97,6 +97,17 @@ ROT_DEAD_ZONE = 0.008         # ~0.46deg per-axis — small rotations still move
 # test.  CLI --rot-scale scales the whole vector uniformly on top of this.
 ROT_SCALE_VEC = np.array([3.0, 3.0, 4.0])
 
+# Translate-suppress: when the hand is translating (moving the arm in
+# space), suppress the wrist rotation delta.  A human hand can't translate
+# without the wrist carrying a small accompanying rotation; amplified by
+# ROT_SCALE_VEC that makes the gripper flail while you just want to move.
+# Below ROT_SUPPRESS_THRESH (m/s of end-effector speed) rotation is full
+# gain; above it the gain linearly ramps down to 0 by THRESH+RANGE, so a
+# deliberate translation freezes the wrist, while a still hand or a pure
+# rotation (pos speed ~0) keeps full wrist sensitivity.
+ROT_SUPPRESS_THRESH = 0.05   # m/s — below this, no suppression
+ROT_SUPPRESS_RANGE = 0.30    # m/s — gain ramps 1 -> 0 over this range
+
 # 1€ filter params (replaces fixed EMA).  min_cutoff = resting cutoff (Hz,
 # lower = smoother, more lag); beta = speed gain (higher = faster response,
 # more jitter at speed).  VR teleop typical: min_cutoff 1-2, beta 0.01-0.1.
@@ -416,6 +427,19 @@ class VrX1ProTeleop:
             # preserved, so motion beyond the dead zone picks up correctly.
             delta_pos = _apply_deadzone(delta_pos, POS_DEAD_ZONE)
             delta_rotvec = _apply_deadzone(delta_rot.as_rotvec(), ROT_DEAD_ZONE)
+            # Translate-suppress: if the hand is translating, the wrist
+            # carries an unintended small rotation that ROT_SCALE_VEC would
+            # amplify into gripper flail.  Ramp the rotation gain 1 -> 0 as
+            # the end-effector translation speed crosses the threshold, so
+            # translating freezes the wrist while a still hand / pure
+            # rotation keeps full wrist sensitivity.
+            pos_speed = float(np.linalg.norm(delta_pos)) / self._dt  # m/s
+            if pos_speed > ROT_SUPPRESS_THRESH:
+                rot_gain = max(
+                    0.0,
+                    1.0 - (pos_speed - ROT_SUPPRESS_THRESH) / ROT_SUPPRESS_RANGE,
+                )
+                delta_rotvec = delta_rotvec * rot_gain
             # Per-axis wrist gain: amplify hand rotation so the end-effector
             # turns faster than the hand (rpy axes map to J5/J6 via IK).
             # Per-axis (not one scalar) so the gripper roll axis can have a
