@@ -571,12 +571,19 @@ class VrX1ProTeleop:
             self._prev_target_rpy[side] = target_rpy.copy()
 
             self._dbg += 1
-            if self._dbg % 20 == 0:
+            if self._dbg % 10 == 0:
                 raw = float(np.linalg.norm(ctrl_pos - self._ref_ctrl_pos[side]))
+                # target = commanded end pose, cur_pos = actual end pose (from
+                # robot get_obs).  |target-cur| is the tracking error; if it
+                # stays large while moving and only closes after the hand
+                # stops, the arm is lagging the target (mech-arm SDK /
+                # firmware smoothing), not the teleop->exec link.
+                err = float(np.linalg.norm(target_pos - cur_pos))
                 logger.info(
-                    "[teleop-dbg] %s grip=%.2f trig=%.2f |rawΔ|=%.4f |scaledΔ|=%.4f target=%s cpos=%s",
+                    "[teleop-dbg] %s grip=%.2f trig=%.2f |rawΔ|=%.4f |scaledΔ|=%.4f "
+                    "target=%s cur=%s |tgt-cur|=%.4f",
                     side, grip, trigger, raw, float(np.linalg.norm(delta_pos)),
-                    target_pos.round(4), ctrl_pos.round(4),
+                    target_pos.round(4), cur_pos.round(4), err,
                 )
         else:
             # Hold: re-send the frozen pose captured at deactivation.
