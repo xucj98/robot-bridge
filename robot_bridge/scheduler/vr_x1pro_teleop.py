@@ -271,6 +271,16 @@ class VrX1ProTeleop:
         # reference in the post-reconnect world frame.
         self._vr_lost = False
 
+        # Runtime X/Y direction flip (keyboard 'f').  PICO's world-frame
+        # heading depends on the headset's orientation at startup, so the
+        # same R_HEADSET_TO_WORLD can map forward/left to the wrong world
+        # axis on a different session.  Rather than edit the matrix each
+        # time, 'f' toggles a left-multiply by diag(-1,-1,1) (= Rz(180))
+        # so the operator flips forward/back + left/right live.  Z (up)
+        # is never flipped.
+        self._flip_xy = False
+        self._FLIP_XY = Rot.from_matrix(np.diag([-1.0, -1.0, 1.0]))
+
         # Recording state (stop_recording can take ~10s, so run in a thread)
         self._recording = False
         self._recording_lock = threading.Lock()
@@ -310,6 +320,15 @@ class VrX1ProTeleop:
         rot = Rot.from_quat(pose[3:7])  # [qx,qy,qz,qw]
         pos_w = R_HEADSET_TO_WORLD.apply(pos)
         rot_w = R_HEADSET_TO_WORLD * rot * R_HEADSET_TO_WORLD.inv()
+        # Runtime X/Y flip (keyboard 'f'): PICO's world heading varies per
+        # session, so the fixed R_HEADSET_TO_WORLD can map forward/left to
+        # the wrong world axis.  Left-multiply diag(-1,-1,1) flips world X
+        # and Y together (= Rz(180)), leaving Z (up) untouched.  Applied to
+        # both position (M.apply) and orientation (conjugation) so the whole
+        # pose flips consistently.
+        if self._flip_xy:
+            pos_w = self._FLIP_XY.apply(pos_w)
+            rot_w = self._FLIP_XY * rot_w * self._FLIP_XY.inv()
         return pos_w, rot_w
 
     # ------------------------------------------------------------------
@@ -523,6 +542,22 @@ class VrX1ProTeleop:
             for s in _ARM_SIDES:
                 self._recenter_requested[s] = True
 
+    def _toggle_flip(self):
+        """Flip the world X/Y mapping (keyboard 'f').
+
+        PICO's world-frame heading varies per session (depends on headset
+        orientation at startup), so the fixed R_HEADSET_TO_WORLD can map
+        forward/left to the wrong world axis on a new session.  Toggling
+        left-multiplies diag(-1,-1,1) (= Rz(180)) so forward/back and
+        left/right flip together while up/down stays.  Also re-centres
+        the references so the arm doesn't jump on the flip.
+        """
+        with self._lock:
+            self._flip_xy = not self._flip_xy
+            for s in _ARM_SIDES:
+                self._recenter_requested[s] = True
+        logger.warning("Direction X/Y flip -> %s", "ON" if self._flip_xy else "off")
+
     # ------------------------------------------------------------------
     # Recording (delegated to the robot server, toggled from keyboard)
     # ------------------------------------------------------------------
@@ -630,8 +665,9 @@ class VrX1ProTeleop:
         self._keyboard.register("r", self._toggle_recording)
         self._keyboard.register("h", self._homing)
         self._keyboard.register("c", self._request_recenter)
+        self._keyboard.register("f", self._toggle_flip)
         self._keyboard.start()
-        logger.info("Keyboard: r=toggle recording  h=homing  c=recenter (absorb headset drift)")
+        logger.info("Keyboard: r=toggle recording  h=homing  c=recenter  f=flip X/Y direction")
 
         stop_event = threading.Event()
 
@@ -853,6 +889,7 @@ def main():
     print("  AXIS click (hold L/R) -> pause (release to resume)")
     print("  X button              -> toggle recording (or keyboard r)")
     print("  keyboard c            -> recenter (absorb headset drift)")
+    print("  keyboard f            -> flip X/Y direction (if forward/left reversed)")
     print("  Ctrl+C                -> stop")
     print("=" * 60)
 
