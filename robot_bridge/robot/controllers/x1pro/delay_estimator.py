@@ -19,12 +19,19 @@ class DelayEstimator:
     where ``smoothed_delay`` tracks ``slave_recv_ts - master_ts``.
 
     The EMA uses proper normalisation (sum / weight) so that early
-    samples don't dominate.  With ``alpha`` close to 1.0 (e.g. 0.9999),
-    a single 200 ms jitter moves the smoothed value by only
-    ``(1-alpha) * 200ms = 0.02 ms``.
+    samples don't dominate.  ``alpha`` trades jitter rejection for
+    convergence speed: at 100Hz, alpha=0.99 converges in ~1s (time
+    constant tau = dt/-ln(alpha) ~= 1s) while still damping a single
+    200ms jitter to ~2ms.  The previous alpha=0.9999 converged in
+    ~100s, so for the first ~100s after teleop start the smoothed
+    delay lagged far behind the true master/slave clock offset — exec_ts
+    came out systematically too small, actions piled up "in the past"
+    of the exec worker's clock, and the arm trailed the hand by many
+    seconds.  alpha=0.99 fixes the startup latency while keeping the
+    EMA stable under normal network jitter.
     """
 
-    def __init__(self, buffer_delay: float = 0.05, alpha: float = 0.9999):
+    def __init__(self, buffer_delay: float = 0.02, alpha: float = 0.99):
         self._buffer_delay = buffer_delay
         self._alpha = alpha
         self._weight: float = 0.0
