@@ -84,6 +84,13 @@ CONTROL_RATE_HZ = 100.0
 POS_DEAD_ZONE = 0.003        # 3mm per-axis (continuous dead zone)
 ROT_DEAD_ZONE = 0.015         # ~0.86deg per-axis
 
+# Wrist rotation gain.  Hand rotation delta is multiplied by this before
+# being applied to the end-effector orientation, so the wrist (J5/J6, which
+# map to the rpy axes via IK) turns faster than the hand.  Rotation is about
+# the TCP, so a large gain also swings the TCP position when the gripper is
+# extended — keep modest (2-3x) unless the gripper is short.  CLI: --rot-scale.
+ROT_SCALE = 2.0
+
 # 1€ filter params (replaces fixed EMA).  min_cutoff = resting cutoff (Hz,
 # lower = smoother, more lag); beta = speed gain (higher = faster response,
 # more jitter at speed).  VR teleop typical: min_cutoff 1-2, beta 0.01-0.1.
@@ -182,6 +189,7 @@ class VrX1ProTeleop:
         vr_url: WebSocket URL of the VR server (``robot_bridge.vr.server``).
         robot_url: WebSocket URL of the robot server.
         scale: PICO position delta -> robot position delta scale factor.
+        rot_scale: wrist rotation gain (hand rotation delta multiplier).
         rate: Control loop frequency (Hz).
     """
 
@@ -190,6 +198,7 @@ class VrX1ProTeleop:
         vr_url: str,
         robot_url: str,
         scale: float = 1.0,
+        rot_scale: float = ROT_SCALE,
         rate: float = CONTROL_RATE_HZ,
     ):
         self._vr = WebSocketClient(url=vr_url)
@@ -202,6 +211,7 @@ class VrX1ProTeleop:
         self._robot_udp_port = (_parsed.port or 9946) + 1
         self._udp = UDPClient()
         self._scale = float(scale)
+        self._rot_scale = float(rot_scale)
         self._dt = 1.0 / float(rate)
 
         # Per-arm teleop state (reference pose captured on grip activation)
@@ -368,6 +378,12 @@ class VrX1ProTeleop:
             # preserved, so motion beyond the dead zone picks up correctly.
             delta_pos = _apply_deadzone(delta_pos, POS_DEAD_ZONE)
             delta_rotvec = _apply_deadzone(delta_rot.as_rotvec(), ROT_DEAD_ZONE)
+            # Wrist gain: amplify hand rotation so the end-effector turns
+            # faster than the hand (the rpy axes map to J5/J6 via IK).
+            # Applied after the dead zone so sub-threshold noise isn't
+            # amplified, and on the rotvec (axis-angle) so the gain is a
+            # pure angle scale — no axis distortion.
+            delta_rotvec = delta_rotvec * self._rot_scale
             delta_rot = Rot.from_rotvec(delta_rotvec)
 
             target_pos = self._ref_end_pos[side] + delta_pos
@@ -738,6 +754,8 @@ def main():
     p.add_argument("--vr-url", default="ws://localhost:9100", help="VR server WebSocket URL")
     p.add_argument("--robot-url", default="ws://localhost:9946", help="Robot server WebSocket URL")
     p.add_argument("--scale", type=float, default=1.0, help="Position delta scale factor")
+    p.add_argument("--rot-scale", type=float, default=ROT_SCALE,
+                   help="Wrist rotation gain (hand rotation multiplier)")
     p.add_argument("--rate", type=float, default=CONTROL_RATE_HZ, help="Control loop rate (Hz)")
     args = p.parse_args()
 
@@ -753,6 +771,7 @@ def main():
     print(f"  VR URL : {args.vr_url}")
     print(f"  Robot  : {args.robot_url}")
     print(f"  Scale  : {args.scale}")
+    print(f"  RotScale: {args.rot_scale}")
     print(f"  Rate   : {args.rate} Hz")
     print("=" * 60)
     print("  Hold GRIP (per side)  -> arm follows")
@@ -768,6 +787,7 @@ def main():
         vr_url=args.vr_url,
         robot_url=args.robot_url,
         scale=args.scale,
+        rot_scale=args.rot_scale,
         rate=args.rate,
     )
     teleop.run()
