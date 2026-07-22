@@ -251,6 +251,17 @@ class VrX1ProTeleop:
         self._ref_ctrl_pos = {s: None for s in _ARM_SIDES}
         self._ref_ctrl_rot: Dict[str, Any] = {s: None for s in _ARM_SIDES}
 
+        # Previous-frame controller pose (per arm) for INSTANTANEOUS speed
+        # estimation.  The translate/rotate-suppress factors must use the
+        # per-frame delta (ctrl - prev_ctrl), NOT the accumulated delta
+        # (ctrl - ref): dividing the accumulated delta by dt reports the
+        # distance-from-activation as a fake "speed", so once the hand drifts
+        # a little from the activation point the suppressors falsely saturate
+        # and freeze the arm (perceived as the arm "not moving / lagging").
+        # Reset to None on (re)activation so the first frame's speed is 0.
+        self._prev_ctrl_pos = {s: None for s in _ARM_SIDES}
+        self._prev_ctrl_rot: Dict[str, Any] = {s: None for s in _ARM_SIDES}
+
         # 1€ filter state (per arm).  None = uninitialized; reset on
         # (re)activation so the first frame passes through unfiltered.
         self._one_euro_pos = {s: None for s in _ARM_SIDES}
@@ -373,6 +384,8 @@ class VrX1ProTeleop:
             self._ref_ctrl_rot[side] = ctrl_rot
             self._ref_end_pos[side] = cur_pos.copy()
             self._ref_end_rot[side] = cur_rot
+            self._prev_ctrl_pos[side] = None
+            self._prev_ctrl_rot[side] = None
             self._one_euro_pos[side] = None
             self._one_euro_rpy[side] = None
             self._prev_target_pos[side] = None
@@ -395,6 +408,10 @@ class VrX1ProTeleop:
             ctrl_pos, ctrl_rot = self._vr_controller_world(vr, side)
             self._ref_ctrl_pos[side] = ctrl_pos
             self._ref_ctrl_rot[side] = ctrl_rot
+            # Reset prev-frame controller pose so the instantaneous speed
+            # estimate is 0 on the first frame (no false suppression spike).
+            self._prev_ctrl_pos[side] = None
+            self._prev_ctrl_rot[side] = None
             # Reset 1€ filter + accel-limiter state so the first target is
             # delivered as-is (no ramp from stale state).
             self._one_euro_pos[side] = None
@@ -419,6 +436,8 @@ class VrX1ProTeleop:
             self._ref_end_rot[side] = None
             self._ref_ctrl_pos[side] = None
             self._ref_ctrl_rot[side] = None
+            self._prev_ctrl_pos[side] = None
+            self._prev_ctrl_rot[side] = None
             self._one_euro_pos[side] = None
             self._one_euro_rpy[side] = None
             self._prev_target_pos[side] = None
@@ -438,6 +457,24 @@ class VrX1ProTeleop:
             # preserved, so motion beyond the dead zone picks up correctly.
             delta_pos = _apply_deadzone(delta_pos, POS_DEAD_ZONE)
             delta_rotvec = _apply_deadzone(delta_rot.as_rotvec(), ROT_DEAD_ZONE)
+            # Instantaneous per-frame speed (ctrl - prev_ctrl), used for the
+            # suppressors below.  MUST be the per-frame delta, NOT the
+            # accumulated delta (ctrl - ref): dividing the accumulated delta
+            # by dt reports distance-from-activation as a fake "speed", so
+            # once the hand drifts a little from activation the suppressors
+            # falsely saturate and freeze the arm (perceived as "lag / not
+            # moving").  First frame after (re)activation has prev=None ->
+            # speed 0 (no suppression), then prev is cached.
+            if self._prev_ctrl_pos[side] is not None:
+                inst_pos = ctrl_pos - self._prev_ctrl_pos[side]
+                inst_rotvec = (ctrl_rot * self._prev_ctrl_rot[side].inv()).as_rotvec()
+            else:
+                inst_pos = np.zeros(3)
+                inst_rotvec = np.zeros(3)
+            self._prev_ctrl_pos[side] = ctrl_pos.copy()
+            self._prev_ctrl_rot[side] = ctrl_rot
+            inst_pos_speed = float(np.linalg.norm(inst_pos)) / self._dt      # m/s
+            inst_rot_speed = float(np.linalg.norm(inst_rotvec)) / self._dt   # rad/s
             # Rotate-suppress (mirror of translate-suppress below): if the
             # hand is rotating the wrist, the arm carries an unintended small
             # translation that would drift the end-effector while you just
@@ -445,11 +482,10 @@ class VrX1ProTeleop:
             # end-effector angular speed crosses the threshold, so a deliberate
             # wrist rotation freezes the arm, while a still hand or pure
             # translation keeps full position sensitivity.
-            rot_speed = float(np.linalg.norm(delta_rotvec)) / self._dt  # rad/s
-            if rot_speed > POS_SUPPRESS_THRESH:
+            if inst_rot_speed > POS_SUPPRESS_THRESH:
                 pos_gain = max(
                     0.0,
-                    1.0 - (rot_speed - POS_SUPPRESS_THRESH) / POS_SUPPRESS_RANGE,
+                    1.0 - (inst_rot_speed - POS_SUPPRESS_THRESH) / POS_SUPPRESS_RANGE,
                 )
                 delta_pos = delta_pos * pos_gain
             # Translate-suppress: if the hand is translating, the wrist
@@ -458,11 +494,10 @@ class VrX1ProTeleop:
             # the end-effector translation speed crosses the threshold, so
             # translating freezes the wrist while a still hand / pure
             # rotation keeps full wrist sensitivity.
-            pos_speed = float(np.linalg.norm(delta_pos)) / self._dt  # m/s
-            if pos_speed > ROT_SUPPRESS_THRESH:
+            if inst_pos_speed > ROT_SUPPRESS_THRESH:
                 rot_gain = max(
                     0.0,
-                    1.0 - (pos_speed - ROT_SUPPRESS_THRESH) / ROT_SUPPRESS_RANGE,
+                    1.0 - (inst_pos_speed - ROT_SUPPRESS_THRESH) / ROT_SUPPRESS_RANGE,
                 )
                 delta_rotvec = delta_rotvec * rot_gain
             # Per-axis wrist gain: amplify hand rotation so the end-effector
