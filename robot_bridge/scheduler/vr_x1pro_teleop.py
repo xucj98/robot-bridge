@@ -345,16 +345,17 @@ class VrX1ProTeleop:
             self._active[side] = True
             logger.info("%s arm activated. end_pos=%s", side, cur_pos.round(4))
         elif not active and self._active[side]:
-            # Capture the last commanded position as the hold target.
-            # While grip is released, we keep sending this fixed pose so
-            # the arm freezes instead of following cur_pos (which drifts
-            # down as the arm sags under gravity between commands).
-            if self._prev_target_pos[side] is not None:
-                self._hold_pos[side] = self._prev_target_pos[side].copy()
-                self._hold_rpy[side] = self._prev_target_rpy[side].copy()
-            else:
-                self._hold_pos[side] = cur_pos.copy()
-                self._hold_rpy[side] = cur_rpy.copy()
+            # Capture the arm's CURRENT pose as the hold target so the arm
+            # stops dead on grip release.  Locking the last commanded
+            # target (_prev_target) instead lets the arm keep sliding toward
+            # a target it hadn't physically reached yet — the 1€ filter +
+            # velocity/accel limits keep the commanded target ahead of the
+            # actual position, so the arm would overrun on release.
+            # Trade-off: if the X1 Pro sags under gravity when not actively
+            # driven, cur_pos drifts down and the hold follows it; revisit
+            # (lock _prev_target or add sag compensation) if that shows up.
+            self._hold_pos[side] = cur_pos.copy()
+            self._hold_rpy[side] = cur_rpy.copy()
             self._ref_end_pos[side] = None
             self._ref_end_rot[side] = None
             self._ref_ctrl_pos[side] = None
