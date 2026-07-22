@@ -110,9 +110,9 @@ ROT_BETA = 0.05
 # the controller — the arm ramps up smoothly instead of jumping.
 # Per-frame caps = max_speed / CONTROL_RATE_HZ.
 MAX_POS_SPEED = 5.0           # 5.0 m/s — max end-effector linear speed
-MAX_ROT_SPEED = 15.0          # 15.0 rad/s — max angular speed
+MAX_ROT_SPEED = 30.0          # 30.0 rad/s — max angular speed (raised to match ROT_SCALE_VEC 3-4x; 15 made the wrist lag the hand)
 MAX_POS_ACCEL = 20.0          # 20.0 m/s^2 — max linear acceleration
-MAX_ROT_ACCEL = 60.0          # 60.0 rad/s^2 — max angular acceleration
+MAX_ROT_ACCEL = 150.0         # 150.0 rad/s^2 — max angular acceleration (raised 60 -> 150 so target direction changes track the hand, not get dragged by the accel cap)
 
 _ARM_SIDES = ("left", "right")
 
