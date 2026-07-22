@@ -253,6 +253,16 @@ class VrX1ProTeleop:
         # Pause state: axis click held = freeze (no actions pushed); release to resume.
         self._paused = False
 
+        # VR data-lost state (edge-triggered).  When PICO data drops to
+        # time_stamp_ns==0 (headset blacked out, sleep, or xrt reconnecting),
+        # the headset re-initializes its world frame on resume.  Any
+        # per-arm controller reference captured before the drop is now in a
+        # *stale* world frame, so delta = ctrl_now - ref_old is meaningless
+        # and the arm can suddenly run the wrong direction.  Deactivate all
+        # arms once on the drop so the operator re-grips to capture a fresh
+        # reference in the post-reconnect world frame.
+        self._vr_lost = False
+
         # Recording state (stop_recording can take ~10s, so run in a thread)
         self._recording = False
         self._recording_lock = threading.Lock()
@@ -651,10 +661,26 @@ class VrX1ProTeleop:
                     continue
                 vr = vr_resp["vr"]
 
-                # No PICO data (Send off) -> pause; robot holds last action.
+                # No PICO data (Send off / blacked out / xrt reconnecting)
+                # -> pause; robot holds last action.  On the *first* frame of
+                # the drop, deactivate all arms: the headset re-initializes
+                # its world frame on resume, so any controller reference
+                # captured before the drop is now in a stale world frame and
+                # delta would point the wrong way.  Deactivating forces the
+                # operator to re-grip after reconnect, capturing a fresh
+                # reference in the new world frame.
                 if int(vr.get("time_stamp_ns", 0)) == 0:
+                    if not self._vr_lost:
+                        self._vr_lost = True
+                        if any(self._active[s] for s in _ARM_SIDES):
+                            self._deactivate_all()
+                            logger.warning(
+                                "VR data lost — deactivated arms (stale world "
+                                "frame on reconnect). Re-grip to resume.")
                     time.sleep(self._dt)
                     continue
+                # Data back: clear the lost flag so the next drop re-fires.
+                self._vr_lost = False
 
                 # 1b. Edge-detect VR buttons: log all, X toggles recording.
                 #     A/B/Y have no effect in teleop mode (no mode switching),
