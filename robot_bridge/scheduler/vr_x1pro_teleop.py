@@ -80,10 +80,10 @@ CONTROL_RATE_HZ = 100.0
 # without filtering this passes straight through to the arm as "tremor".
 # - Dead zone: zero out sub-threshold deltas so a still hand stays still.
 # - EMA: smooth high-frequency noise during motion (adds ~10ms lag at 100Hz).
-POS_DEAD_ZONE = 0.005        # 5mm — sub-threshold position deltas are zeroed
-ROT_DEAD_ZONE = 0.02         # ~1.1deg — sub-threshold rotation deltas are zeroed
-POS_EMA_ALPHA = 0.5          # 0..1; higher = less smoothing, less lag
-ROT_EMA_ALPHA = 0.5
+POS_DEAD_ZONE = 0.003        # 3mm per-axis (continuous dead zone)
+ROT_DEAD_ZONE = 0.015         # ~0.86deg per-axis
+POS_EMA_ALPHA = 0.3           # lower = smoother, more lag (~30ms @100Hz)
+ROT_EMA_ALPHA = 0.3
 
 # Velocity / acceleration limits (applied per frame at CONTROL_RATE_HZ).
 # Prevents the arm from snapping to a far target when the operator flicks
@@ -101,6 +101,22 @@ def calc_gripper_position(trigger: float) -> float:
     """Map trigger [0,1] -> gripper opening [close, open]. trigger=1 -> max open."""
     t = float(np.clip(trigger, 0.0, 1.0))
     return GRIPPER_CLOSE_POS + (GRIPPER_OPEN_POS - GRIPPER_CLOSE_POS) * t
+
+
+def _apply_deadzone(v: np.ndarray, d: float) -> np.ndarray:
+    """Per-axis continuous dead zone: 0 inside +/-d, v - sign(v)*d outside.
+
+    A norm-based dead zone (zero the whole vector when |v|<d) is discontinuous
+    at the boundary: during slow motion |v| hovers around d, so each frame the
+    output flips between 0 and the full delta, producing low-amplitude jitter.
+    Per-axis with a linear transition is continuous at the boundary — a slowly
+    moving hand ramps the output smoothly instead of stepping on/off.
+    """
+    out = np.zeros_like(v, dtype=float)
+    mag = np.abs(v)
+    mask = mag > d
+    out[mask] = v[mask] - np.sign(v[mask]) * d
+    return out
 
 
 class VrX1ProTeleop:
@@ -266,15 +282,14 @@ class VrX1ProTeleop:
             delta_pos = (ctrl_pos - self._ref_ctrl_pos[side]) * self._scale
             delta_rot = ctrl_rot * self._ref_ctrl_rot[side].inv()
 
-            # Dead zone: zero out sub-threshold jitter so a still hand
-            # translates to a still arm.  Only the delta is zeroed; the
-            # reference is preserved, so resuming motion beyond the dead
-            # zone picks up the full displacement correctly.
-            if np.linalg.norm(delta_pos) < POS_DEAD_ZONE:
-                delta_pos = np.zeros(3)
-            delta_rotvec = delta_rot.as_rotvec()
-            if np.linalg.norm(delta_rotvec) < ROT_DEAD_ZONE:
-                delta_rot = Rot.identity()
+            # Per-axis continuous dead zone (see _apply_deadzone).  A norm
+            # dead zone steps at the boundary during slow motion -> jitter;
+            # the per-axis linear transition is continuous, so a slowly moving
+            # hand ramps smoothly.  Only the delta is shaped; the reference is
+            # preserved, so motion beyond the dead zone picks up correctly.
+            delta_pos = _apply_deadzone(delta_pos, POS_DEAD_ZONE)
+            delta_rotvec = _apply_deadzone(delta_rot.as_rotvec(), ROT_DEAD_ZONE)
+            delta_rot = Rot.from_rotvec(delta_rotvec)
 
             target_pos = self._ref_end_pos[side] + delta_pos
             target_rot = delta_rot * self._ref_end_rot[side]
