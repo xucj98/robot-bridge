@@ -126,6 +126,27 @@ def exec_worker_main(
         before = buffer.last_at_or_before(now)
         after = buffer.first_strictly_after(now)
 
+        # --- DIAG: which exec branch fires (throttled) ---
+        # Every 50 ticks.  If `interp` stays False and we fall into
+        # "before only" or "skip", the arm isn't tracking the hand — exec_ts
+        # is mis-aligned to `now` (look at [DIAG push] ahead_by on the
+        # controller side).  `buf_count` shows backlog size.
+        try:
+            dbg_n += 1
+        except NameError:
+            dbg_n = 1
+        if dbg_n % 50 == 1:
+            before_ts = before[0] if before else None
+            after_ts = after[0] if after else None
+            branch = "interp" if (before and after) else ("before-only" if before else "skip")
+            logger.info(
+                "[DIAG exec] now=%.3f before=%s after=%s branch=%s buf=%d",
+                now,
+                f"{before_ts:.3f}({now-before_ts:.3f}s ago)" if before_ts else "None",
+                f"{after_ts:.3f}(in {after_ts-now:.3f}s)" if after_ts else "None",
+                branch, len(buffer._timestamps),
+            )
+
         if before is not None and after is not None:
             alpha = (now - before[0]) / max(after[0] - before[0], 1e-9)
             action = before[1] * (1 - alpha) + after[1] * alpha

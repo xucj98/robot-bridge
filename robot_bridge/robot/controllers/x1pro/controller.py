@@ -468,6 +468,28 @@ class X1ProController(RobotControllerBase):
         self._action_queue.insert(exec_ts, action)
         self._action_exec_queue.put((exec_ts, action))
 
+        # --- DIAG: clock domain + delay relationship (throttled) ---
+        # Prints every 50 packets.  Key fields:
+        #   master_ts   : Mac wall-clock when teleop sent the packet
+        #   slave_recv  : x1pro-3 wall-clock when we received it (= now)
+        #   smoothed     : EMA of (slave_recv - master_ts) = clock offset + net delay
+        #   buffer_delay : jitter-buffer headroom added on top
+        #   exec_ts      : what we told the exec worker to execute at
+        #   ahead_by     : exec_ts - slave_recv (>0 = scheduled in the future)
+        # If ahead_by is large/negative, exec_ts is mis-aligned to now and the
+        # exec worker either stalls (no before/after pair) or drains a backlog.
+        self._push_dbg = getattr(self, "_push_dbg", 0) + 1
+        if self._push_dbg % 50 == 1:
+            logger.info(
+                "[DIAG push] master=%.3f recv=%.3f smooth=%.3f buf=%.3f "
+                "exec_ts=%.3f ahead_by=%.3f (exec-now) qsize=%d",
+                master_ts, slave_recv_ts,
+                self._delay_estimator.smoothed_delay,
+                0.05,  # buffer_delay (matches DelayEstimator default)
+                exec_ts, exec_ts - slave_recv_ts,
+                self._action_exec_queue.qsize(),
+            )
+
     def on_udp(self, msg: dict, addr: tuple):
         """Handle a decoded UDP message from the server's UDP listener."""
         cmd = msg.get("cmd")
