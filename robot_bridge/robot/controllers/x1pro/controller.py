@@ -113,6 +113,21 @@ class X1ProController(RobotControllerBase):
             alpha=config.get("delay_ema_alpha", 0.9999),
         )
 
+        # DIAG log file (shared with exec_worker child process) for the UDP
+        # teleop latency investigation.  Both [DIAG push] (here) and
+        # [DIAG exec] (exec_worker) land in the same file.
+        import os
+        _diag_path = os.environ.get("X1PRO_DIAG_LOG", "/tmp/x1pro_exec_diag.log")
+        try:
+            _fh = logging.FileHandler(_diag_path)
+            _fh.setFormatter(logging.Formatter(
+                "%(asctime)s.%(msecs)03d %(name)s %(message)s",
+                datefmt="%H:%M:%S"))
+            logging.getLogger().addHandler(_fh)
+            logger.info("[DIAG] controller logging to %s", _diag_path)
+        except Exception:
+            logger.exception("[DIAG] failed to open diag log %s", _diag_path)
+
         # --- Multiprocess IPC ---
         ctx = mp.get_context("spawn")
         self._mp_ctx = ctx

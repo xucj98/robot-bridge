@@ -38,8 +38,19 @@ INTERVAL_WINDOW = 100
 
 
 def _setup_logging():
-    """Configure logging for the child process (not inherited via spawn)."""
+    """Configure logging for the child process (not inherited via spawn).
+
+    Also writes a DIAG log file so the UDP teleop latency investigation
+    (the [DIAG exec] lines below) can be read without chasing child-process
+    stderr.  /tmp/x1pro_exec_diag.log on the host running the robot server.
+    """
     configure_logging(stream=sys.stderr)
+    import os
+    diag_path = os.environ.get("X1PRO_DIAG_LOG", "/tmp/x1pro_exec_diag.log")
+    fh = logging.FileHandler(diag_path)
+    fh.setFormatter(logging.Formatter("%(asctime)s.%(msecs)03d %(message)s",
+                                       datefmt="%H:%M:%S"))
+    logging.getLogger().addHandler(fh)
 
 
 def _do_execute(robot, action):
