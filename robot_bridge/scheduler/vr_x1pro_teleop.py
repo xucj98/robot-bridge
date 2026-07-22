@@ -613,6 +613,19 @@ class VrX1ProTeleop:
     # Main loop
     # ------------------------------------------------------------------
     def run(self):
+        # DIAG: write per-frame timing to a file so the lag source can be
+        # read without chasing teleop's stdout.
+        import os as _os
+        _diag = _os.environ.get("X1PRO_TELEOP_DIAG_LOG", "/tmp/x1pro_teleop_diag.log")
+        try:
+            _fh = logging.FileHandler(_diag)
+            _fh.setFormatter(logging.Formatter(
+                "%(asctime)s.%(msecs)03d %(message)s", datefmt="%H:%M:%S"))
+            logging.getLogger().addHandler(_fh)
+            logger.info("[DIAG] teleop timing log -> %s", _diag)
+        except Exception:
+            logger.exception("[DIAG] teleop diag log open failed")
+
         self._keyboard = KeyboardListener()
         self._keyboard.register("r", self._toggle_recording)
         self._keyboard.register("h", self._homing)
@@ -671,6 +684,7 @@ class VrX1ProTeleop:
                     time.sleep(self._dt)
                     continue
                 vr = vr_resp["vr"]
+                t_vr_done = time.time()
 
                 # No PICO data (Send off / blacked out / xrt reconnecting)
                 # -> pause; robot holds last action.  On the *first* frame of
@@ -724,6 +738,7 @@ class VrX1ProTeleop:
                     logger.info("RESUMED — hold GRIP to re-activate arms.")
 
                 # 3. Robot get_obs: current end pose (slave_state, 1x14)
+                t_rob_start = time.time()
                 try:
                     rob_resp = self._robot.call({
                         "cmd": "get_obs",
@@ -739,6 +754,7 @@ class VrX1ProTeleop:
                     continue
                 slave = np.asarray(rob_resp["obs"]["slave_state"], dtype=np.float32)
                 slave_row = slave[0]  # (14,)
+                t_rob_done = time.time()
 
                 # 4. Map + execute
                 with self._lock:
@@ -756,6 +772,25 @@ class VrX1ProTeleop:
                     logger.exception("execute failed")
 
                 cmd_count += 1
+                t_send_done = time.time()
+                # DIAG: per-stage frame timing to locate the 1s lag.  If
+                # total >> 10ms, the loop is blocking on a WebSocket call;
+                # if vr or rob ms is large, that server is the bottleneck.
+                # If total is ~10ms but the arm still lags, the lag is
+                # downstream (mech-arm SDK / firmware), not in teleop.
+                if cmd_count % 50 == 0:
+                    logger.info(
+                        "[DIAG frame] total=%.0fms vr=%.1fms rob=%.1fms "
+                        "build+send=%.1fms | trig(L:%.2f R:%.2f) grip(L:%.2f R:%.2f)",
+                        (t_send_done - t0) * 1000,
+                        (t_vr_done - t0) * 1000,
+                        (t_rob_done - t_rob_start) * 1000,
+                        (t_send_done - t_rob_done) * 1000,
+                        float(vr.get("left_trigger", 0)),
+                        float(vr.get("right_trigger", 0)),
+                        float(vr.get("left_grip", 0)),
+                        float(vr.get("right_grip", 0)),
+                    )
                 if cmd_count % 200 == 0:
                     elapsed = time.time() - start_time
                     left_state = "ON" if self._active["left"] else "off"
