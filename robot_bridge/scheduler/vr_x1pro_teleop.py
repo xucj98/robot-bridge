@@ -37,6 +37,7 @@ conjugation ``R_hw * R_ctrl * R_hw.inv()`` (matches teleop_x1.py).
 
 import argparse
 import logging
+import math
 import signal
 import threading
 import time
@@ -82,8 +83,14 @@ CONTROL_RATE_HZ = 100.0
 # - EMA: smooth high-frequency noise during motion (adds ~10ms lag at 100Hz).
 POS_DEAD_ZONE = 0.003        # 3mm per-axis (continuous dead zone)
 ROT_DEAD_ZONE = 0.015         # ~0.86deg per-axis
-POS_EMA_ALPHA = 0.3           # lower = smoother, more lag (~30ms @100Hz)
-ROT_EMA_ALPHA = 0.3
+
+# 1€ filter params (replaces fixed EMA).  min_cutoff = resting cutoff (Hz,
+# lower = smoother, more lag); beta = speed gain (higher = faster response,
+# more jitter at speed).  VR teleop typical: min_cutoff 1-2, beta 0.01-0.1.
+POS_MIN_CUTOFF = 1.0
+POS_BETA = 0.05
+ROT_MIN_CUTOFF = 1.0
+ROT_BETA = 0.05
 
 # Velocity / acceleration limits (applied per frame at CONTROL_RATE_HZ).
 # Prevents the arm from snapping to a far target when the operator flicks
@@ -117,6 +124,55 @@ def _apply_deadzone(v: np.ndarray, d: float) -> np.ndarray:
     mask = mag > d
     out[mask] = v[mask] - np.sign(v[mask]) * d
     return out
+
+
+def _smoothing_factor(dt: float, cutoff: float) -> float:
+    """1€ filter smoothing factor (= alpha of the inner EMA)."""
+    r = 2.0 * math.pi * cutoff * dt
+    return r / (r + 1.0)
+
+
+class _OneEuroFilter1D:
+    """1€ filter for one scalar channel.
+
+    Adaptive low-pass: strong smoothing at low speed (kills jitter), weak
+    smoothing at high speed (tracks fast motion).  Reference:
+    jaantollander/OneEuroFilter.  Uses a fixed dt (loop is rate-limited)
+    instead of wall-clock t so time.time() jitter doesn't pollute the filter.
+    """
+
+    def __init__(self, x0, dt, min_cutoff, beta, d_cutoff=1.0):
+        self._dt = float(dt)
+        self._min_cutoff = float(min_cutoff)
+        self._beta = float(beta)
+        self._d_cutoff = float(d_cutoff)
+        self._x_prev = float(x0)
+        self._dx_prev = 0.0
+
+    def __call__(self, x):
+        a_d = _smoothing_factor(self._dt, self._d_cutoff)
+        dx = (x - self._x_prev) / self._dt
+        dx_hat = a_d * dx + (1.0 - a_d) * self._dx_prev
+        cutoff = self._min_cutoff + self._beta * abs(dx_hat)
+        a = _smoothing_factor(self._dt, cutoff)
+        x_hat = a * x + (1.0 - a) * self._x_prev
+        self._x_prev = x_hat
+        self._dx_prev = dx_hat
+        return x_hat
+
+
+class _VectorOneEuro:
+    """Per-axis 1€ filter for an n-D vector (independent channels)."""
+
+    def __init__(self, x0_vec, dt, **kw):
+        self._f = [_OneEuroFilter1D(float(x0_vec[i]), dt, **kw)
+                   for i in range(len(x0_vec))]
+
+    def __call__(self, x_vec):
+        return np.array(
+            [self._f[i](float(x_vec[i])) for i in range(len(self._f))],
+            dtype=float,
+        )
 
 
 class VrX1ProTeleop:
@@ -155,9 +211,15 @@ class VrX1ProTeleop:
         self._ref_ctrl_pos = {s: None for s in _ARM_SIDES}
         self._ref_ctrl_rot: Dict[str, Any] = {s: None for s in _ARM_SIDES}
 
-        # EMA smoothing state (per arm).  Reset on (re)activation.
-        self._smoothed_pos = {s: None for s in _ARM_SIDES}
-        self._smoothed_rpy = {s: None for s in _ARM_SIDES}
+        # 1€ filter state (per arm).  None = uninitialized; reset on
+        # (re)activation so the first frame passes through unfiltered.
+        self._one_euro_pos = {s: None for s in _ARM_SIDES}
+        self._one_euro_rpy = {s: None for s in _ARM_SIDES}
+
+        # User-requested recenter: re-capture the controller reference to
+        # absorb accumulated headset drift.  Flag set by _request_recenter,
+        # consumed in _update_arm where VR + robot pose is available.
+        self._recenter_requested = {s: False for s in _ARM_SIDES}
 
         # Previous frame's delivered target (for acceleration limiting).
         # Reset on (re)activation so the first frame after activation is
@@ -232,6 +294,23 @@ class VrX1ProTeleop:
         cur_rpy = np.asarray(slave_row[offset + 3:offset + 6], dtype=float).copy()
         cur_rot = Rot.from_euler("xyz", cur_rpy)
 
+        # User-requested recenter: re-capture the controller + end-effector
+        # reference so accumulated headset drift is absorbed.  Must run before
+        # the activation/delta logic below.  Only acts on an already-active
+        # arm (a freshly activated arm captures its own reference anyway).
+        if self._recenter_requested[side] and self._active[side]:
+            ctrl_pos, ctrl_rot = self._vr_controller_world(vr, side)
+            self._ref_ctrl_pos[side] = ctrl_pos
+            self._ref_ctrl_rot[side] = ctrl_rot
+            self._ref_end_pos[side] = cur_pos.copy()
+            self._ref_end_rot[side] = cur_rot
+            self._one_euro_pos[side] = None
+            self._one_euro_rpy[side] = None
+            self._prev_target_pos[side] = None
+            self._prev_target_rpy[side] = None
+            logger.info("%s arm recentered (drift absorbed).", side)
+        self._recenter_requested[side] = False
+
         grip = float(vr[f"{side}_grip"])
         trigger = float(vr[f"{side}_trigger"])
 
@@ -247,10 +326,10 @@ class VrX1ProTeleop:
             ctrl_pos, ctrl_rot = self._vr_controller_world(vr, side)
             self._ref_ctrl_pos[side] = ctrl_pos
             self._ref_ctrl_rot[side] = ctrl_rot
-            # Reset EMA + accel-limiter state so the first target is
+            # Reset 1€ filter + accel-limiter state so the first target is
             # delivered as-is (no ramp from stale state).
-            self._smoothed_pos[side] = None
-            self._smoothed_rpy[side] = None
+            self._one_euro_pos[side] = None
+            self._one_euro_rpy[side] = None
             self._prev_target_pos[side] = None
             self._prev_target_rpy[side] = None
             self._active[side] = True
@@ -270,8 +349,8 @@ class VrX1ProTeleop:
             self._ref_end_rot[side] = None
             self._ref_ctrl_pos[side] = None
             self._ref_ctrl_rot[side] = None
-            self._smoothed_pos[side] = None
-            self._smoothed_rpy[side] = None
+            self._one_euro_pos[side] = None
+            self._one_euro_rpy[side] = None
             self._prev_target_pos[side] = None
             self._prev_target_rpy[side] = None
             self._active[side] = False
@@ -295,31 +374,31 @@ class VrX1ProTeleop:
             target_rot = delta_rot * self._ref_end_rot[side]
             target_rpy = target_rot.as_euler("xyz")
 
-            # EMA low-pass: smooth high-frequency VR noise during motion.
-            # First iteration after (re)activation passes through unsmoothed
-            # to avoid a one-frame jump from the initial 0 state.
-            if self._smoothed_pos[side] is None:
-                self._smoothed_pos[side] = target_pos.copy()
-            else:
-                self._smoothed_pos[side] = (
-                    POS_EMA_ALPHA * target_pos
-                    + (1.0 - POS_EMA_ALPHA) * self._smoothed_pos[side]
+            # 1€ filter: adaptive low-pass — strong smoothing at low speed
+            # (kills jitter), weak at high speed (tracks fast motion).  First
+            # frame after (re)activation passes through unfiltered (the filter
+            # is initialized with the current target) to avoid a one-frame
+            # jump from a stale initial state.
+            if self._one_euro_pos[side] is None:
+                self._one_euro_pos[side] = _VectorOneEuro(
+                    target_pos, self._dt,
+                    min_cutoff=POS_MIN_CUTOFF, beta=POS_BETA,
                 )
-            target_pos = self._smoothed_pos[side]
+            else:
+                target_pos = self._one_euro_pos[side](target_pos)
 
-            if self._smoothed_rpy[side] is None:
-                self._smoothed_rpy[side] = target_rpy.copy()
-            else:
-                self._smoothed_rpy[side] = (
-                    ROT_EMA_ALPHA * target_rpy
-                    + (1.0 - ROT_EMA_ALPHA) * self._smoothed_rpy[side]
+            if self._one_euro_rpy[side] is None:
+                self._one_euro_rpy[side] = _VectorOneEuro(
+                    target_rpy, self._dt,
+                    min_cutoff=ROT_MIN_CUTOFF, beta=ROT_BETA,
                 )
-            target_rpy = self._smoothed_rpy[side]
+            else:
+                target_rpy = self._one_euro_rpy[side](target_rpy)
 
             # Velocity limit: cap |target - current| per frame so the arm
             # can't jump more than max_speed * dt in one step.  This is the
             # last-resort safety against "flick" motions that survived the
-            # dead zone + EMA.
+            # dead zone + 1€ filter.
             pos_speed_cap = MAX_POS_SPEED / CONTROL_RATE_HZ
             rot_speed_cap = MAX_ROT_SPEED / CONTROL_RATE_HZ
             pos_err = target_pos - cur_pos
@@ -333,7 +412,7 @@ class VrX1ProTeleop:
 
             # Acceleration limit: cap |target - prev_target| per frame so
             # the *rate of change* of the commanded target is bounded.
-            # Prevents the EMA-smoothed target from still snapping when
+            # Prevents the 1€-smoothed target from still snapping when
             # the operator reverses direction quickly.
             pos_accel_cap = MAX_POS_ACCEL / (CONTROL_RATE_HZ ** 2)
             rot_accel_cap = MAX_ROT_ACCEL / (CONTROL_RATE_HZ ** 2)
@@ -392,6 +471,19 @@ class VrX1ProTeleop:
                 self._ref_end_rot[s] = None
                 self._ref_ctrl_pos[s] = None
                 self._ref_ctrl_rot[s] = None
+
+    def _request_recenter(self):
+        """Re-capture the controller reference to absorb headset drift.
+
+        Set on user request (keyboard 'c'); consumed in _update_arm where the
+        current VR + robot pose is available.  Resets the active arms' refs so
+        delta = 0 — the arm holds its current pose and subsequent motion picks
+        up from the fresh reference.  Mirrors the recenter pattern used in
+        TeleMoMa / Open-TeleVision for headset tracking drift.
+        """
+        with self._lock:
+            for s in _ARM_SIDES:
+                self._recenter_requested[s] = True
 
     # ------------------------------------------------------------------
     # Recording (delegated to the robot server, toggled from keyboard)
@@ -486,8 +578,9 @@ class VrX1ProTeleop:
         self._keyboard = KeyboardListener()
         self._keyboard.register("r", self._toggle_recording)
         self._keyboard.register("h", self._homing)
+        self._keyboard.register("c", self._request_recenter)
         self._keyboard.start()
-        logger.info("Keyboard: r=toggle recording  h=homing")
+        logger.info("Keyboard: r=toggle recording  h=homing  c=recenter (absorb headset drift)")
 
         stop_event = threading.Event()
 
@@ -667,6 +760,7 @@ def main():
     print("  Release GRIP          -> arm holds position")
     print("  AXIS click (hold L/R) -> pause (release to resume)")
     print("  X button              -> toggle recording (or keyboard r)")
+    print("  keyboard c            -> recenter (absorb headset drift)")
     print("  Ctrl+C                -> stop")
     print("=" * 60)
 
