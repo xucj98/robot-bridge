@@ -105,8 +105,19 @@ ROT_SCALE_VEC = np.array([3.0, 3.0, 4.0])
 # gain; above it the gain linearly ramps down to 0 by THRESH+RANGE, so a
 # deliberate translation freezes the wrist, while a still hand or a pure
 # rotation (pos speed ~0) keeps full wrist sensitivity.
-ROT_SUPPRESS_THRESH = 0.05   # m/s — below this, no suppression
-ROT_SUPPRESS_RANGE = 0.30    # m/s — gain ramps 1 -> 0 over this range
+ROT_SUPPRESS_THRESH = 0.02   # m/s — below this, no suppression (was 0.05)
+ROT_SUPPRESS_RANGE = 0.15    # m/s — gain ramps 1 -> 0 over this range (was 0.30)
+
+# Rotate-suppress (mirror of the above): when the hand is rotating the
+# wrist, suppress the position delta.  Rotating the wrist carries a small
+# unintended translation; amplified by the end-effector it makes the arm
+# drift while you just want to turn the gripper.  Below POS_SUPPRESS_THRESH
+# (rad/s of end-effector angular speed) position is full gain; above it the
+# gain ramps down to 0 by THRESH+RANGE, so a deliberate wrist rotation
+# freezes the arm position, while a still hand or pure translation keeps
+# full position sensitivity.
+POS_SUPPRESS_THRESH = 0.15   # rad/s — below this, no suppression
+POS_SUPPRESS_RANGE = 1.0     # rad/s — gain ramps 1 -> 0 over this range
 
 # 1€ filter params (replaces fixed EMA).  min_cutoff = resting cutoff (Hz,
 # lower = smoother, more lag); beta = speed gain (higher = faster response,
@@ -427,6 +438,20 @@ class VrX1ProTeleop:
             # preserved, so motion beyond the dead zone picks up correctly.
             delta_pos = _apply_deadzone(delta_pos, POS_DEAD_ZONE)
             delta_rotvec = _apply_deadzone(delta_rot.as_rotvec(), ROT_DEAD_ZONE)
+            # Rotate-suppress (mirror of translate-suppress below): if the
+            # hand is rotating the wrist, the arm carries an unintended small
+            # translation that would drift the end-effector while you just
+            # want to turn the gripper.  Ramp the position gain 1 -> 0 as the
+            # end-effector angular speed crosses the threshold, so a deliberate
+            # wrist rotation freezes the arm, while a still hand or pure
+            # translation keeps full position sensitivity.
+            rot_speed = float(np.linalg.norm(delta_rotvec)) / self._dt  # rad/s
+            if rot_speed > POS_SUPPRESS_THRESH:
+                pos_gain = max(
+                    0.0,
+                    1.0 - (rot_speed - POS_SUPPRESS_THRESH) / POS_SUPPRESS_RANGE,
+                )
+                delta_pos = delta_pos * pos_gain
             # Translate-suppress: if the hand is translating, the wrist
             # carries an unintended small rotation that ROT_SCALE_VEC would
             # amplify into gripper flail.  Ramp the rotation gain 1 -> 0 as
