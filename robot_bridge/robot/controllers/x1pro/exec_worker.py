@@ -27,6 +27,10 @@ import queue
 import sys
 import time
 
+import numpy as np
+from scipy.spatial.transform import Rotation as Rot
+from scipy.spatial.transform import Slerp
+
 from robot_bridge.utils.logging import configure_logging
 
 from .buffers import TimestampedBuffer
@@ -67,6 +71,20 @@ def _do_execute(robot, action):
     robot.right_gripper.set_position(
         GripperPosition(position=clip_gripper(right[6]))
     )
+
+
+def _interpolate_action(before: np.ndarray, after: np.ndarray, alpha: float) -> np.ndarray:
+    """Interpolate xyz/gripper linearly and each arm orientation with SLERP."""
+    alpha = float(np.clip(alpha, 0.0, 1.0))
+    action = np.asarray(before, dtype=np.float32) * (1.0 - alpha)
+    action += np.asarray(after, dtype=np.float32) * alpha
+    for offset in (0, 7):
+        start = Rot.from_euler("xyz", before[offset + 3:offset + 6])
+        end = Rot.from_euler("xyz", after[offset + 3:offset + 6])
+        rotations = Rot.from_quat(np.stack([start.as_quat(), end.as_quat()]))
+        interpolated = Slerp([0.0, 1.0], rotations)([alpha])[0]
+        action[offset + 3:offset + 6] = interpolated.as_euler("xyz")
+    return action
 
 
 def exec_worker_main(
@@ -160,7 +178,7 @@ def exec_worker_main(
 
         if before is not None and after is not None:
             alpha = (now - before[0]) / max(after[0] - before[0], 1e-9)
-            action = before[1] * (1 - alpha) + after[1] * alpha
+            action = _interpolate_action(before[1], after[1], alpha)
         elif before is not None:
             # No future action queued yet — hold the last commanded action.
             # Without this, single-action senders (e.g. VR teleop) never get

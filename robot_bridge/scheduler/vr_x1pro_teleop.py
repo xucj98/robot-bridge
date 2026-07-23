@@ -29,10 +29,11 @@ fresh pose (no jump).  A true hardware e-stop would require extending
 ``robot/server.py`` (intentionally out of scope here).
 
 Pose convention: robot end pose is stored as ``[x,y,z, r,p,y, gripper]`` with
-intrinsic-xyz euler (see ``x1pro/helpers.py``).  VR poses are
-``[x,y,z, qx,qy,qz, qw]``.  All rotation math uses ``scipy.Rotation`` to avoid
-manual quaternion-order pitfalls; the headset->world frame transform is the
-conjugation ``R_hw * R_ctrl * R_hw.inv()`` (matches teleop_x1.py).
+xyz Euler at the transport boundary (see ``x1pro/helpers.py``).  VR poses are
+``[x,y,z, qx,qy,qz, qw]``.  Rotation deltas, filtering, and limits stay in
+SO(3); Euler is used only when building the legacy 14-dim action array.  The
+headset->world frame transform is the conjugation
+``R_hw * R_ctrl * R_hw.inv()`` (matches teleop_x1.py).
 """
 
 import argparse
@@ -84,29 +85,22 @@ CONTROL_RATE_HZ = 100.0
 POS_DEAD_ZONE = 0.003        # 3mm per-axis (continuous dead zone)
 ROT_DEAD_ZONE = 0.008         # ~0.46deg per-axis — small rotations still move
 
-# Wrist rotation gain, per axis of the rotation vector [rx, ry, rz].
-# Applied to the hand's rotation delta before composing the end-effector
-# target, so the wrist (J5/J6 via IK) turns faster than the hand.  Per-axis
-# because the gripper roll (twist about the approach axis) usually needs a
-# larger gain than pitch/yaw — one scalar can't cover all three.
-# The rotation vector's axes align with the robot world frame (xyz), so
-# [rx,ry,rz] here = rotation about world X/Y/Z respectively.  Which axis is
-# "gripper roll" depends on the X1 Pro end-effector orientation convention;
-# this default lifts all three and gives Z the biggest bump (typical for an
-# end-effector whose approach axis is world-Z-ish) — tune per-axis after a
-# test.  CLI --rot-scale scales the whole vector uniformly on top of this.
-ROT_SCALE_VEC = np.array([3.0, 3.0, 5.0])
+# Rotation gain.  Apply one uniform gain to the controller's local rotation
+# delta.  Per-world-axis gains distort the rotation axis and were the source
+# of the bilateral outward wrist bias (the old value was [3, 3, 5]).
+ROT_SCALE = 1.0
 
 # Translate-suppress: when the hand is translating (moving the arm in
 # space), suppress the wrist rotation delta.  A human hand can't translate
 # without the wrist carrying a small accompanying rotation; amplified by
-# ROT_SCALE_VEC that makes the gripper flail while you just want to move.
+# ROT_SCALE that makes the gripper flail while you just want to move.
 # Below ROT_SUPPRESS_THRESH (m/s of end-effector speed) rotation is full
 # gain; above it the gain linearly ramps down to 0 by THRESH+RANGE, so a
 # deliberate translation freezes the wrist, while a still hand or a pure
 # rotation (pos speed ~0) keeps full wrist sensitivity.
 ROT_SUPPRESS_THRESH = 0.02   # m/s — below this, no suppression (was 0.05)
 ROT_SUPPRESS_RANGE = 0.15    # m/s — gain ramps 1 -> 0 over this range (was 0.30)
+ROT_ACTIVE_THRESH = 0.5      # rad/s — don't suppress deliberate wrist rotation
 
 # Rotate-suppress (mirror of the above): when the hand is rotating the
 # wrist, suppress the position delta.  Rotating the wrist carries a small
@@ -132,9 +126,9 @@ ROT_BETA = 0.05
 # the controller — the arm ramps up smoothly instead of jumping.
 # Per-frame caps = max_speed / CONTROL_RATE_HZ.
 MAX_POS_SPEED = 5.0           # 5.0 m/s — max end-effector linear speed
-MAX_ROT_SPEED = 30.0          # 30.0 rad/s — max angular speed (raised to match ROT_SCALE_VEC 3-4x; 15 made the wrist lag the hand)
+MAX_ROT_SPEED = 6.0           # 6.0 rad/s — max end-effector angular speed
 MAX_POS_ACCEL = 20.0          # 20.0 m/s^2 — max linear acceleration
-MAX_ROT_ACCEL = 150.0         # 150.0 rad/s^2 — max angular acceleration (raised 60 -> 150 so target direction changes track the hand, not get dragged by the accel cap)
+MAX_ROT_ACCEL = 60.0          # 60.0 rad/s^2 — max angular acceleration
 
 _ARM_SIDES = ("left", "right")
 
@@ -159,6 +153,57 @@ def _apply_deadzone(v: np.ndarray, d: float) -> np.ndarray:
     mask = mag > d
     out[mask] = v[mask] - np.sign(v[mask]) * d
     return out
+
+
+def _apply_rotation_deadzone(rotvec: np.ndarray, d: float) -> np.ndarray:
+    """Continuous radial dead zone that preserves the rotation axis."""
+    angle = float(np.linalg.norm(rotvec))
+    if angle <= d:
+        return np.zeros(3, dtype=float)
+    return np.asarray(rotvec, dtype=float) * ((angle - d) / angle)
+
+
+def _controller_local_rotvec(reference: Rot, current: Rot) -> np.ndarray:
+    """Return the controller's dead-zoned body-frame rotation delta."""
+    return _apply_rotation_deadzone(
+        (reference.inv() * current).as_rotvec(), ROT_DEAD_ZONE
+    )
+
+
+def _compose_local_rotation(reference: Rot, rotvec: np.ndarray, gain: float) -> Rot:
+    """Apply a controller-local rotation delta in end-effector local axes."""
+    return reference * Rot.from_rotvec(np.asarray(rotvec, dtype=float) * gain)
+
+
+def _limit_rotation_step(origin: Rot, target: Rot, max_angle: float) -> Rot:
+    """Move from origin toward target by at most max_angle on SO(3)."""
+    step = (origin.inv() * target).as_rotvec()
+    angle = float(np.linalg.norm(step))
+    if angle <= max_angle or angle == 0.0:
+        return target
+    return origin * Rot.from_rotvec(step * (max_angle / angle))
+
+
+def _limit_angular_acceleration(
+    origin: Rot,
+    target: Rot,
+    previous_omega: np.ndarray,
+    dt: float,
+    max_speed: float,
+    max_accel: float,
+) -> Tuple[Rot, np.ndarray]:
+    """Limit angular velocity change, then integrate one SO(3) step."""
+    desired_omega = (origin.inv() * target).as_rotvec() / dt
+    omega_delta = desired_omega - previous_omega
+    delta_norm = float(np.linalg.norm(omega_delta))
+    max_delta = max_accel * dt
+    if delta_norm > max_delta:
+        omega_delta = omega_delta * (max_delta / delta_norm)
+    omega = previous_omega + omega_delta
+    speed = float(np.linalg.norm(omega))
+    if speed > max_speed:
+        omega = omega * (max_speed / speed)
+    return origin * Rot.from_rotvec(omega * dt), omega
 
 
 def _smoothing_factor(dt: float, cutoff: float) -> float:
@@ -210,6 +255,30 @@ class _VectorOneEuro:
         )
 
 
+class _RotationOneEuro:
+    """1-euro-style adaptive smoothing using geodesic SO(3) error."""
+
+    def __init__(self, rot0: Rot, dt: float, min_cutoff: float, beta: float,
+                 d_cutoff: float = 1.0):
+        self._rot_prev = rot0
+        self._dt = float(dt)
+        self._min_cutoff = float(min_cutoff)
+        self._beta = float(beta)
+        self._d_cutoff = float(d_cutoff)
+        self._omega_prev = np.zeros(3, dtype=float)
+
+    def __call__(self, target: Rot) -> Rot:
+        error = (self._rot_prev.inv() * target).as_rotvec()
+        omega = error / self._dt
+        a_d = _smoothing_factor(self._dt, self._d_cutoff)
+        omega_hat = a_d * omega + (1.0 - a_d) * self._omega_prev
+        cutoff = self._min_cutoff + self._beta * float(np.linalg.norm(omega_hat))
+        alpha = _smoothing_factor(self._dt, cutoff)
+        self._rot_prev = self._rot_prev * Rot.from_rotvec(alpha * error)
+        self._omega_prev = omega_hat
+        return self._rot_prev
+
+
 class VrX1ProTeleop:
     """VR teleop loop driving an X1 Pro via two transport servers.
 
@@ -217,8 +286,8 @@ class VrX1ProTeleop:
         vr_url: WebSocket URL of the VR server (``robot_bridge.vr.server``).
         robot_url: WebSocket URL of the robot server.
         scale: PICO position delta -> robot position delta scale factor.
-        rot_scale: uniform wrist gain multiplier on top of the per-axis
-            ROT_SCALE_VEC base gains (CLI --rot-scale).
+        rot_scale: uniform gain applied to the controller's local rotation
+            delta (CLI --rot-scale; 0 disables orientation changes).
         rate: Control loop frequency (Hz).
     """
 
@@ -227,7 +296,7 @@ class VrX1ProTeleop:
         vr_url: str,
         robot_url: str,
         scale: float = 1.0,
-        rot_scale: float = 1.0,
+        rot_scale: float = ROT_SCALE,
         rate: float = CONTROL_RATE_HZ,
     ):
         self._vr = WebSocketClient(url=vr_url)
@@ -241,7 +310,6 @@ class VrX1ProTeleop:
         self._udp = UDPClient()
         self._scale = float(scale)
         self._rot_scale = float(rot_scale)
-        self._rot_scale_vec = np.array(ROT_SCALE_VEC, dtype=float)
         self._dt = 1.0 / float(rate)
 
         # Per-arm teleop state (reference pose captured on grip activation)
@@ -261,11 +329,13 @@ class VrX1ProTeleop:
         # Reset to None on (re)activation so the first frame's speed is 0.
         self._prev_ctrl_pos = {s: None for s in _ARM_SIDES}
         self._prev_ctrl_rot: Dict[str, Any] = {s: None for s in _ARM_SIDES}
+        self._ema_pos_speed = {s: 0.0 for s in _ARM_SIDES}
+        self._ema_rot_speed = {s: 0.0 for s in _ARM_SIDES}
 
         # 1€ filter state (per arm).  None = uninitialized; reset on
         # (re)activation so the first frame passes through unfiltered.
         self._one_euro_pos = {s: None for s in _ARM_SIDES}
-        self._one_euro_rpy = {s: None for s in _ARM_SIDES}
+        self._one_euro_rot = {s: None for s in _ARM_SIDES}
 
         # User-requested recenter: re-capture the controller reference to
         # absorb accumulated headset drift.  Flag set by _request_recenter,
@@ -276,7 +346,10 @@ class VrX1ProTeleop:
         # Reset on (re)activation so the first frame after activation is
         # delivered as-is (no ramp from a stale previous target).
         self._prev_target_pos = {s: None for s in _ARM_SIDES}
-        self._prev_target_rpy = {s: None for s in _ARM_SIDES}
+        self._prev_target_rot: Dict[str, Any] = {s: None for s in _ARM_SIDES}
+        self._prev_target_omega = {
+            s: np.zeros(3, dtype=float) for s in _ARM_SIDES
+        }
 
         # Hold pose: when grip is released, the arm should freeze at the
         # last commanded position, not follow the sagging cur_pos from
@@ -284,7 +357,7 @@ class VrX1ProTeleop:
         # Captured once on deactivation and reused every frame until grip
         # is pressed again.
         self._hold_pos = {s: None for s in _ARM_SIDES}
-        self._hold_rpy = {s: None for s in _ARM_SIDES}
+        self._hold_rot: Dict[str, Any] = {s: None for s in _ARM_SIDES}
 
         self._lock = threading.Lock()
 
@@ -386,10 +459,13 @@ class VrX1ProTeleop:
             self._ref_end_rot[side] = cur_rot
             self._prev_ctrl_pos[side] = None
             self._prev_ctrl_rot[side] = None
+            self._ema_pos_speed[side] = 0.0
+            self._ema_rot_speed[side] = 0.0
             self._one_euro_pos[side] = None
-            self._one_euro_rpy[side] = None
+            self._one_euro_rot[side] = None
             self._prev_target_pos[side] = None
-            self._prev_target_rpy[side] = None
+            self._prev_target_rot[side] = None
+            self._prev_target_omega[side].fill(0.0)
             logger.info("%s arm recentered (drift absorbed).", side)
         self._recenter_requested[side] = False
 
@@ -412,12 +488,15 @@ class VrX1ProTeleop:
             # estimate is 0 on the first frame (no false suppression spike).
             self._prev_ctrl_pos[side] = None
             self._prev_ctrl_rot[side] = None
+            self._ema_pos_speed[side] = 0.0
+            self._ema_rot_speed[side] = 0.0
             # Reset 1€ filter + accel-limiter state so the first target is
             # delivered as-is (no ramp from stale state).
             self._one_euro_pos[side] = None
-            self._one_euro_rpy[side] = None
+            self._one_euro_rot[side] = None
             self._prev_target_pos[side] = None
-            self._prev_target_rpy[side] = None
+            self._prev_target_rot[side] = None
+            self._prev_target_omega[side].fill(0.0)
             self._active[side] = True
             logger.info("%s arm activated. end_pos=%s", side, cur_pos.round(4))
         elif not active and self._active[side]:
@@ -431,24 +510,33 @@ class VrX1ProTeleop:
             # driven, cur_pos drifts down and the hold follows it; revisit
             # (lock _prev_target or add sag compensation) if that shows up.
             self._hold_pos[side] = cur_pos.copy()
-            self._hold_rpy[side] = cur_rpy.copy()
+            self._hold_rot[side] = cur_rot
             self._ref_end_pos[side] = None
             self._ref_end_rot[side] = None
             self._ref_ctrl_pos[side] = None
             self._ref_ctrl_rot[side] = None
             self._prev_ctrl_pos[side] = None
             self._prev_ctrl_rot[side] = None
+            self._ema_pos_speed[side] = 0.0
+            self._ema_rot_speed[side] = 0.0
             self._one_euro_pos[side] = None
-            self._one_euro_rpy[side] = None
+            self._one_euro_rot[side] = None
             self._prev_target_pos[side] = None
-            self._prev_target_rpy[side] = None
+            self._prev_target_rot[side] = None
+            self._prev_target_omega[side].fill(0.0)
             self._active[side] = False
             logger.info("%s arm deactivated. holding at %s", side, self._hold_pos[side].round(4))
 
         if active:
             ctrl_pos, ctrl_rot = self._vr_controller_world(vr, side)
             delta_pos = (ctrl_pos - self._ref_ctrl_pos[side]) * self._scale
-            delta_rot = ctrl_rot * self._ref_ctrl_rot[side].inv()
+            # Body-frame delta: controller-local axes are mapped to the
+            # end-effector's local axes captured at activation.  The previous
+            # world-frame composition amplified mirrored yaw into an outward
+            # bias on both arms.
+            delta_rotvec = _controller_local_rotvec(
+                self._ref_ctrl_rot[side], ctrl_rot
+            )
 
             # Per-axis continuous dead zone (see _apply_deadzone).  A norm
             # dead zone steps at the boundary during slow motion -> jitter;
@@ -456,7 +544,6 @@ class VrX1ProTeleop:
             # hand ramps smoothly.  Only the delta is shaped; the reference is
             # preserved, so motion beyond the dead zone picks up correctly.
             delta_pos = _apply_deadzone(delta_pos, POS_DEAD_ZONE)
-            delta_rotvec = _apply_deadzone(delta_rot.as_rotvec(), ROT_DEAD_ZONE)
             # Instantaneous per-frame speed (ctrl - prev_ctrl), used for the
             # suppressors below.  MUST be the per-frame delta, NOT the
             # accumulated delta (ctrl - ref): dividing the accumulated delta
@@ -467,7 +554,9 @@ class VrX1ProTeleop:
             # speed 0 (no suppression), then prev is cached.
             if self._prev_ctrl_pos[side] is not None:
                 inst_pos = ctrl_pos - self._prev_ctrl_pos[side]
-                inst_rotvec = (ctrl_rot * self._prev_ctrl_rot[side].inv()).as_rotvec()
+                inst_rotvec = (
+                    self._prev_ctrl_rot[side].inv() * ctrl_rot
+                ).as_rotvec()
             else:
                 inst_pos = np.zeros(3)
                 inst_rotvec = np.zeros(3)
@@ -475,6 +564,16 @@ class VrX1ProTeleop:
             self._prev_ctrl_rot[side] = ctrl_rot
             inst_pos_speed = float(np.linalg.norm(inst_pos)) / self._dt      # m/s
             inst_rot_speed = float(np.linalg.norm(inst_rotvec)) / self._dt   # rad/s
+            # Smooth only the suppressor signal so threshold crossings cannot
+            # flip the position/rotation gain on alternating frames.
+            self._ema_pos_speed[side] = (
+                0.7 * self._ema_pos_speed[side] + 0.3 * inst_pos_speed
+            )
+            self._ema_rot_speed[side] = (
+                0.7 * self._ema_rot_speed[side] + 0.3 * inst_rot_speed
+            )
+            inst_pos_speed = self._ema_pos_speed[side]
+            inst_rot_speed = self._ema_rot_speed[side]
             # Rotate-suppress (mirror of translate-suppress below): if the
             # hand is rotating the wrist, the arm carries an unintended small
             # translation that would drift the end-effector while you just
@@ -489,37 +588,29 @@ class VrX1ProTeleop:
                 )
                 delta_pos = delta_pos * pos_gain
             # Translate-suppress: if the hand is translating, the wrist
-            # carries an unintended small rotation that ROT_SCALE_VEC would
+            # carries an unintended small rotation that the gain would
             # amplify into gripper flail.  Ramp the rotation gain 1 -> 0 as
             # the end-effector translation speed crosses the threshold, so
             # translating freezes the wrist while a still hand / pure
             # rotation keeps full wrist sensitivity.
-            if inst_pos_speed > ROT_SUPPRESS_THRESH:
+            if (
+                inst_pos_speed > ROT_SUPPRESS_THRESH
+                and inst_rot_speed < ROT_ACTIVE_THRESH
+            ):
                 rot_gain = max(
                     0.0,
                     1.0 - (inst_pos_speed - ROT_SUPPRESS_THRESH) / ROT_SUPPRESS_RANGE,
                 )
                 delta_rotvec = delta_rotvec * rot_gain
-            # Per-axis wrist gain: amplify hand rotation so the end-effector
-            # turns faster than the hand (rpy axes map to J5/J6 via IK).
-            # Per-axis (not one scalar) so the gripper roll axis can have a
-            # bigger gain than pitch/yaw.  Applied after the dead zone so
-            # sub-threshold noise isn't amplified, and on the rotvec
-            # (axis-angle vector) so the gain is a pure per-axis angle scale
-            # — no axis coupling.  --rot-scale multiplies the whole vector
-            # uniformly on top of the per-axis base gains.
-            delta_rotvec = delta_rotvec * self._rot_scale_vec * self._rot_scale
-            delta_rot = Rot.from_rotvec(delta_rotvec)
-
             target_pos = self._ref_end_pos[side] + delta_pos
-            target_rot = delta_rot * self._ref_end_rot[side]
-            target_rpy = target_rot.as_euler("xyz")
+            # Uniform angle gain preserves the controller's rotation axis.
+            target_rot = _compose_local_rotation(
+                self._ref_end_rot[side], delta_rotvec, self._rot_scale
+            )
 
-            # 1€ filter: adaptive low-pass — strong smoothing at low speed
-            # (kills jitter), weak at high speed (tracks fast motion).  First
-            # frame after (re)activation passes through unfiltered (the filter
-            # is initialized with the current target) to avoid a one-frame
-            # jump from a stale initial state.
+            # 1€ filter: adaptive low-pass on the geodesic rotation error.
+            # Filtering Euler components here would create artificial motion
+            # at angle wraps and near Euler singularities.
             if self._one_euro_pos[side] is None:
                 self._one_euro_pos[side] = _VectorOneEuro(
                     target_pos, self._dt,
@@ -528,47 +619,46 @@ class VrX1ProTeleop:
             else:
                 target_pos = self._one_euro_pos[side](target_pos)
 
-            if self._one_euro_rpy[side] is None:
-                self._one_euro_rpy[side] = _VectorOneEuro(
-                    target_rpy, self._dt,
+            if self._one_euro_rot[side] is None:
+                self._one_euro_rot[side] = _RotationOneEuro(
+                    target_rot, self._dt,
                     min_cutoff=ROT_MIN_CUTOFF, beta=ROT_BETA,
                 )
             else:
-                target_rpy = self._one_euro_rpy[side](target_rpy)
+                target_rot = self._one_euro_rot[side](target_rot)
 
-            # Velocity limit: cap |target - current| per frame so the arm
-            # can't jump more than max_speed * dt in one step.  This is the
-            # last-resort safety against "flick" motions that survived the
-            # dead zone + 1€ filter.
+            # Velocity limit on the shortest SO(3) error.
             pos_speed_cap = MAX_POS_SPEED / CONTROL_RATE_HZ
             rot_speed_cap = MAX_ROT_SPEED / CONTROL_RATE_HZ
             pos_err = target_pos - cur_pos
             pos_err_norm = float(np.linalg.norm(pos_err))
             if pos_err_norm > pos_speed_cap:
                 target_pos = cur_pos + pos_err * (pos_speed_cap / pos_err_norm)
-            rot_err = target_rpy - cur_rpy
-            rot_err_norm = float(np.linalg.norm(rot_err))
-            if rot_err_norm > rot_speed_cap:
-                target_rpy = cur_rpy + rot_err * (rot_speed_cap / rot_err_norm)
+            target_rot = _limit_rotation_step(cur_rot, target_rot, rot_speed_cap)
 
-            # Acceleration limit: cap |target - prev_target| per frame so
-            # the *rate of change* of the commanded target is bounded.
-            # Prevents the 1€-smoothed target from still snapping when
-            # the operator reverses direction quickly.
+            # Acceleration limit on the change in commanded angular velocity.
             pos_accel_cap = MAX_POS_ACCEL / (CONTROL_RATE_HZ ** 2)
-            rot_accel_cap = MAX_ROT_ACCEL / (CONTROL_RATE_HZ ** 2)
             if self._prev_target_pos[side] is not None:
                 pos_step = target_pos - self._prev_target_pos[side]
                 pos_step_norm = float(np.linalg.norm(pos_step))
                 if pos_step_norm > pos_accel_cap:
                     target_pos = self._prev_target_pos[side] + pos_step * (pos_accel_cap / pos_step_norm)
-            if self._prev_target_rpy[side] is not None:
-                rot_step = target_rpy - self._prev_target_rpy[side]
-                rot_step_norm = float(np.linalg.norm(rot_step))
-                if rot_step_norm > rot_accel_cap:
-                    target_rpy = self._prev_target_rpy[side] + rot_step * (rot_accel_cap / rot_step_norm)
+            if self._prev_target_rot[side] is not None:
+                target_rot, self._prev_target_omega[side] = (
+                    _limit_angular_acceleration(
+                        self._prev_target_rot[side],
+                        target_rot,
+                        self._prev_target_omega[side],
+                        self._dt,
+                        MAX_ROT_SPEED,
+                        MAX_ROT_ACCEL,
+                    )
+                )
+            else:
+                self._prev_target_omega[side].fill(0.0)
             self._prev_target_pos[side] = target_pos.copy()
-            self._prev_target_rpy[side] = target_rpy.copy()
+            self._prev_target_rot[side] = target_rot
+            target_rpy = target_rot.as_euler("xyz")
 
             self._dbg += 1
             if self._dbg % 10 == 0:
@@ -585,13 +675,20 @@ class VrX1ProTeleop:
                     side, grip, trigger, raw, float(np.linalg.norm(delta_pos)),
                     target_pos.round(4), cur_pos.round(4), err,
                 )
+                logger.info(
+                    "[teleop-rot] %s local_delta=%s target_rpy=%s cur_rpy=%s "
+                    "angle_err=%.4f",
+                    side, delta_rotvec.round(4), target_rpy.round(4),
+                    cur_rpy.round(4),
+                    float((cur_rot.inv() * target_rot).magnitude()),
+                )
         else:
             # Hold: re-send the frozen pose captured at deactivation.
             # Using cur_pos here would follow the arm as it sags under
             # gravity (cur_pos drifts down between commands).
             if self._hold_pos[side] is not None:
                 target_pos = self._hold_pos[side]
-                target_rpy = self._hold_rpy[side]
+                target_rpy = self._hold_rot[side].as_euler("xyz")
             else:
                 target_pos = cur_pos
                 target_rpy = cur_rpy
@@ -954,8 +1051,8 @@ def main():
     p.add_argument("--vr-url", default="ws://localhost:9100", help="VR server WebSocket URL")
     p.add_argument("--robot-url", default="ws://localhost:9946", help="Robot server WebSocket URL")
     p.add_argument("--scale", type=float, default=1.0, help="Position delta scale factor")
-    p.add_argument("--rot-scale", type=float, default=1.0,
-                   help="Uniform wrist gain multiplier (on top of per-axis ROT_SCALE_VEC)")
+    p.add_argument("--rot-scale", type=float, default=ROT_SCALE,
+                   help="Uniform local rotation gain (0 disables orientation changes)")
     p.add_argument("--rate", type=float, default=CONTROL_RATE_HZ, help="Control loop rate (Hz)")
     args = p.parse_args()
 
