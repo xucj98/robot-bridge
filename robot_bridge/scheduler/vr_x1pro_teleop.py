@@ -515,26 +515,14 @@ class VrX1ProTeleop:
             target_rot = delta_rot * self._ref_end_rot[side]
             target_rpy = target_rot.as_euler("xyz")
 
-            # 1€ filter: adaptive low-pass — strong smoothing at low speed
-            # (kills jitter), weak at high speed (tracks fast motion).  First
-            # frame after (re)activation passes through unfiltered (the filter
-            # is initialized with the current target) to avoid a one-frame
-            # jump from a stale initial state.
-            if self._one_euro_pos[side] is None:
-                self._one_euro_pos[side] = _VectorOneEuro(
-                    target_pos, self._dt,
-                    min_cutoff=POS_MIN_CUTOFF, beta=POS_BETA,
-                )
-            else:
-                target_pos = self._one_euro_pos[side](target_pos)
-
-            if self._one_euro_rpy[side] is None:
-                self._one_euro_rpy[side] = _VectorOneEuro(
-                    target_rpy, self._dt,
-                    min_cutoff=ROT_MIN_CUTOFF, beta=ROT_BETA,
-                )
-            else:
-                target_rpy = self._one_euro_rpy[side](target_rpy)
+            # NOTE: 1€ filter removed (experiment).  The mech-arm SDK has a
+            # ~360ms internal low-pass (measured by latency_probe), which
+            # already swallows VR tracking jitter before it reaches the
+            # actual pose.  Stacking 1€ on top only added lag (1€ lag + SDK
+            # lag) for no jitter benefit.  target now passes through unfiltered;
+            # the per-axis dead zone above still kills sub-threshold noise so
+            # a still hand keeps a still target.  Revert if actual shows jitter.
+            # (Filter state kept reset so toggling back is trivial.)
 
             # Velocity limit: cap |target - current| per frame so the arm
             # can't jump more than max_speed * dt in one step.  This is the
