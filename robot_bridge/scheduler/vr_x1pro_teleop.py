@@ -116,8 +116,8 @@ ROT_SUPPRESS_RANGE = 0.15    # m/s — gain ramps 1 -> 0 over this range (was 0.
 # gain ramps down to 0 by THRESH+RANGE, so a deliberate wrist rotation
 # freezes the arm position, while a still hand or pure translation keeps
 # full position sensitivity.
-POS_SUPPRESS_THRESH = 0.15   # rad/s — below this, no suppression
-POS_SUPPRESS_RANGE = 1.0     # rad/s — gain ramps 1 -> 0 over this range
+POS_SUPPRESS_THRESH = 2.0    # rad/s — below this, no suppression (was 0.15, too low — translating the hand carries the wrist past it and froze the arm)
+POS_SUPPRESS_RANGE = 3.0    # rad/s — gain ramps 1 -> 0 over this range (was 1.0)
 
 # 1€ filter params (replaces fixed EMA).  min_cutoff = resting cutoff (Hz,
 # lower = smoother, more lag); beta = speed gain (higher = faster response,
