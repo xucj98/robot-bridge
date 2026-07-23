@@ -15,6 +15,7 @@
 # Usage:
 #   bash scripts/run_vr_teleop.sh                              # mode=teleop, scale=1.0
 #   bash scripts/run_vr_teleop.sh --mode takeover --scale 0.5
+#   bash scripts/run_vr_teleop.sh --mode teleop --scale 0.5 --rot-scale 0
 #   bash scripts/run_vr_teleop.sh --no-teleop                  # just start services
 #   bash scripts/run_vr_teleop.sh --robot-sdk-url x2://192.168.31.174:50051
 #
@@ -34,6 +35,7 @@ ROBOT_CONFIG="$ROBOT_BRIDGE_DIR/configs/robot_controllers/x1pro.yaml"
 VR_PORT=9100
 ROBOT_PORT=9946          # aligned with colleague's run_x1pro_server.sh (9000 is rosbridge)
 SCALE=1.0
+ROT_SCALE=1.0
 MODE=teleop              # teleop | takeover
 POLICY_URL="ws://192.168.31.51:8946"
 LATENCY_STEP=4           # async pipeline latency steps (takeover/autonomous); 0 = no overlap
@@ -46,6 +48,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --mode)          MODE="$2"; shift 2;;
     --scale)         SCALE="$2"; shift 2;;
+    --rot-scale)     ROT_SCALE="$2"; shift 2;;
     --policy-url)    POLICY_URL="$2"; shift 2;;
     --latency-step)  LATENCY_STEP="$2"; shift 2;;
     --no-teleop)     RUN_CLIENT=0; shift;;
@@ -65,6 +68,7 @@ Modes:
 
 Options:
   --scale VAL           PICO->robot position scale (default 1.0; try 0.5 first)
+  --rot-scale VAL       wrist rotation scale for teleop (default 1.0; 0 disables wrist rotation)
   --policy-url URL      policy server URL (takeover mode; default ws://192.168.31.51:8946)
   --latency-step N      async pipeline latency steps (takeover; default 0)
   --no-teleop           only start the three services, don't run a client
@@ -191,9 +195,9 @@ if [[ "$RUN_CLIENT" -eq 1 ]]; then
       --scale "$SCALE" \
       --latency-step "$LATENCY_STEP"
   else
-    log "starting teleop (scale=$SCALE).  grip=arm  trigger=gripper  axis-click=pause  r=record  Ctrl+C=quit"
+    log "starting teleop (scale=$SCALE rot_scale=$ROT_SCALE).  grip=arm  trigger=gripper  axis-click=pause  r=record  Ctrl+C=quit"
     "$RB_PY" -m robot_bridge.scheduler.vr_x1pro_teleop \
-      --vr-url "$VR_URL" --robot-url "$ROBOT_URL" --scale "$SCALE"
+      --vr-url "$VR_URL" --robot-url "$ROBOT_URL" --scale "$SCALE" --rot-scale "$ROT_SCALE"
   fi
   log "client exited."
 else
