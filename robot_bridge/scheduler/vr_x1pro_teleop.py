@@ -95,7 +95,7 @@ ROT_DEAD_ZONE = 0.008         # ~0.46deg per-axis — small rotations still move
 # this default lifts all three and gives Z the biggest bump (typical for an
 # end-effector whose approach axis is world-Z-ish) — tune per-axis after a
 # test.  CLI --rot-scale scales the whole vector uniformly on top of this.
-ROT_SCALE_VEC = np.array([3.0, 3.0, 6.0])
+ROT_SCALE_VEC = np.array([3.0, 3.0, 5.0])
 
 # Translate-suppress: when the hand is translating (moving the arm in
 # space), suppress the wrist rotation delta.  A human hand can't translate
