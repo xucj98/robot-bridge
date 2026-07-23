@@ -95,7 +95,7 @@ ROT_DEAD_ZONE = 0.008         # ~0.46deg per-axis — small rotations still move
 # this default lifts all three and gives Z the biggest bump (typical for an
 # end-effector whose approach axis is world-Z-ish) — tune per-axis after a
 # test.  CLI --rot-scale scales the whole vector uniformly on top of this.
-ROT_SCALE_VEC = np.array([3.0, 3.0, 4.0])
+ROT_SCALE_VEC = np.array([3.0, 3.0, 6.0])
 
 # Translate-suppress: when the hand is translating (moving the arm in
 # space), suppress the wrist rotation delta.  A human hand can't translate
@@ -116,8 +116,8 @@ ROT_SUPPRESS_RANGE = 0.15    # m/s — gain ramps 1 -> 0 over this range (was 0.
 # gain ramps down to 0 by THRESH+RANGE, so a deliberate wrist rotation
 # freezes the arm position, while a still hand or pure translation keeps
 # full position sensitivity.
-POS_SUPPRESS_THRESH = 2.0    # rad/s — below this, no suppression (was 0.15, too low — translating the hand carries the wrist past it and froze the arm)
-POS_SUPPRESS_RANGE = 3.0    # rad/s — gain ramps 1 -> 0 over this range (was 1.0)
+POS_SUPPRESS_THRESH = 1.0    # rad/s — below this, no suppression (lowered 2.0 -> 1.0: wrist rotation freezes translation sooner)
+POS_SUPPRESS_RANGE = 2.0    # rad/s — gain ramps 1 -> 0 over this range (was 3.0, tightened)
 
 # 1€ filter params (replaces fixed EMA).  min_cutoff = resting cutoff (Hz,
 # lower = smoother, more lag); beta = speed gain (higher = faster response,
