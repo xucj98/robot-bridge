@@ -36,7 +36,7 @@ def main():
     p.add_argument("--duration", type=float, default=5.0, help="s (default 5)")
     p.add_argument("--rate", type=float, default=100.0, help="Hz (default 100)")
     p.add_argument("--side", default="right", choices=["left", "right"])
-    p.add_argument("--axis", type=int, default=0, help="0=x,1=y,2=z (default 0)")
+    p.add_argument("--axis", type=int, default=0, help="0=x,1=y,2=z pos, 6=gripper (default 0)")
     p.add_argument("--buffer-delay", type=float, default=0.05,
                    help="delay-estimator buffer_delay (s) to subtract from measured lag (default 0.05)")
     args = p.parse_args()
@@ -70,10 +70,12 @@ def main():
             # Target = base + sinusoidal offset on the chosen axis.  Other
             # dims (incl. the other arm) held at base.
             action = base.copy()
-            action[offset + args.axis] = (
-                base[offset + args.axis]
-                + args.amplitude * math.sin(2 * math.pi * args.freq * t)
-            )
+            val = (base[offset + args.axis]
+                   + args.amplitude * math.sin(2 * math.pi * args.freq * t))
+            # axis=6 is the gripper (range 0-4.5); clip to valid range.
+            if args.axis == 6:
+                val = max(0.0, min(4.5, val))
+            action[offset + args.axis] = val
             udp.send(host, udp_port,
                      {"cmd": "execute", "ts": time.time(),
                       "action": action.tolist()})
