@@ -81,7 +81,7 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         self._gripper_scale = float(gripper_scale)
         self._gripper_offset = float(gripper_offset)
 
-        self._master_client = WebSocketClient(url=master_url)
+        self._master_client = WebSocketClient(url=master_url, lazy=True)
         self._slave_udp_client = UDPClient()
 
         parsed_robot = urlparse(robot_url)

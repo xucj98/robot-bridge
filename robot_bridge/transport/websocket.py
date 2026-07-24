@@ -87,12 +87,13 @@ class WebSocketClient:
             time budget for connection retries on startup.
     """
 
-    def __init__(self, url: str = "ws://localhost:9000", timeout: float = 30.0):
+    def __init__(self, url: str = "ws://localhost:9000", timeout: float = 30.0, lazy: bool = False):
         self._url = url
         self._timeout = timeout
         self._ws = None
         self._lock = threading.Lock()
-        self._connect()
+        if not lazy:
+            self._connect()
 
     def _connect(self):
         import websockets.sync.client
@@ -117,8 +118,10 @@ class WebSocketClient:
                     raise
 
     def call(self, request: Dict[str, Any]) -> Dict[str, Any]:
-        data = packb(request)
         with self._lock:
+            if self._ws is None:
+                self._connect()
+            data = packb(request)
             self._ws.send(data)
             raw = self._ws.recv(timeout=self._timeout)
         if isinstance(raw, str):

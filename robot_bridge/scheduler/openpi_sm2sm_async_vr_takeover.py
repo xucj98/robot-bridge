@@ -313,6 +313,14 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler, VrArmMapper
 
     def _autonomous_step(self) -> bool:
         """One async policy iteration (mirrors the parent loop body)."""
+        # Skip if policy server is not connected (lazy connect not yet
+        # established).  Avoids a 30s blocking timeout on every iteration
+        # when no policy server is available — the operator can still
+        # press B/Y to switch modes immediately.
+        if self._policy_client._ws is None:
+            logger.warning("Policy server not connected, autonomous step skipped")
+            time.sleep(0.01)
+            return False
         obs_req = self.build_obs_request()
         resp = self._robot_client.call(obs_req)
         if resp.get("status") != "ok":

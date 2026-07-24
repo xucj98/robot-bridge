@@ -102,7 +102,7 @@ class SchedulerBase:
         self._control_server = None
         self._iteration = 0
 
-        self._policy_client = WebSocketClient(url=policy_url)
+        self._policy_client = WebSocketClient(url=policy_url, lazy=True)
         self._robot_client = WebSocketClient(url=robot_url)
 
         self._keyboard: KeyboardListener | None = None
@@ -168,6 +168,13 @@ class SchedulerBase:
             return meta_value
         if config_value is not None:
             return config_value
+        if not self._policy_meta:
+            logger.warning(
+                "Policy server not available and %s=%r is None — using a "
+                "safe default.  Autonomous mode will fail until a policy "
+                "server is connected.", name, config_value,
+            )
+            return 0
         raise ValueError(
             f"Parameter {name!r} not in scheduler config and policy server "
             "provided no metadata for it."
