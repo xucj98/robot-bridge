@@ -92,6 +92,7 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler, VrArmMapper
         vr_url: str,
         teleop_rate: float = 50.0,
         scale: float = 1.0,
+        rot_scale: float = 1.0,
         **kwargs,
     ):
         # OpenPiTakeoverScheduler (the new parent after the sm2sm->openpi
@@ -106,7 +107,7 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler, VrArmMapper
         self._vr = WebSocketClient(url=vr_url)
         self._teleop_dt = 1.0 / float(teleop_rate)
         self._scale = float(scale)
-        self._rot_scale = 1.0
+        self._rot_scale = float(rot_scale)
         self._dt = self._teleop_dt
         self._flip_xy = True
 
@@ -404,6 +405,7 @@ def main():
     p.add_argument("--robot-url", default="ws://localhost:9946", help="Slave robot server URL")
     p.add_argument("--vr-url", default="ws://localhost:9100", help="VR server URL")
     p.add_argument("--scale", type=float, default=1.0, help="PICO->robot position scale")
+    p.add_argument("--rot-scale", type=float, default=1.0, help="PICO->robot rotation scale")
     p.add_argument("--teleop-rate", type=float, default=50.0, help="VR teleop loop rate (Hz)")
     # Async policy params (forwarded to parent). Defaults match the working
     # openpi sm2sm config (configs/scheduler/openpi_sm2sm_async.yaml).
@@ -444,6 +446,7 @@ def main():
         vr_url=args.vr_url,
         teleop_rate=args.teleop_rate,
         scale=args.scale,
+        rot_scale=args.rot_scale,
         state_history_size=args.state_history_size,
         state_future_size=args.state_future_size,
         move_steps=args.move_steps,
