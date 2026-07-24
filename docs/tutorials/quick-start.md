@@ -10,9 +10,17 @@
 ## 1. Policy server（GPU 机器）
 
 按 [policy-server.md](policy-server.md) 部署：装好 openpi 环境 →
-robot-bridge `pip install -e .` 进同一 venv → 配 `RB_OPENPI_POLICY_DIR` /
-`RB_POLICY_PORT` → 本机 `bash scripts/remote_server/run_policy_server.sh`
-启动。该文档也包含不动真机的离线数据集验证方法。
+robot-bridge `pip install -e .` 进同一 venv → 配 `RB_POLICY_PORT` 等变量。
+启动方式二选一：
+
+- **推荐**：按 [policy-manager.md](policy-manager.md) 起 policy manager，
+  浏览器 `http://<policy-ip>:8100/` 同步/部署模型（支持开机自启，之后
+  换模型不再碰 ssh 和环境变量）；
+- 手工兜底：配 `RB_OPENPI_POLICY_DIR` 后本机
+  `bash scripts/remote_server/run_policy_server.sh`（若 manager 已托管
+  policy server，该脚本会探测到端口占用并跳过）。
+
+policy-server.md 也包含不动真机的离线数据集验证方法。
 
 ## 2. 从臂与主臂（自动部署）
 

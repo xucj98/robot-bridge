@@ -55,9 +55,12 @@ bash scripts/utils/push_code.sh -n auto       # dry-run 预览
 | `RB_ROBOT_PORT` | robot / master | 本机 robot server 端口（从臂 9946，主臂 9948；master 也是 robot，共用这个变量）。UDP 监听 = TCP+1 |
 | `RB_X1PRO_SDK_URL` / `RB_X1PRO_MASTER_SDK_URL` | robot / master | x2robot SDK 地址（注入 config 的 `params.sdk_url`） |
 | `RB_POLICY_PORT` | policy | policy server 端口（部署约定 8946） |
-| `RB_OPENPI_POLICY_DIR` | policy | checkpoint 目录（注入 `params.policy_dir`） |
+| `RB_OPENPI_POLICY_DIR` | policy | checkpoint 目录（注入 `params.policy_dir`）。手工路径用；经 policy manager 部署时不需要 |
 | `RB_OPENPI_POLICY_CONFIG` | policy | 仅老 checkpoint（无 metadata/）需要 |
 | `RB_POLICY_GPU` | policy | 选卡（默认 0，进 CUDA_VISIBLE_DEVICES） |
+| `RB_POLICY_MANAGER_PORT` | policy | policy manager 页面/API 端口（默认 8100） |
+| `RB_OPENPI_CKPT_ROOT` | policy | 本地模型库根目录（缺省取 `configs/policy_manager.yaml`） |
+| `RB_OPENPI_TRAIN_URLS` | policy | 训练服务器列表，YAML 列表 `[host:path, …]`（缺省取 yaml） |
 | `RB_X2ROBOT_OFFLINE_DATASET_DIR` | 跑离线评测的机器 | 离线数据集目录 |
 | `RB_CONTROL_PORT` | scheduler 机 | 控制 UI 端口（run_scheduler.sh 缺省 8088） |
 | `RB_LOG_LEVEL` / `RB_ROOT_LOG_LEVEL` | 所有 | 本项目日志级别 / 其他库日志级别（默认都 INFO；调试时 `RB_LOG_LEVEL=DEBUG` 只放开我们自己的日志） |
@@ -65,7 +68,8 @@ bash scripts/utils/push_code.sh -n auto       # dry-run 预览
 ## 远端服务与 tmux
 
 `scripts/remote_server/run_*.sh` 在本机执行，ssh 到目标机器、把服务跑在远端
-tmux 会话里（rb_policy / rb_robot / rb_master / rb_scheduler）：
+tmux 会话里（rb_policy / rb_robot / rb_master / rb_scheduler /
+rb_policy_manager）：
 
 - ssh 断链不杀服务；**重跑同一脚本 = reattach** 看实时日志；
 - Ctrl-B d 脱离（服务继续跑）；Ctrl-C 停止（pane 停留显示退出信息，回车关闭）；
