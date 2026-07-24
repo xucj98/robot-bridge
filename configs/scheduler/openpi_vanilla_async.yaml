@@ -1,0 +1,16 @@
+scheduler: openpi_vanilla_async
+params:
+  # move_steps: predicted steps enqueued per inference.
+  move_steps: 15
+  # latency_step: pipeline latency in policy steps.  These steps execute
+  # during the inference window and are skipped.
+  latency_step: 4
+  # control_hz: robot control frequency.
+  control_hz: 100.0
+  # image_format: encode images as JPEG for transport efficiency.
+  image_format:
+    size: [224, 224]
+    encoding: jpeg
+    quality: 90
+  debug_iterations: 0
+env_map: {}

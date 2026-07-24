@@ -614,6 +614,13 @@ class X1ProController(RobotControllerBase):
         if self._recording_proc is not None:
             self.stop_recording()
 
+        # Home the robot before stopping workers (so the arm returns to
+        # zero instead of freezing in place on Ctrl+C).
+        try:
+            self.homing()
+        except Exception:
+            logger.exception("Homing during shutdown failed")
+
         self._stop_event.set()
         self._consumer_stop.set()
         self._local_stop.set()

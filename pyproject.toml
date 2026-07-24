@@ -17,6 +17,7 @@ dependencies = [
     "websockets",
     "msgpack",
     "pyyaml",
+    "huggingface-hub>=0.30.0,<1.0",
 ]
 
 [project.optional-dependencies]

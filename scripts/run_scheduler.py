@@ -43,6 +43,20 @@ def main():
             robot_url=args.robot_url,
             **params,
         )
+    elif scheduler_name == "openpi_vanilla_sync":
+        from robot_bridge.scheduler.openpi_vanilla_sync import OpenPiVanillaSyncScheduler
+        scheduler = OpenPiVanillaSyncScheduler(
+            policy_url=args.policy_url,
+            robot_url=args.robot_url,
+            **params,
+        )
+    elif scheduler_name == "openpi_vanilla_async":
+        from robot_bridge.scheduler.openpi_vanilla_async import OpenPiVanillaAsyncScheduler
+        scheduler = OpenPiVanillaAsyncScheduler(
+            policy_url=args.policy_url,
+            robot_url=args.robot_url,
+            **params,
+        )
     elif scheduler_name == "openpi_sm2sm_async":
         from robot_bridge.scheduler.openpi_sm2sm_async import OpenPiSm2SmAsyncScheduler
         scheduler = OpenPiSm2SmAsyncScheduler(

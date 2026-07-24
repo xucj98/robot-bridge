@@ -23,9 +23,13 @@ called at the top of ``exec_worker_main``.
 import collections
 import logging
 import multiprocessing as mp
+import os
 import queue
+import signal
 import sys
 import time
+
+import numpy as np
 
 from robot_bridge.utils.logging import configure_logging
 
@@ -69,20 +73,25 @@ def exec_worker_main(
 
     Args:
         sdk_url: SDK connection URL.
-        action_queue: Queue of ``(ts, action_np)`` tuples — 
-            execute action at wall-clock time ``ts``.  
+        action_queue: Queue of ``(ts, action_np)`` tuples —
+            execute action at wall-clock time ``ts``.
         stop_event: Set when the controller is shutting down.
         ready_event: Set when the SDK connection is established.
         control_hz: Tick frequency for sampling + execution.
     """
     _setup_logging()
 
+    # Ignore SIGINT so that Ctrl+C is handled only by the main process;
+    # this worker exits cleanly when stop_event is set.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
     from x2robot import connect
     from x2robot.sdk import (
-        RobotModeParam,
-        RobotWorkMode,
+        JointPositions,
         ManipulatorControlMode,
         ManipulatorControlModeParam,
+        RobotModeParam,
+        RobotWorkMode,
     )
 
     target_interval_ms = 1000.0 / control_hz
@@ -99,13 +108,62 @@ def exec_worker_main(
     )
     logger.info("Exec worker: SDK mode, END_POSE (control_hz=%.0f, target=%.1fms)", control_hz, target_interval_ms)
 
+    # --- Homing + priming ---
+    robot.robot_control.recover_emergency_stop()
+    logger.info("Exec worker: homing ...")
+    robot.robot_control.homing()
+    logger.info("Exec worker: homing complete")
+
+    logger.info("Exec worker: priming joint controller ...")
+    robot.robot_control.set_manipulator_control_mode(
+        ManipulatorControlModeParam(mode=ManipulatorControlMode.MANIPULATOR_JOINT_POSITIONS)
+    )
+    time.sleep(0.3)
+    js = robot.left_arm.get_joint_states()
+    prime_target = list(js.position)
+    prime_target[0] += 0.05
+    robot.left_arm.set_joint_positions(JointPositions(positions=prime_target))
+    time.sleep(0.5)
+    robot.left_arm.set_joint_positions(JointPositions(positions=list(js.position)))
+    time.sleep(0.5)
+    logger.info("Exec worker: priming done")
+
+    robot.robot_control.set_manipulator_control_mode(
+        ManipulatorControlModeParam(mode=ManipulatorControlMode.MANIPULATOR_END_POSE)
+    )
+    logger.info("Exec worker: ready (control_hz=%.0f)", control_hz)
+
     ready_event.set()
+
+    # --- Trajectory logging (controlled by RB_TRAJ_LOG env var) ---
+    _traj_log_path = os.environ.get("RB_TRAJ_LOG", "")
+    _traj_log: list = []
+    _traj_raw: list = []  # raw actions arriving from queue (before buffer)
+    if _traj_log_path:
+        logger.info("Exec worker: trajectory logging to %s", _traj_log_path)
+
+    def _save_traj_log():
+        if _traj_log_path:
+            if _traj_log:
+                keys = _traj_log[0].keys()
+                out = {k: np.array([e[k] for e in _traj_log]) for k in keys}
+                np.savez(_traj_log_path.replace(".npz", "_exec.npz"), **out)
+                logger.info("Exec worker: saved %d exec points to %s", len(_traj_log), _traj_log_path)
+            if _traj_raw:
+                out_raw = {
+                    "t_recv": np.array([e["t_recv"] for e in _traj_raw]),
+                    "ts_sched": np.array([e["ts_sched"] for e in _traj_raw]),
+                    "action": np.array([e["action"] for e in _traj_raw]),
+                }
+                np.savez(_traj_log_path.replace(".npz", "_raw.npz"), **out_raw)
+                logger.info("Exec worker: saved %d raw actions to %s", len(_traj_raw), _traj_log_path)
 
     buffer = TimestampedBuffer(maxlen=300)  # 3s @ 100Hz
     dt = 1.0 / control_hz
     next_tick = time.time()
     last_exec_time = None
     interval_window = collections.deque(maxlen=INTERVAL_WINDOW)
+    action_log_count = 0  # log first N actions after each drain for debugging
 
     while not stop_event.is_set():
         # 1. Drain queue → buffer (non-blocking)
@@ -116,47 +174,83 @@ def exec_worker_main(
                 break
             ts, action = item
             buffer.insert(ts, action)
+            if _traj_log_path:
+                _traj_raw.append({
+                    "t_recv": float(time.time()),
+                    "ts_sched": float(ts),
+                    "action": action.astype(np.float32),
+                })
 
         # 2. Tick at control_hz
         time.sleep(max(0, next_tick - time.time()))
         next_tick += dt
         now = time.time()
 
-        # 3. Sample: interpolate between before and after
+        # 3. Sample: interpolate between before and after (with fallbacks)
         before = buffer.last_at_or_before(now)
         after = buffer.first_strictly_after(now)
 
         if before is not None and after is not None:
+            # Both sides available: interpolate.
             alpha = (now - before[0]) / max(after[0] - before[0], 1e-9)
             action = before[1] * (1 - alpha) + after[1] * alpha
-
-            exec_start = time.time()
-            try:
-                _do_execute(robot, action)
-            except Exception as e:
-                logger.warning("Exec worker: execute failed: %s", e)
-
+        elif after is not None:
+            # Only future actions (e.g. first batch just arrived): use first.
+            action = after[1]
+        elif before is not None:
+            # Only past actions: hold last known position.
+            action = before[1]
+        else:
+            # Buffer completely empty.
             if last_exec_time is not None:
-                interval_ms = (exec_start - last_exec_time) * 1000
-                interval_window.append(interval_ms)
-                if interval_ms > jitter_threshold_ms:
-                    logger.warning(
-                        "EXEC jitter: %.1fms (threshold=%.1fms)",
-                        interval_ms, jitter_threshold_ms,
-                    )
-                if len(interval_window) >= 20:
-                    sorted_iv = sorted(interval_window)
-                    idx = min(int(len(sorted_iv) * 0.95), len(sorted_iv) - 1)
-                    p95 = sorted_iv[idx]
-                    if p95 > p95_threshold_ms:
-                        logger.warning(
-                            "EXEC p95=%.1fms (threshold=%.1fms, window=%d)",
-                            p95, p95_threshold_ms, len(interval_window),
-                        )
-            last_exec_time = exec_start
-        
-        elif last_exec_time is not None:
-            last_exec_time = None
-            logger.warning("Exec worker: action queue drained")
+                last_exec_time = None
+                logger.warning("Exec worker: action queue drained")
+            action_log_count = 0  # reset on drain
+            continue
 
+        if _traj_log_path:
+            _traj_log.append({
+                "t": float(now),
+                "l_x": float(action[0]), "l_y": float(action[1]),
+                "l_z": float(action[2]), "l_grip": float(action[6]),
+                "r_x": float(action[7]), "r_y": float(action[8]),
+                "r_z": float(action[9]), "r_grip": float(action[13]),
+            })
+
+        # Log first few actions after each drain for debugging
+        if action_log_count < 3:
+            logger.info(
+                "EXEC[%d] L=[%+.4f %+.4f %+.4f] grip=%+.4f | R=[%+.4f %+.4f %+.4f] grip=%+.4f",
+                action_log_count,
+                action[0], action[1], action[2], action[6],
+                action[7], action[8], action[9], action[13],
+            )
+            action_log_count += 1
+
+        exec_start = time.time()
+        try:
+            _do_execute(robot, action)
+        except Exception as e:
+            logger.warning("Exec worker: execute failed: %s", e)
+
+        if last_exec_time is not None:
+            interval_ms = (exec_start - last_exec_time) * 1000
+            interval_window.append(interval_ms)
+            if interval_ms > jitter_threshold_ms:
+                logger.warning(
+                    "EXEC jitter: %.1fms (threshold=%.1fms)",
+                    interval_ms, jitter_threshold_ms,
+                )
+            if len(interval_window) >= 20:
+                sorted_iv = sorted(interval_window)
+                idx = min(int(len(sorted_iv) * 0.95), len(sorted_iv) - 1)
+                p95 = sorted_iv[idx]
+                if p95 > p95_threshold_ms:
+                    logger.warning(
+                        "EXEC p95=%.1fms (threshold=%.1fms, window=%d)",
+                        p95, p95_threshold_ms, len(interval_window),
+                    )
+        last_exec_time = exec_start
+
+    _save_traj_log()
     logger.info("Exec worker: shutting down")

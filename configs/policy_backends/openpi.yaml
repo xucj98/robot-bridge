@@ -1,6 +1,6 @@
 backend: openpi
 params:
-  policy_dir: /path/to/checkpoint/
+  policy_dir: /data/EmbodiesAI/models/clean_plate01/29999
   # Fallback training fps for legacy checkpoints without dataset
   # metadata; the checkpoint metadata wins on conflict (with a warning).
   policy_hz: 20.0

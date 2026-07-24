@@ -20,6 +20,7 @@ Total: 4 threads inside this process + 3 image threads in main process = 7 strea
 
 import logging
 import multiprocessing as mp
+import signal
 import sys
 import threading
 import time
@@ -94,6 +95,10 @@ def stream_worker_main(
             all stream threads are started.
     """
     _setup_logging()
+
+    # Ignore SIGINT so that Ctrl+C is handled only by the main process;
+    # this worker exits cleanly when stop_event is set.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
 
     from x2robot import connect
     from x2robot.sdk import (

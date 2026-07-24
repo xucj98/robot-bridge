@@ -1,0 +1,15 @@
+scheduler: openpi_vanilla_sync
+params:
+  # move_steps: predicted steps executed per inference (<= action_horizon).
+  move_steps: 15
+  # control_hz: robot control frequency.  Policy runs at policy_hz (from
+  # metadata), actions are interpolated from policy_hz → control_hz.
+  control_hz: 100.0
+  # image_format: encode images as JPEG for transport efficiency.
+  image_format:
+    size: [224, 224]
+    encoding: jpeg
+    quality: 90
+  # debug_iterations: 0 = run forever.
+  debug_iterations: 0
+env_map: {}

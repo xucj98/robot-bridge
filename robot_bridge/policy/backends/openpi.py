@@ -75,12 +75,95 @@ class OpenPiBackend(PolicyBackend):
         )
         logger.info("Policy loaded. metadata=%s", self._policy.metadata)
 
+        # Locate the Normalize transform in the inference pipeline so we
+        # can patch its norm_stats when the scheduler sends a wider state
+        # than the stats were computed on (e.g. 32-dim vs 14-dim).
+        self._normalize_transform = self._find_normalize_transform()
+
+    # ------------------------------------------------------------------
+    # Infer
+    # ------------------------------------------------------------------
     def infer(self, obs: Dict[str, Any]) -> Dict[str, Any]:
+        state = obs.get("state")
+        norm_t = self._normalize_transform
+
+        if state is not None and norm_t is not None:
+            stats = norm_t.norm_stats
+            if stats is not None and "state" in stats:
+                state_dim = state.shape[-1]
+                stats_dim = stats["state"].q01.shape[-1]
+                if state_dim > stats_dim:
+                    # Pad norm_stats so the pipeline's Normalize can
+                    # broadcast across the full state width.
+                    padded = dict(stats)
+                    padded["state"] = self._pad_norm_stats(stats["state"], state_dim)
+                    object.__setattr__(norm_t, "norm_stats", padded)
+                    try:
+                        result = self._policy.infer(obs)
+                    finally:
+                        object.__setattr__(norm_t, "norm_stats", stats)
+                    return {
+                        "actions": np.asarray(result["actions"], dtype=np.float32),
+                        "policy_timing": result.get("policy_timing", {}),
+                    }
+
         result = self._policy.infer(obs)
         return {
             "actions": np.asarray(result["actions"], dtype=np.float32),
             "policy_timing": result.get("policy_timing", {}),
         }
+
+    # ------------------------------------------------------------------
+    # NormStats helpers
+    # ------------------------------------------------------------------
+    def _find_normalize_transform(self):
+        """Return the Normalize transform instance from the policy pipeline."""
+        import openpi.transforms as _transforms
+
+        transforms = getattr(self._policy, "_input_transform", None)
+        if transforms is None:
+            return None
+        for t in getattr(transforms, "transforms", []):
+            if isinstance(t, _transforms.Normalize):
+                return t
+        return None
+
+    @staticmethod
+    def _pad_norm_stats(stats, target_dim: int):
+        """Pad a NormStats from its native dim to *target_dim*.
+
+        Repeats the original stats to fill every native-dim chunk,
+        leaving the remainder (padding region) as identity.
+        """
+        import dataclasses
+        import numpy as np
+
+        native_dim = stats.q01.shape[-1]
+        n_full = target_dim // native_dim
+
+        def _pad(arr):
+            a = np.asarray(arr)
+            chunks = [a] * n_full
+            remainder = target_dim - n_full * native_dim
+            if remainder > 0:
+                chunks.append(np.zeros(remainder, dtype=a.dtype))
+            return np.concatenate(chunks)
+
+        def _pad_ones(arr):
+            a = np.asarray(arr)
+            chunks = [a] * n_full
+            remainder = target_dim - n_full * native_dim
+            if remainder > 0:
+                chunks.append(np.ones(remainder, dtype=a.dtype))
+            return np.concatenate(chunks)
+
+        return dataclasses.replace(
+            stats,
+            mean=_pad(stats.mean),
+            std=_pad_ones(stats.std),
+            q01=_pad(stats.q01),
+            q99=_pad_ones(stats.q99),
+        )
 
     def get_metadata(self) -> Dict[str, Any]:
         """Expose training-time parameters for scheduler auto-configuration.
