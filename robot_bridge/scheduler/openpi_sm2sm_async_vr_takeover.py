@@ -38,15 +38,20 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 from scipy.spatial.transform import Rotation as Rot
+from urllib.parse import urlparse
 
 from robot_bridge.scheduler.openpi_sm2sm_async import OpenPiSm2SmAsyncScheduler
-from robot_bridge.scheduler.vr_x1pro_teleop import (
-    CONTROLLER_OFF_THRESHOLD,
-    CONTROLLER_ON_THRESHOLD,
-    R_HEADSET_TO_WORLD,
+from robot_bridge.scheduler.vr_arm_mapper import (
+    VrArmMapper,
     calc_gripper_position,
+    R_HEADSET_TO_WORLD,
+    CONTROL_RATE_HZ,
+    CONTROLLER_ON_THRESHOLD,
+    CONTROLLER_OFF_THRESHOLD,
+    _ARM_SIDES,
 )
 from robot_bridge.transport.websocket import WebSocketClient
+from robot_bridge.transport.udp import UDPClient
 from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
@@ -66,7 +71,7 @@ RECORD_BUTTON = "x_button"
 IMAGE_FORMAT = {"size": [224, 224], "encoding": "jpeg", "quality": 90}
 
 
-class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
+class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler, VrArmMapper):
     """Async scheduler with autonomous ↔ VR-teleop mode switching.
 
     Args:
@@ -101,21 +106,23 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
         self._vr = WebSocketClient(url=vr_url)
         self._teleop_dt = 1.0 / float(teleop_rate)
         self._scale = float(scale)
+        self._rot_scale = 1.0
+        self._dt = self._teleop_dt
+        self._flip_xy = True
+
+        # UDP fire-and-forget for execute (same as teleop mode).
+        _parsed = urlparse(robot_url)
+        self._robot_host = _parsed.hostname or "127.0.0.1"
+        self._robot_udp_port = (_parsed.port or 9946) + 1
+        self._udp = UDPClient()
+
+        self._init_arm_state()
 
         self._mode: str = "idle"
         self._pending_mode: Optional[str] = None
 
         # VR button edge detection
         self._prev_buttons: Dict[str, bool] = {b: False for b in list(BUTTON_MODES) + [RECORD_BUTTON]}
-
-        # VR teleop per-arm state (reference pose captured on grip activation)
-        self._active = {s: False for s in _ARM_SIDES}
-        self._ref_end_pos = {s: None for s in _ARM_SIDES}
-        self._ref_end_rot: Dict[str, Any] = {s: None for s in _ARM_SIDES}
-        self._ref_ctrl_pos = {s: None for s in _ARM_SIDES}
-        self._ref_ctrl_rot: Dict[str, Any] = {s: None for s in _ARM_SIDES}
-
-        self._dbg = 0  # debug print throttle counter
 
         self._homing_active = False
         self._keyboard: Optional[KeyboardListener] = None
@@ -195,77 +202,8 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
     # ------------------------------------------------------------------
     # VR → master mapping (shared with vr_x1pro_teleop)
     # ------------------------------------------------------------------
-    def _vr_controller_world(self, vr: Dict[str, Any], side: str):
-        """Return (pos_world, rot_world) for one VR controller.
-
-        VR pose is [x,y,z, qx,qy,qz, qw]; headset→world via conjugation.
-        """
-        pose = np.asarray(vr[f"{side}_controller_pose"], dtype=float)
-        pos = pose[:3]
-        rot = Rot.from_quat(pose[3:7])
-        pos_w = R_HEADSET_TO_WORLD.apply(pos)
-        rot_w = R_HEADSET_TO_WORLD * rot * R_HEADSET_TO_WORLD.inv()
-        return pos_w, rot_w
-
-    def _update_arm(self, vr: Dict[str, Any], slave_row: np.ndarray, side: str) -> np.ndarray:
-        """Return 7-dim [x,y,z,r,p,y,gripper] target for one arm."""
-        offset = 0 if side == "left" else 7
-        cur_pos = np.asarray(slave_row[offset:offset + 3], dtype=float).copy()
-        cur_rpy = np.asarray(slave_row[offset + 3:offset + 6], dtype=float).copy()
-        cur_rot = Rot.from_euler("xyz", cur_rpy)
-
-        grip = float(vr[f"{side}_grip"])
-        trigger = float(vr[f"{side}_trigger"])
-
-        if self._active[side]:
-            active = grip > CONTROLLER_OFF_THRESHOLD
-        else:
-            active = grip > CONTROLLER_ON_THRESHOLD
-
-        if active and not self._active[side]:
-            self._ref_end_pos[side] = cur_pos.copy()
-            self._ref_end_rot[side] = cur_rot
-            cpos, crot = self._vr_controller_world(vr, side)
-            self._ref_ctrl_pos[side] = cpos
-            self._ref_ctrl_rot[side] = crot
-            self._active[side] = True
-            logger.info("%s arm activated. end_pos=%s", side, cur_pos.round(4))
-        elif not active and self._active[side]:
-            self._ref_end_pos[side] = None
-            self._ref_end_rot[side] = None
-            self._ref_ctrl_pos[side] = None
-            self._ref_ctrl_rot[side] = None
-            self._active[side] = False
-            logger.info("%s arm deactivated.", side)
-
-        if active:
-            cpos, crot = self._vr_controller_world(vr, side)
-            delta_pos = (cpos - self._ref_ctrl_pos[side]) * self._scale
-            delta_rot = crot * self._ref_ctrl_rot[side].inv()
-            target_pos = self._ref_end_pos[side] + delta_pos
-            target_rot = delta_rot * self._ref_end_rot[side]
-            target_rpy = target_rot.as_euler("xyz")
-            self._dbg += 1
-            if self._dbg % 20 == 0:
-                raw = float(np.linalg.norm(cpos - self._ref_ctrl_pos[side]))
-                logger.info(
-                    "[teleop-dbg] %s grip=%.2f trig=%.2f act=%s |rawΔ|=%.4f |scaledΔ|=%.4f target=%s cpos=%s",
-                    side, grip, trigger, self._active[side], raw,
-                    float(np.linalg.norm(delta_pos)), target_pos.round(4),
-                    cpos.round(4),
-                )
-        else:
-            target_pos = cur_pos
-            target_rpy = cur_rpy
-
-        gripper = calc_gripper_position(trigger)
-        return np.concatenate([target_pos, target_rpy, [gripper]]).astype(np.float32)
-
-    def _build_vr_action(self, vr: Dict[str, Any], slave_row: np.ndarray) -> np.ndarray:
-        """Build a single (1, 14) master action = [left(7), right(7)]."""
-        left = self._update_arm(vr, slave_row, "left")
-        right = self._update_arm(vr, slave_row, "right")
-        return np.concatenate([left, right])[np.newaxis, :]
+    # _vr_controller_world, _update_arm, _build_action are inherited
+    # from VrArmMapper — same filtering / suppression / limiting as teleop.
 
     def _deactivate_all(self):
         for s in _ARM_SIDES:
@@ -352,7 +290,7 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
         return resp["vr"]
 
     def _vr_teleop_step(self, vr: Dict[str, Any]):
-        """One VR teleop iteration: get slave pose → map VR → execute."""
+        """One VR teleop iteration: get slave pose → map VR → execute (UDP)."""
         try:
             resp = self._robot_client.call({"cmd": "get_obs", "slave_state_ts": [0.0]})
         except Exception:
@@ -362,13 +300,13 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler):
             logger.warning("robot get_obs error: %s", resp)
             return
         slave = np.asarray(resp["obs"]["slave_state"], dtype=np.float32)
-        action = self._build_vr_action(vr, slave[0])  # (1, 14)
+        action = self._build_action(vr, slave[0])  # (1, 14) — from VrArmMapper
         try:
-            self._robot_client.call({
-                "cmd": "execute",
-                "actions": {"arms": action},
-                "blocking": False,
-            })
+            self._udp.send(
+                self._robot_host, self._robot_udp_port,
+                {"cmd": "execute", "ts": time.time(),
+                 "action": action[0].tolist()},
+            )
         except Exception:
             logger.exception("execute failed in teleop")
 

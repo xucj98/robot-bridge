@@ -2,7 +2,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation as Rot
 
 from robot_bridge.robot.controllers.x1pro.exec_worker import _interpolate_action
-from robot_bridge.scheduler.vr_x1pro_teleop import (
+from robot_bridge.scheduler.vr_arm_mapper import (
     ROT_DEAD_ZONE,
     _RotationOneEuro,
     _compose_local_rotation,
