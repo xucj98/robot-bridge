@@ -65,9 +65,13 @@ tmux send-keys -t "$SESSION:0.0" \
 tmux send-keys -t "$ROBOT_PANE" \
     "echo '=== Offline Robot Server (dataset=$RB_X2ROBOT_OFFLINE_DATASET_DIR) ==='; $ROBOT_ENV $RB_PY scripts/run_robot_server.py --config configs/robot_controllers/x2robot_offline.yaml --port $ROBOT_PORT" Enter
 
-sleep 2
+# Start the scheduler only once both servers are listening: a cold
+# checkpoint load takes ~30s on a SATA SSD (6 GiB @ ~300 MB/s), which
+# would exhaust the scheduler's connect-retry budget.  That budget
+# stays at its default — 30s without a listening server at runtime
+# means something is actually wrong.
 tmux send-keys -t "$SCHED_PANE" \
-    "echo '=== Scheduler (openpi_offline ${SCHED_OVERRIDES:-defaults}) ==='; RB_LOG_LEVEL=$RB_LOG_LEVEL $RB_PY scripts/run_scheduler.py --config configs/scheduler/openpi_offline.yaml --policy-url ws://localhost:$POLICY_PORT --robot-url ws://localhost:$ROBOT_PORT --overrides $SCHED_OVERRIDES" Enter
+    "echo '=== Scheduler (openpi_offline ${SCHED_OVERRIDES:-defaults}) ==='; echo 'Waiting for policy ($POLICY_PORT) and robot ($ROBOT_PORT) servers...'; for i in \$(seq 1 120); do nc -z localhost $POLICY_PORT && nc -z localhost $ROBOT_PORT && break; sleep 1; done; RB_LOG_LEVEL=$RB_LOG_LEVEL $RB_PY scripts/run_scheduler.py --config configs/scheduler/openpi_offline.yaml --policy-url ws://localhost:$POLICY_PORT --robot-url ws://localhost:$ROBOT_PORT --overrides $SCHED_OVERRIDES" Enter
 
 tmux select-pane -t "$SCHED_PANE"
 tmux attach -t "$SESSION"
