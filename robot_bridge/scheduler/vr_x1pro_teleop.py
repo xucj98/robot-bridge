@@ -384,7 +384,7 @@ class VrX1ProTeleop:
         # time, 'f' toggles a left-multiply by diag(-1,-1,1) (= Rz(180))
         # so the operator flips forward/back + left/right live.  Z (up)
         # is never flipped.
-        self._flip_xy = False
+        self._flip_xy = True
         self._FLIP_XY = Rot.from_matrix(np.diag([-1.0, -1.0, 1.0]))
 
         # Recording state (stop_recording can take ~10s, so run in a thread)
