@@ -172,7 +172,9 @@ def _controller_local_rotvec(reference: Rot, current: Rot) -> np.ndarray:
 
 def _compose_local_rotation(reference: Rot, rotvec: np.ndarray, gain: float) -> Rot:
     """Apply a controller-local rotation delta in end-effector local axes."""
-    return reference * Rot.from_rotvec(np.asarray(rotvec, dtype=float) * gain)
+    rv = np.asarray(rotvec, dtype=float).copy()
+    rv[1] = -rv[1]  # flip pitch (wrist up/down) direction
+    return reference * Rot.from_rotvec(rv * gain)
 
 
 def _limit_rotation_step(origin: Rot, target: Rot, max_angle: float) -> Rot:
