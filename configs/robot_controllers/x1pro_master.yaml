@@ -1,7 +1,8 @@
 controller: x1pro_master
 params:
   sdk_url: x2://127.0.0.1:50051
+  # 必须与 scheduler/slave 的 control_hz 一致：它同时决定 execute 的
+  # 时间戳间隔，镜像 chunk 按 scheduler 的 control_hz 插值。
   control_hz: 100.0
-  align_rate_hz: 200.0
 env_map:
   params.sdk_url: RB_X1PRO_MASTER_SDK_URL

@@ -1,15 +1,27 @@
-"""Takeover scheduler for smp2smp — autonomous ↔ teleop mode switching.
+"""Takeover scheduler for smp2smp — autonomous ↔ teleop mode switching
+with master follow (design: docs/design/master-follow-takeover.md).
 
 Extends :class:`OpenPiScheduler` (phase + prompt + homing reset)
 with three modes:
 
   - **idle** (key i): master arm idle, no commands to the slave.
-  - **teleop** (key t): master aligns to the slave, enters gravity
-    comp, then pushes state via UDP.  The scheduler relays each packet
-    (master → scheduler → slave), applying only the task-level gripper
-    map ``slave = scale * master + offset`` (UI-settable; the master
-    reports raw 0-1 button travel).  No policy calls.
-  - **autonomous** (key a): runs the parent's policy loop.
+  - **teleop** (key t): master enters gravity comp and pushes state
+    via UDP.  The scheduler relays each packet (master → scheduler →
+    slave), applying only the task-level gripper map ``slave = scale
+    * master + offset`` (UI-settable; the master reports raw 0-1
+    button travel).  No policy calls.
+  - **autonomous** (key a): runs the parent's policy loop, and
+    **mirrors every executed chunk to the master** (follow): the
+    master shadows the slave's trajectory, so a takeover needs no
+    alignment — pressing t just switches the master to gravity comp
+    and starts the relay.
+
+"Follow" is purely this scheduler's orchestration (master in
+end_pose mode + chunks mirrored via ``after_execute``); the master
+itself only knows modes and chunk execution.  Alignment survives as
+a residual-gated speed-capped trajectory sent through the same
+``execute`` command — it runs only when the master is far from the
+slave (cold start, arm moved by hand), never on the a↔t hot path.
 
 Entering autonomous is a fresh autonomous start (``_enter_autonomous``):
 
@@ -21,13 +33,18 @@ Entering autonomous is a fresh autonomous start (``_enter_autonomous``):
   - execution starts immediately — switching to autonomous *is* the
     operator's go signal (no pause).
 
-Homing works in any mode (in teleop the scheduler drops to idle
-first); it homes the slave and master in parallel and resets the
-phase to initial (task reset, parent semantics).
+Homing works in any mode and **ends in idle** (the scheduler drops
+to idle first — "h, then a to restart"); it homes the slave and
+master in parallel and resets the phase to initial (task reset,
+parent semantics).  The master homes through its own chunk path and
+both arms end at zero, so the next autonomous stretch resumes follow
+with ~zero residual.
 
 Mode transitions happen at iteration boundaries.  A switch away from
 autonomous invalidates the chunk being computed (same drop mechanism
-as homing), so no stale action reaches the robot.
+as homing), so no stale action reaches the robot — and a dropped
+chunk never reaches ``after_execute``, so the master never executes
+a trajectory the slave did not.
 
 Keyboard: parent shortcuts plus  i=idle  t=teleop  a=autonomous.
 """
@@ -44,10 +61,18 @@ import numpy as np
 from robot_bridge.scheduler.openpi import OpenPiScheduler
 from robot_bridge.transport import UDPClient, UDPServer, WebSocketClient
 from robot_bridge.utils.keyboard import KeyboardListener
+from robot_bridge.utils.trajectory import linear_trajectory
 
 logger = logging.getLogger(__name__)
 
 MODES = ["idle", "teleop", "autonomous"]
+
+# Alignment is residual-gated: below this positional residual (m) the
+# master already stands at the slave's pose and the trajectory is
+# skipped.  Fixed behaviour, not config (conventions §1).
+ALIGN_SKIP_THRESHOLD = 0.02
+# Speed cap (m/s) for the alignment trajectory.
+ALIGN_SPEED = 0.15
 
 
 class OpenPiTakeoverScheduler(OpenPiScheduler):
@@ -163,8 +188,30 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         )
 
     # ------------------------------------------------------------------
-    # Homing (slave + master in parallel)
+    # Homing (slave + master in parallel; ends in idle + paused)
     # ------------------------------------------------------------------
+    def _homing(self):
+        """Takeover semantics: homing = task reset **ending in idle**
+        + paused ("h, then a to restart").  Request the idle
+        transition alongside the parent's flags — the in-flight chunk
+        is dropped (pending mode + homing both invalidate it), the
+        run loop transitions at the iteration boundary and homes in
+        idle, so the UI never shows autonomous over a reset robot."""
+        self._set_pending("idle")
+        super()._homing()
+
+    def _do_homing(self):
+        """Ensure the idle transition happened before homing runs.
+
+        The normal path (run-loop top) has already processed the
+        pending idle; this covers the race where the request lands
+        after the loop-top check but before the parent's homing hook
+        inside build_obs_request fires — without this the reset would
+        execute with the scheduler still in autonomous."""
+        if self._mode != "idle":
+            self._transition_to("idle")
+        super()._do_homing()
+
     def _call_homing(self):
         def _call(client, name):
             try:
@@ -227,38 +274,100 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
 
         logger.info("Mode: %s → %s", old, mode)
 
-    def _enter_teleop(self):
-        """Transition into teleop: align master → gravity comp → start relay."""
-        # 1. Get slave pose
+    # ------------------------------------------------------------------
+    # Master alignment (residual-gated) + follow mirroring
+    # ------------------------------------------------------------------
+    def _get_slave_pose(self) -> np.ndarray:
         resp = self._robot_client.call({"cmd": "get_obs", "slave_state_ts": [0.0]})
         if resp.get("status") != "ok":
-            logger.error("Failed to get slave pose for alignment: %s", resp)
-            return
-        slave_pose = resp["obs"]["slave_state"][0]
-        logger.info("Aligning master to slave pose: l=%s r=%s", slave_pose[:3], slave_pose[7:10])
+            raise RuntimeError(f"slave get_obs failed: {resp}")
+        return np.asarray(resp["obs"]["slave_state"], dtype=np.float32)[0]
 
-        # 2. Master → end_pose mode
+    def _get_master_pose(self) -> np.ndarray:
+        resp = self._master_client.call({"cmd": "get_obs", "master_state_ts": [0.0]})
+        if resp.get("status") != "ok":
+            raise RuntimeError(f"master get_obs failed: {resp}")
+        return np.asarray(resp["obs"]["master_state"], dtype=np.float32)[0]
+
+    def _ensure_master_aligned(self):
+        """Put the master in end_pose mode at the slave's pose.
+
+        Idempotent: with follow having tracked the slave (the normal
+        a↔t path) the residual is ~0 and the alignment trajectory is
+        skipped — this is what makes takeover seamless.  A large
+        residual (cold start, master moved by hand) runs a
+        speed-capped linear trajectory through the ordinary chunk
+        path (blocking).
+        """
         resp = self._master_client.call({"cmd": "set_mode", "mode": "end_pose"})
         if resp.get("status") != "ok":
-            logger.error("Master set_mode(end_pose) failed: %s", resp)
+            raise RuntimeError(f"master set_mode(end_pose) failed: {resp}")
+
+        slave_pose = self._get_slave_pose()
+        master_pose = self._get_master_pose()
+        diff = master_pose - slave_pose
+        residual = max(
+            float(np.linalg.norm(diff[:3])),
+            float(np.linalg.norm(diff[7:10])),
+        )
+        if residual <= ALIGN_SKIP_THRESHOLD:
+            logger.info("Master aligned (residual %.3fm), alignment skipped", residual)
             return
 
-        # 3. TOPPRA alignment (blocking)
-        actions = {"arms": slave_pose.reshape(1, 14).astype(np.float32)}
-        resp = self._master_client.call({"cmd": "execute", "actions": actions, "blocking": True})
+        traj = linear_trajectory(master_pose, slave_pose, ALIGN_SPEED, self._control_hz)
+        logger.info(
+            "Aligning master to slave: residual=%.3fm, %d steps @ %.2f m/s",
+            residual, len(traj), ALIGN_SPEED,
+        )
+        resp = self._master_client.call({
+            "cmd": "execute", "actions": {"arms": traj}, "blocking": True,
+        })
         if resp.get("status") != "ok":
-            logger.error("Master alignment failed: %s", resp)
-            return
+            raise RuntimeError(f"master alignment failed: {resp}")
         logger.info("Master aligned to slave")
 
-        # 4. Gravity comp
+    def after_execute(self, act_req: Dict[str, Any]):
+        """Mirror the executed chunk to the master (follow).
+
+        The master assigns its own timestamps with the same algorithm
+        as the slave, so back-to-back delivery keeps both timelines
+        aligned.  A mirror failure must not stop the policy loop —
+        the master is auxiliary; the residual gate re-aligns on the
+        next mode transition if follow silently lagged.
+        """
+        if self._mode != "autonomous":
+            return
+        try:
+            resp = self._master_client.call({
+                "cmd": "execute", "actions": act_req["actions"], "blocking": False,
+            })
+            if resp.get("status") != "ok":
+                logger.warning("Follow mirror failed: %s", resp)
+        except Exception as e:
+            logger.warning("Follow mirror error: %s", e)
+
+    # ------------------------------------------------------------------
+    # Mode entries / exits
+    # ------------------------------------------------------------------
+    def _enter_teleop(self):
+        """Gravity comp + relay.  No alignment on the hot path: with
+        follow active the master already stands at the slave's pose
+        (the residual gate re-runs the trajectory only from cold
+        states, e.g. idle → teleop with the master parked elsewhere)."""
+        try:
+            self._ensure_master_aligned()
+        except Exception as e:
+            logger.error("Teleop entry: master alignment failed: %s", e)
+            return
+
+        # Gravity comp (clears the master's buffer + gate internally)
         resp = self._master_client.call({"cmd": "set_mode", "mode": "teleop"})
         if resp.get("status") != "ok":
             logger.error("Master set_mode(teleop) failed: %s", resp)
             return
         logger.info("Master in gravity comp mode")
 
-        # 5. Start UDP state push (to this scheduler's own listener)
+        # Start UDP state push (to this scheduler's own listener)
         local_ip = self._get_local_ip()
         listen_port = self._master_state_listener.port
         resp = self._master_client.call({
@@ -276,16 +385,13 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         )
 
     def _exit_teleop(self):
-        """Exit teleop: stop relay, master to idle."""
+        """Stop the relay.  The master's next mode is the incoming
+        mode's business (idle sets idle, autonomous sets end_pose) —
+        no idle detour in between."""
         try:
             self._master_client.call({"cmd": "stop_state_push"})
         except Exception as e:
             logger.warning("stop_state_push failed: %s", e)
-
-        try:
-            self._master_client.call({"cmd": "set_mode", "mode": "idle"})
-        except Exception as e:
-            logger.warning("Master set_mode(idle) on exit failed: %s", e)
 
     def _enter_idle(self):
         """Enter idle: master to idle, no slave commands."""
@@ -301,7 +407,19 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         The phase (a plain scalar, including any manual override made
         meanwhile) and its lock survive untouched.  Switching to
         autonomous is the operator's go signal: no pause.
+
+        Also starts follow: master executable (end_pose) and at the
+        slave's pose, ready to shadow the mirrored chunks.  A master
+        failure degrades to follow-less autonomy (logged) — the
+        policy loop must not depend on the master being up.
         """
+        try:
+            self._ensure_master_aligned()
+        except Exception as e:
+            logger.error(
+                "Follow setup failed: %s (autonomous continues without follow)", e
+            )
+
         self._auto_starting = True
         self._last_logged_phase = None
         self._single_step = False
@@ -326,14 +444,13 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
     def _shutdown(self):
         # Stop the teleop path first so no master packets flow while
         # closing; leave the master in idle regardless of mode (it may
-        # be in gravity comp from a previous crashed run).
+        # be in gravity comp or end_pose from a previous crashed run).
         if self._mode == "teleop":
-            self._exit_teleop()  # stops state push + sets master idle
-        else:
-            try:
-                self._master_client.call({"cmd": "set_mode", "mode": "idle"})
-            except Exception as e:
-                logger.warning("Master set_mode(idle) on shutdown failed: %s", e)
+            self._exit_teleop()  # stops the state push
+        try:
+            self._master_client.call({"cmd": "set_mode", "mode": "idle"})
+        except Exception as e:
+            logger.warning("Master set_mode(idle) on shutdown failed: %s", e)
 
         if self._master_state_listener is not None:
             self._master_state_listener.shutdown()
@@ -354,11 +471,11 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
                     if pending != self._mode:
                         self._transition_to(pending)
 
-                # Homing outside autonomous runs here (inside
-                # autonomous the parent handles it at obs time).
+                # Homing runs here for every mode: an autonomous h
+                # sets pending idle (see _homing), the transition
+                # above lands first, and this branch homes in idle.
+                # _do_homing itself forces idle as a race backstop.
                 if self._homing_requested and self._mode != "autonomous":
-                    if self._mode == "teleop":
-                        self._transition_to("idle")
                     self._do_homing()
 
                 if self._mode == "autonomous":

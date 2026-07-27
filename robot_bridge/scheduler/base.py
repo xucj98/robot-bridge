@@ -246,6 +246,17 @@ class SchedulerBase:
         """
         raise NotImplementedError
 
+    def after_execute(self, act_req: Dict[str, Any]):
+        """Hook called after a successful robot ``execute`` (step 5).
+
+        Default no-op.  The takeover scheduler overrides this to
+        mirror the executed chunk to the master arm (follow).  Runs
+        only for chunks the robot accepted — dropped chunks
+        (``build_act_request`` returning None) and failed executes
+        never reach it.
+        """
+        pass
+
     def setup_keyboard_handlers(self, kl: KeyboardListener):
         """Register key bindings on the keyboard listener.
 
@@ -420,6 +431,8 @@ class SchedulerBase:
         if resp.get("status") != "ok":
             logger.error("execute failed: %s", resp)
             return "retry"
+
+        self.after_execute(act_req)
 
         elapsed = time.time() - t0
         logger.debug(

@@ -65,7 +65,7 @@ teleop/idle → auto 则不碰 phase/锁定/prompt/latency（普通成员变量�
 | idle→teleop / teleop→idle | — | — | — | — | — | teleop 动作进出 | 无（非 auto 无推理） |
 | idle/teleop→auto | 保留 | 保留 | — | **强制清除** | 置位 | 沿用（teleop 轨迹即 master 历史） | 无 |
 | auto→idle/teleop | — | — | — | — | — | 残余 pending 走完（~latency 步） | **丢弃** |
-| homing（任意模式；teleop 先降 idle） | **→initial** | **清除** | — | **强制暂停** | 置位 | **清空** | **丢弃** |
+| homing（任意模式；**先降 idle**，2026-07-27 起含 autonomous） | **→initial** | **清除** | — | **强制暂停** | 置位 | **清空** | **丢弃** |
 | 手动 phase（0-9） | →手动值 | — | — | 单步门放行（旧 chunk 丢弃、重推、重新暂停） | — | 残余走完 | **丢弃**（epoch） |
 | 锁定/解锁（l） | —（锁定期 chunk 不推进它） | 切换 | — | — | — | — | 不丢 |
 | 手动 prompt | — | — | →选中值 | 单步门放行（旧 chunk 丢弃、重推、重新暂停） | — | 残余走完 | **丢弃**（epoch） |
