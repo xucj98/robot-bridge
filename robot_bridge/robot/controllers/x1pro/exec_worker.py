@@ -121,18 +121,93 @@ def exec_worker_main(
     time.sleep(0.3)
     js = robot.left_arm.get_joint_states()
     prime_target = list(js.position)
-    prime_target[0] += 0.05
+    prime_target[0] += 0.02
     robot.left_arm.set_joint_positions(JointPositions(positions=prime_target))
     time.sleep(0.5)
     robot.left_arm.set_joint_positions(JointPositions(positions=list(js.position)))
     time.sleep(0.5)
     logger.info("Exec worker: priming done")
 
+    # --- Initial pose: lift elbow + bend forearm downward for table view ---
+    #
+    # After homing the arms are fully straight.  Two adjustments applied
+    # simultaneously in joint space:
+    #   joint 1 (shoulder pitch) — positive delta lifts the elbow higher
+    #   joint 2 (elbow pitch)    — negative delta bends the forearm down
+    # Together the arm ends up in a downward-looking posture with the
+    # wrist cameras naturally aimed at the table.
+    #
+    # The transition is smoothed via cubic ease-in-out interpolation so
+    # there is no sudden jerk on startup.
+    #
+    # Env vars:
+    #   RB_INIT_SHOULDER_DELTA  – shoulder joint (index 1) delta, radians
+    #                             (default 0.5, positive=lift elbow)
+    #   RB_INIT_ELBOW_DELTA     – elbow joint (index 2) delta, radians
+    #                             (default -0.25, negative=bend forearm down)
+    #   RB_INIT_POSE_STEPS      – interpolation steps (default 20)
+    #   RB_INIT_POSE_DURATION   – total duration in seconds (default 1.0)
+    _shoulder_delta = float(os.environ.get("RB_INIT_SHOULDER_DELTA", "1.2"))
+    _elbow_delta = float(os.environ.get("RB_INIT_ELBOW_DELTA", "-0.45"))
+    _pose_steps = int(os.environ.get("RB_INIT_POSE_STEPS", "20"))
+    _pose_duration = float(os.environ.get("RB_INIT_POSE_DURATION", "1.0"))
+
+    if _shoulder_delta != 0.0 or _elbow_delta != 0.0:
+        logger.info(
+            "Exec worker: initial pose "
+            "(shoulder_delta=%.3f, elbow_delta=%.3f, steps=%d, duration=%.1fs)",
+            _shoulder_delta, _elbow_delta, _pose_steps, _pose_duration,
+        )
+
+        left_js = robot.left_arm.get_joint_states()
+        right_js = robot.right_arm.get_joint_states()
+        left_start = np.array(list(left_js.position), dtype=np.float64)
+        right_start = np.array(list(right_js.position), dtype=np.float64)
+
+        left_target = left_start.copy()
+        right_target = right_start.copy()
+        left_target[1] += _shoulder_delta
+        left_target[2] += _elbow_delta
+        right_target[1] += _shoulder_delta
+        right_target[2] += _elbow_delta
+
+        logger.info(
+            "Exec worker: left  start joints: %s",
+            [f"{v:.3f}" for v in left_start],
+        )
+        logger.info(
+            "Exec worker: left  target joints: %s",
+            [f"{v:.3f}" for v in left_target],
+        )
+
+        step_dt = _pose_duration / _pose_steps
+        for i in range(1, _pose_steps + 1):
+            t = i / _pose_steps
+            # Cubic ease-in-out (smoothstep): zero velocity at both ends
+            t_smooth = t * t * (3.0 - 2.0 * t)
+            left_interp = left_start + (left_target - left_start) * t_smooth
+            right_interp = right_start + (right_target - right_start) * t_smooth
+            robot.left_arm.set_joint_positions(
+                JointPositions(positions=left_interp.tolist())
+            )
+            robot.right_arm.set_joint_positions(
+                JointPositions(positions=right_interp.tolist())
+            )
+            time.sleep(step_dt)
+
+        logger.info(
+            "Exec worker: initial pose done — "
+            "left  (j1,j2): (%.3f,%.3f)→(%.3f,%.3f), "
+            "right (j1,j2): (%.3f,%.3f)→(%.3f,%.3f)",
+            left_start[1], left_start[2], left_target[1], left_target[2],
+            right_start[1], right_start[2], right_target[1], right_target[2],
+        )
+
+    # Switch back to END_POSE mode for the streaming control loop.
     robot.robot_control.set_manipulator_control_mode(
         ManipulatorControlModeParam(mode=ManipulatorControlMode.MANIPULATOR_END_POSE)
     )
     logger.info("Exec worker: ready (control_hz=%.0f)", control_hz)
-
     ready_event.set()
 
     # --- Trajectory logging (controlled by RB_TRAJ_LOG env var) ---
@@ -157,6 +232,28 @@ def exec_worker_main(
                 }
                 np.savez(_traj_log_path.replace(".npz", "_raw.npz"), **out_raw)
                 logger.info("Exec worker: saved %d raw actions to %s", len(_traj_raw), _traj_log_path)
+
+    # --- Smoothing: two-stage low-pass filter on consecutive executed actions ---
+    #
+    # The scheduler does piecewise-linear interpolation of model actions
+    # (policy_hz → control_hz).  At each original policy-step boundary the
+    # velocity has a subtle discontinuity — this repeats at policy_hz and
+    # sounds/feels like a regular "ticking" stutter.
+    #
+    # Two-stage filter:
+    #   1. Moving-average ring  — suppresses per-frame / per-kink noise
+    #   2. EMA (exponential)    — enforces temporal continuity across ticks
+    #
+    # Tuning (env vars, effective at 200 Hz control):
+    #   RB_SMOOTH_WINDOW  = MA window size in ticks  (default 4 = 20 ms)
+    #      0 or 1 → disabled.  3-5 → light touch.  8+ → heavy.
+    #   RB_SMOOTH_ALPHA   = EMA blending factor       (default 0.30)
+    #      1.0 → EMA disabled.  0.15-0.30 → moderate.  0.05 → very smooth.
+    #   Both default to passthrough when set to 0 / 1.0 respectively.
+    _smooth_window = int(os.environ.get("RB_SMOOTH_WINDOW", "4"))
+    _smooth_alpha = float(os.environ.get("RB_SMOOTH_ALPHA", "0.40"))
+    _raw_ring: collections.deque = collections.deque(maxlen=max(1, _smooth_window))
+    _smoothed_action: np.ndarray | None = None
 
     buffer = TimestampedBuffer(maxlen=300)  # 3s @ 100Hz
     dt = 1.0 / control_hz
@@ -206,6 +303,8 @@ def exec_worker_main(
                 last_exec_time = None
                 logger.warning("Exec worker: action queue drained")
             action_log_count = 0  # reset on drain
+            _smoothed_action = None  # reset smoother so next batch starts clean
+            _raw_ring.clear()
             continue
 
         if _traj_log_path:
@@ -226,6 +325,23 @@ def exec_worker_main(
                 action[7], action[8], action[9], action[13],
             )
             action_log_count += 1
+
+        # --- Two-stage smoothing: moving average → EMA ---
+        # Stage 1: moving-average ring (suppresses per-kink velocity jumps)
+        if _smooth_window > 1:
+            _raw_ring.append(action.copy())
+            if len(_raw_ring) == _raw_ring.maxlen:
+                action = np.mean(list(_raw_ring), axis=0)
+            # else: ring not full yet, use raw action (no averaging)
+
+        # Stage 2: EMA for tick-to-tick continuity
+        if _smooth_alpha < 1.0:
+            if _smoothed_action is None:
+                _smoothed_action = action.astype(np.float32).copy()
+            else:
+                a = _smooth_alpha
+                _smoothed_action = _smoothed_action * (1.0 - a) + action * a
+            action = _smoothed_action
 
         exec_start = time.time()
         try:
