@@ -62,9 +62,11 @@ Only the offline controller emits it today.
 """
 
 import logging
+import re
 import threading
 import time
-from typing import Any, Dict
+from datetime import datetime
+from typing import Any, Dict, Optional
 
 import numpy as np
 
@@ -72,6 +74,15 @@ from robot_bridge.transport import WebSocketClient
 from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
+
+# Episode-name parts: unicode word chars (data collectors type Chinese
+# names) and '-' survive; everything else (spaces, '/', '.', ...)
+# becomes '-'.  '@' is the reserved field separator.
+_NAME_UNSAFE = re.compile(r"[^\w\-]")
+
+
+def _sanitize_name_part(text: str) -> str:
+    return _NAME_UNSAFE.sub("-", text.strip()).strip("-")
 
 
 class SchedulerBase:
@@ -101,6 +112,9 @@ class SchedulerBase:
         self._cli_overrides = frozenset(cli_overrides or ())
         self._control_server = None
         self._iteration = 0
+        # Data collector name, stamped into recording episode names
+        # (set from the control UI; empty = default episode naming).
+        self._person = ""
 
         self._policy_client = WebSocketClient(url=policy_url)
         self._robot_client = WebSocketClient(url=robot_url)
@@ -274,6 +288,8 @@ class SchedulerBase:
             "scheduler": type(self).__name__,
             "iteration": self._iteration,
             "recording": self._is_recording(),
+            "person": self._person,
+            "model_name": self._model_name(),
             "actions": sorted(self.control_actions().keys()),
         }
 
@@ -286,7 +302,12 @@ class SchedulerBase:
         """
         return {
             "toggle_recording": lambda args: self._toggle_recording(),
+            "set_person": lambda args: self._set_person(str(args.get("person", ""))),
         }
+
+    def _set_person(self, person: str):
+        self._person = _sanitize_name_part(person)[:64]
+        logger.info("Recording person → %r", self._person)
 
     def log_clients(self) -> Dict[str, Any]:
         """Transport clients usable as remote ``get_log`` targets.
@@ -334,9 +355,34 @@ class SchedulerBase:
                     target=self._do_stop_recording, daemon=True
                 ).start()
 
+    def _model_name(self) -> str:
+        """Short model identifier for episode names.
+
+        Derived from the checkpoint dir exposed in the policy
+        metadata: the last two path components — ``<run>/<step>`` in
+        the model-store layout — joined with '-'.
+        """
+        policy_dir = self._policy_meta.get("policy_dir")
+        if not policy_dir:
+            return "unknown-model"
+        parts = [p for p in str(policy_dir).replace("\\", "/").split("/") if p]
+        return _sanitize_name_part("-".join(parts[-2:])) or "unknown-model"
+
+    def _episode_name(self) -> Optional[str]:
+        """``<person>@<model-name>@YYYY_MM_DD_hh_mm_ss`` when a person
+        is set; None keeps the robot's default episode naming."""
+        if not self._person:
+            return None
+        ts = datetime.now().strftime("%Y_%m_%d_%H_%M_%S")
+        return f"{self._person}@{self._model_name()}@{ts}"
+
     def _do_start_recording(self):
         try:
-            resp = self._robot_client.call({"cmd": "start_recording"})
+            req: Dict[str, Any] = {"cmd": "start_recording"}
+            episode_name = self._episode_name()
+            if episode_name is not None:
+                req["episode_name"] = episode_name
+            resp = self._robot_client.call(req)
             if resp.get("status") == "ok":
                 logger.info("Recording started: %s", resp.get("episode_dir"))
             else:

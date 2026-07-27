@@ -521,9 +521,12 @@ class X1ProController(RobotControllerBase):
 
         if episode_name is None:
             episode_name = f"episode_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-        elif not re.match(r'^[a-zA-Z0-9_\-]+$', episode_name):
+        elif not re.fullmatch(r'[\w@\-]+', episode_name):
+            # \w is unicode (collector names may be Chinese); '@' is the
+            # scheduler's field separator.  No '/', '.', or whitespace —
+            # the name is a single path component.
             raise ValueError(
-                "episode_name may only contain alphanumeric, hyphen, and underscore"
+                "episode_name may only contain word characters, '@', and '-'"
             )
         if record_dir is None:
             record_dir = self._default_record_dir

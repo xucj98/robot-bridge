@@ -8,6 +8,7 @@ paths, and the mode-transition call sequences (teleop data flow needs
 real master hardware).
 """
 
+import re
 import threading
 import time
 
@@ -319,6 +320,46 @@ def test_enter_teleop_aligns_from_cold_state(stack):
     ]
 
     scheduler._master_state_listener.shutdown()
+
+
+def test_person_episode_naming(stack):
+    """Collector name + checkpoint dir stamp the recording episode
+    name as <person>@<model-name>@YYYY_MM_DD_hh_mm_ss."""
+    scheduler, _, _ = stack
+
+    actions = scheduler.control_actions()
+    assert "set_person" in actions
+    # sanitized: unicode kept, path/space separators become '-'
+    actions["set_person"]({"person": "  张三/zs.01  "})
+    assert scheduler.get_status()["person"] == "张三-zs-01"
+
+    # model name = last two checkpoint-dir components (<run>/<step>)
+    scheduler._policy_meta["policy_dir"] = "/ckpts/jx-4090-2/pour_tea/run_v3/29000"
+    assert scheduler.get_status()["model_name"] == "run_v3-29000"
+
+    sent = []
+    real_client = scheduler._robot_client
+    scheduler._robot_client = type("Cap", (), {
+        "call": lambda self, req: sent.append(req) or {"status": "ok", "episode_dir": "d"},
+    })()
+    try:
+        scheduler._do_start_recording()
+        scheduler._person = ""  # empty → robot-side default naming
+        scheduler._do_start_recording()
+    finally:
+        scheduler._robot_client = real_client
+
+    assert re.fullmatch(
+        r"张三-zs-01@run_v3-29000@\d{4}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}",
+        sent[0]["episode_name"],
+    )
+    assert "episode_name" not in sent[1]
+
+
+def test_model_name_without_policy_dir(stack):
+    scheduler, _, _ = stack
+    assert "policy_dir" not in scheduler._policy_meta  # fake backend
+    assert scheduler.get_status()["model_name"] == "unknown-model"
 
 
 def test_homing_in_autonomous_ends_idle(stack):

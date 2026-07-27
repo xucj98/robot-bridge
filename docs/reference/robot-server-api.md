@@ -175,7 +175,9 @@ exec worker 进程，运行时只改一半会静默半生效，所以与当前�
 ```python
 {
     "cmd": "start_recording",
-    "episode_name": str,     # 可选，episode 目录名（默认自动生成 episode_YYYYMMDD_HHMMSS）
+    "episode_name": str,     # 可选，episode 目录名（默认自动生成 episode_YYYYMMDD_HHMMSS）。
+                             # 仅允许 \w（含 unicode）、@、-（单个路径分量，不允许 / . 空格）；
+                             # takeover scheduler 传 <person>@<model-name>@YYYY_MM_DD_hh_mm_ss
     "record_dir": str,       # 可选，录制根目录（默认见 controller 配置）
 }
 ```
