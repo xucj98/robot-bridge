@@ -26,9 +26,14 @@ Topic mapping (16 topics):
     /left_gripper_controller/commands           -> master_left_gripper
     /right_gripper_controller/commands          -> master_right_gripper
 
+  Provenance:
+    /robot_bridge/action_source                 -> action_source
+
 Time alignment:
   - Master clock = head camera header stamp
   - All other topics aligned via nearest-neighbor on mcap publish_time
+  - action_source is a step signal: last value at or before the frame
+    (nearest-neighbor would smear the transition by half a heartbeat)
   - JSON frames = head camera message count (1:1 with MP4 frames)
 
 Usage:
@@ -49,6 +54,7 @@ import sys
 
 import numpy as np
 from mcap.reader import make_reader
+from robot_bridge.robot.controllers.x1pro.source_publisher import ACTION_SOURCE_TOPIC
 from robot_bridge.utils.logging import configure_logging
 from scipy.spatial.transform import Rotation as R
 
@@ -149,6 +155,12 @@ def decode_float64_multi_array(raw):
     return data
 
 
+def decode_string(raw):
+    """Decode std_msgs/String CDR message (length includes the NUL)."""
+    slen = struct.unpack_from("<I", raw, 4)[0]
+    return raw[8:8 + slen].split(b"\x00", 1)[0].decode(errors="replace")
+
+
 def decode_compressed_image_header_ts(raw):
     """Extract header stamp from CompressedImage message."""
     sec = struct.unpack_from("<i", raw, 4)[0]
@@ -239,6 +251,9 @@ def read_mcap(mcap_path):
                 data = decode_float64_multi_array(message.data)
                 streams[topic].append((pub_ts, data))
 
+            elif schema_name.endswith("/String"):
+                streams[topic].append((pub_ts, decode_string(message.data)))
+
     return streams, cam_ts, cam_images
 
 
@@ -261,6 +276,26 @@ def find_nearest(stream, target_ts):
         if abs(stream[lo - 1][0] - target_ts) < abs(stream[lo][0] - target_ts):
             best = lo - 1
     return stream[best]
+
+
+def find_last_at_or_before(stream, target_ts):
+    """Last entry with ts <= target_ts, or None.
+
+    Step-signal alignment, for values that hold until they change
+    (action_source) rather than being sampled continuously.
+    """
+    if not stream:
+        return None
+    lo, hi = 0, len(stream)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if stream[mid][0] <= target_ts:
+            lo = mid + 1
+        else:
+            hi = mid
+    if lo == 0:
+        return None
+    return stream[lo - 1]
 
 
 def quat_to_euler_xyz(quat):
@@ -378,6 +413,12 @@ def build_frame(streams, frame_ts, odom_ref):
         frame["car_pose_odom_rotation"] = [0.0, 0.0, 0.0]
         frame["velocity_decomposed_odom"] = [0.0, 0.0, 0.0]
         frame["car_pose_odom"] = [0.0, 0.0, 0.0]
+
+    # --- Action provenance (step signal; "unknown" for older bags) ---
+    src_entry = find_last_at_or_before(
+        streams.get(ACTION_SOURCE_TOPIC, []), frame_ts
+    )
+    frame["action_source"] = src_entry[1] if src_entry else "unknown"
 
     return frame
 

@@ -9,6 +9,10 @@
 > 失败后整体回退**，实测结论见 §6"实机验证结论"——本文档 Phase 2
 > 相关章节（偏差遥测、判定、触发器表中的"偏离检测"行）保留作设计
 > 存档，不再对应代码。
+>
+> **后续（2026-07-27，同日）**：切换模式时**清空动作队列**
+> （`clear_actions`，主从两臂），推翻了 §6 里"不引入清队列语义"的决策；
+> 并新增动作来源遥测 `/robot_bridge/action_source` 录进 mcap。见 §8。
 
 ## 1. 背景与目标
 
@@ -341,6 +345,7 @@ linspace（步长按 `align_speed` / control_hz）+ 姿态角线性插值 →
 | auto 内 chunk 执行 | 镜像 execute 到 master（after_execute） |
 | auto → teleop | set_mode(teleop) 即停（清 buffer），master 直接进重力补偿，无对齐 |
 | auto → idle | set_mode(idle) 即停（清 buffer） |
+| 任意切换（2026-07-27 起） | 先 `clear_actions` 主从两臂：在飞队列作废，切换立即生效，见 §8 |
 | homing（任意模式） | **先降 idle**（镜像停止、在飞 chunk 作废）再归零；master homing 走自身 execute，之后按 a 重进 auto，残差≈0 自然续上 |
 | deviation_report 持续超阈值（新事件，scheduler 判定） | 解读为接管意图，等价于 UI set_mode(teleop)，走 pending mode 机制 |
 
@@ -365,9 +370,11 @@ context epoch 作废）不会到达 `after_execute`，主臂自然不会执行�
 
 自动接管额外加：偏差持续判定 `deviation_duration_s`（0.3s）。
 
-**已定决策（2026-07-25）**：接管在迭代边界生效、从臂走完当前 chunk
+~~**已定决策（2026-07-25）**：接管在迭代边界生效、从臂走完当前 chunk
 残余（合计 ~1s 量级）的响应时间可以接受——**不引入急停/清队列语义**
-（那需要 slave 新命令并改变"残余走完"的现有语义），后续有需要再优化。
+（那需要 slave 新命令并改变"残余走完"的现有语义），后续有需要再优化。~~
+→ **2026-07-27 推翻**：清队列已实现（`clear_actions`），响应时间里
+"走完 chunk 残余"这一项归零，见 §8。
 
 ### 实机验证结论（2026-07-27，Phase 2 回退依据）
 
@@ -423,4 +430,51 @@ context epoch 作废）不会到达 `after_execute`，主臂自然不会执行�
 |-------|------|------|
 | 1 | master 执行路径重构：统一 buffer + 常驻 worker、`execute` 改 chunk 语义、`set_mode` 收编门控/清队列 + 常驻 ROS2 切换通道（含 respawn/fallback 健壮性）、homing 重写、删 TOPPRA；`after_execute` 钩子 + scheduler 镜像/对齐轨迹生成 + 进 teleop 免对齐 | 一键无缝接管 ~1s（迭代边界为主）——**已实现，保留** |
 | 2 | 偏离检测 + deviation_report 遥测 + `auto_takeover`；err 日志与阈值标定 | ~~抓住主臂即接管~~ **已实现后实机验证失败，回退**（见 §6 实机验证结论） |
-| 3 | （备选）夹爪扳机触发、relay 软启动 | 按需；自适应阈值随 Phase 2 一并放弃 |
+| 3 | 切换即清队列（`clear_actions`，主从两臂）+ 动作来源录制（`/robot_bridge/action_source`） | 切换立即生效；mcap 带逐帧来源——**已实现**，见 §8 |
+| 4 | （备选）夹爪扳机触发、relay 软启动 | 按需；自适应阈值随 Phase 2 一并放弃 |
+
+## 8. 切换即清队列 + 动作来源录制（2026-07-27）
+
+### 动机
+
+需求是"录制的 mcap 里要有动作来源（teleop / autonomous）"。落进 mcap 只有
+一条路：发一个 topic 让 `ros2 bag record` 收。但真正的难点不是 topic，而是
+**边界准不准**——按下 t 的瞬间从臂队列里还压着最多一个 chunk（~1s）的自主
+动作，30fps 下每次切换约 30 帧的标注是错的。
+
+清队列同时解决两件事：标注边界精确到毫秒，且接管响应从"~1s 后"变成"立即"
+（Phase 1 遗留的优化项）。
+
+### 清队列语义
+
+`clear_actions`：**只截断未来**（`ts > now`）。已执行的历史必须留下——它是
+`get_obs(master_state_ts)` 喂给模型的动作历史，也是 exec worker 的插值锚点
+（第一个 teleop 包从"上次实际下发的位姿"平滑过去，而不是跳变）。截断后机械臂
+保持最后一个下发目标。
+
+- **主从两臂都清**：只清从臂会让主臂把镜像的 chunk 跑完、领先从臂，残差越过
+  `ALIGN_SKIP_THRESHOLD` 就把无缝接管退化成一次对齐移动。
+- **顺序**：`_transition_to` 里先停旧模式的供给（relay 停、在飞 chunk 作废），
+  再清，再进新模式——否则在途 UDP 包会把队列重新填上。
+- **跨进程**：x1pro 的 exec worker 在独立进程持有自己那份 buffer，截断以
+  `(cut_ts, None)` 标记走同一条 mp.Queue 下发，FIFO 保证截断前入队但未 drain
+  的动作也被丢弃。master 的 worker 是线程、共享 buffer，直接截。
+
+物理上限：teleop 包带 jitter buffer 延时入队，与前一段的插值过渡重叠几十毫秒。
+这段混合无法消除，也无需消除。
+
+### 动作来源遥测
+
+`/robot_bridge/action_source`（`std_msgs/msg/String`，`idle`/`teleop`/
+`autonomous`/`unknown`）。判定归属仍按 conventions §2：**scheduler 持有任务
+语义**（模式即来源），robot 只负责发布——新增命令 `set_action_source`，而不是
+让 robot 从"动作走 TCP 还是 UDP"反推（对齐轨迹和 homing 也走 `execute`，会误标）。
+
+发布器：recorder 容器内的常驻 rclpy 进程，从 server 启动就以 2 Hz 心跳发布。
+心跳不是冗余——`ros2 bag record --topics` 要求 topic 在录制开始时已存在，且第
+一次切换之前的帧也要有值。健壮性契约与 `ros2_channel` 一致（respawn、kill+wait
+不留僵尸、spawn 失败只 log 一次）。为什么不用 `ros2 topic pub`：每次改值要重启
+进程，~1s 启动开销正好糊掉这条遥测唯一在意的切换边界。
+
+转换侧：`action_source` 是**阶跃信号**，用「≤ 帧时间的最后一条」对齐而不是
+nearest-neighbor（后者会让切换点提前半个心跳生效）。旧包无此 topic → `unknown`。

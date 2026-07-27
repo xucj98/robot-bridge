@@ -44,7 +44,12 @@ Mode transitions happen at iteration boundaries.  A switch away from
 autonomous invalidates the chunk being computed (same drop mechanism
 as homing), so no stale action reaches the robot — and a dropped
 chunk never reaches ``after_execute``, so the master never executes
-a trajectory the slave did not.
+a trajectory the slave did not.  The chunk *already queued* is
+dropped too (``clear_actions`` on both arms): the switch takes effect
+now rather than after ~1s of queued autonomy, and the recorded action
+source (``/robot_bridge/action_source``, published by the robot and
+captured in the bag) marks the boundary where behaviour actually
+changed.
 
 Keyboard: parent shortcuts plus  i=idle  t=teleop  a=autonomous.
 """
@@ -265,6 +270,15 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         # (e.g. _on_master_state) see the correct mode immediately.
         self._mode = mode
 
+        # Drop both arms' queued futures — after the old mode's action
+        # source is shut off (relay stopped above, chunks invalidated by
+        # _set_pending), so nothing refills them.  This is what makes
+        # the switch immediate instead of "immediate after the in-flight
+        # chunk drains", and it is what makes the recorded action-source
+        # boundary exact.
+        self._clear_actions()
+        self._set_action_source(mode)
+
         if mode == "teleop":
             self._enter_teleop()
         elif mode == "idle":
@@ -273,6 +287,30 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
             self._enter_autonomous()
 
         logger.info("Mode: %s → %s", old, mode)
+
+    def _clear_actions(self):
+        """Drop queued-but-unexecuted actions on both arms.
+
+        Both arms, because they run one shared trajectory: cutting only
+        the slave would leave the master finishing the mirrored chunk
+        and drifting ahead of the arm it is supposed to shadow.  Both
+        arms then hold their last commanded target until the new mode's
+        actions arrive.
+        """
+        for client, name in (
+            (self._robot_client, "Slave"),
+            (self._master_client, "Master"),
+        ):
+            try:
+                resp = client.call({"cmd": "clear_actions"})
+                if resp.get("status") != "ok":
+                    logger.warning("%s clear_actions failed: %s", name, resp)
+                else:
+                    logger.info(
+                        "%s dropped %d queued actions", name, resp.get("dropped", 0)
+                    )
+            except Exception as e:
+                logger.warning("%s clear_actions error: %s", name, e)
 
     # ------------------------------------------------------------------
     # Master alignment (residual-gated) + follow mirroring
@@ -434,6 +472,8 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
     # ------------------------------------------------------------------
     def _startup(self):
         super()._startup()
+        # Correct the base's "autonomous": this scheduler starts in idle.
+        self._set_action_source(self._mode)
         self._master_state_listener = UDPServer(
             handler=self._on_master_state,
             host="0.0.0.0",
@@ -447,6 +487,7 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         # be in gravity comp or end_pose from a previous crashed run).
         if self._mode == "teleop":
             self._exit_teleop()  # stops the state push
+        self._set_action_source("idle")
         try:
             self._master_client.call({"cmd": "set_mode", "mode": "idle"})
         except Exception as e:

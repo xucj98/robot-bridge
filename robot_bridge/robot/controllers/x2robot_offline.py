@@ -554,6 +554,17 @@ class X2RobotOfflineController(RobotControllerBase):
     def is_idle(self) -> bool:
         return len(self._queue) == 0
 
+    def clear_actions(self) -> int:
+        """Drop the pending queue without executing it.
+
+        The real controller's cut-on-mode-transition, in virtual terms:
+        the dropped predictions never execute, so the frame pointer does
+        not advance for them.
+        """
+        dropped = len(self._queue)
+        self._queue.clear()
+        return dropped
+
     # ------------------------------------------------------------------
     # Observation
     # ------------------------------------------------------------------

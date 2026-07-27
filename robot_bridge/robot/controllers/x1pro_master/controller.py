@@ -355,6 +355,20 @@ class X1ProMasterController(RobotControllerBase):
         """True when no queued action lies in the future."""
         return self._exec_buffer.first_after(time.time()) is None
 
+    def clear_actions(self) -> int:
+        """Drop not-yet-executed actions; the arm holds its last target.
+
+        The scheduler calls this on both arms at every mode transition:
+        the slave stops mid-chunk, so a master still finishing the
+        mirrored copy of that chunk would drift ahead of it and turn a
+        seamless takeover into an alignment move.  The worker shares
+        this buffer (a thread, not a process), so no marker is needed;
+        the executed past stays as the interpolation anchor.
+        """
+        dropped = self._exec_buffer.drop_after(time.time())
+        logger.info("clear_actions: dropped %d queued actions", dropped)
+        return dropped
+
     def homing(self):
         """Move the master arm to the zero pose (blocking).
 

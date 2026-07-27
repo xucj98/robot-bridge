@@ -33,8 +33,9 @@
 
 | 状态 | 内容 | 备注 |
 |------|------|------|
-| **动作执行队列**（pending） | 未执行的指令 | wait_condition 计数、未来 master 的来源 |
-| **动作历史缓冲**（`_action_queue`） | 已下发指令的时间序列 = **master 历史** | policy chunk 和 teleop `push_action` 都写入 → teleop 期间 master 历史无缝；homing 后清空（回退到实测 slave 位姿，等价于开机初始化） |
+| **动作执行队列**（pending） | 未执行的指令 | wait_condition 计数、未来 master 的来源；**每次模式切换被清空**（`clear_actions`，主从两臂——切换立即生效，也让录进 mcap 的动作来源边界准确） |
+| **动作历史缓冲**（`_action_queue`） | 已下发指令的时间序列 = **master 历史** | policy chunk 和 teleop `push_action` 都写入 → teleop 期间 master 历史无缝；`clear_actions` 只截未来、历史不动；homing 后清空（回退到实测 slave 位姿，等价于开机初始化） |
+| **动作来源**（`/robot_bridge/action_source`） | idle / teleop / autonomous | scheduler 每次切换下发（`set_action_source`），robot 发布为 ROS2 topic 并录进 mcap；纯遥测，不参与控制 |
 | 实测 slave / 图像缓冲 | 传感器流 | 始终新鲜，无需维护 |
 
 隐式状态是 auto_starting 和 context epoch，历史上的 bug（homing 摆回、手动 phase
@@ -62,9 +63,9 @@ teleop/idle → auto 则不碰 phase/锁定/prompt/latency（普通成员变量�
 
 | 事件 \ 状态 | phase | 锁定 | prompt | 暂停态 | auto_starting | robot 队列/历史 | 在飞 chunk |
 |---|---|---|---|---|---|---|---|
-| idle→teleop / teleop→idle | — | — | — | — | — | teleop 动作进出 | 无（非 auto 无推理） |
-| idle/teleop→auto | 保留 | 保留 | — | **强制清除** | 置位 | 沿用（teleop 轨迹即 master 历史） | 无 |
-| auto→idle/teleop | — | — | — | — | — | 残余 pending 走完（~latency 步） | **丢弃** |
+| idle→teleop / teleop→idle | — | — | — | — | — | **未执行的清空**、历史保留 | 无（非 auto 无推理） |
+| idle/teleop→auto | 保留 | 保留 | — | **强制清除** | 置位 | 同上；历史沿用（teleop 轨迹即 master 历史） | 无 |
+| auto→idle/teleop | — | — | — | — | — | **未执行的清空**（2026-07-27 起，此前是"残余走完 ~latency 步"）、历史保留 | **丢弃** |
 | homing（任意模式；**先降 idle**，2026-07-27 起含 autonomous） | **→initial** | **清除** | — | **强制暂停** | 置位 | **清空** | **丢弃** |
 | 手动 phase（0-9） | →手动值 | — | — | 单步门放行（旧 chunk 丢弃、重推、重新暂停） | — | 残余走完 | **丢弃**（epoch） |
 | 锁定/解锁（l） | —（锁定期 chunk 不推进它） | 切换 | — | — | — | — | 不丢 |

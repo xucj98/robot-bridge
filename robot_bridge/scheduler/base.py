@@ -376,6 +376,23 @@ class SchedulerBase:
         ts = datetime.now().strftime("%Y_%m_%d_%H_%M_%S")
         return f"{self._person}@{self._model_name()}@{ts}"
 
+    def _set_action_source(self, source: str):
+        """Tell the robot where its actions come from.
+
+        The robot publishes it as ``/robot_bridge/action_source``, which
+        the recorder captures, so every recorded frame carries its
+        provenance (autonomous vs human takeover).  Telemetry only: a
+        failure is logged, never raised — it must not break a run.
+        """
+        try:
+            resp = self._robot_client.call(
+                {"cmd": "set_action_source", "source": source}
+            )
+            if resp.get("status") != "ok":
+                logger.warning("set_action_source(%s) failed: %s", source, resp)
+        except Exception as e:
+            logger.warning("set_action_source(%s) error: %s", source, e)
+
     def _do_start_recording(self):
         try:
             req: Dict[str, Any] = {"cmd": "start_recording"}
@@ -502,6 +519,9 @@ class SchedulerBase:
         self.setup_keyboard_handlers(self._keyboard)
         self._keyboard.start()
         self._start_control()
+        # This scheduler is a plain policy loop: everything it executes
+        # is autonomous.  Mode-machine subclasses declare their own.
+        self._set_action_source("autonomous")
 
     def _shutdown(self):
         """Tear down the shared runtime and close the transport clients.

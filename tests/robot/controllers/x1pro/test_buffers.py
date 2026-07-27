@@ -149,6 +149,48 @@ def test_clear():
     assert buf.latest() == (3.0, "c")
 
 
+def test_drop_after_keeps_the_past():
+    """clear_actions semantics: the future goes, the executed history
+    and the interpolation anchor stay."""
+    buf = TimestampedBuffer(maxlen=10)
+    for i in range(6):
+        buf.insert(float(i), i)
+
+    assert buf.drop_after(2.5) == 3          # 3.0, 4.0, 5.0 dropped
+    assert buf.latest() == (2.0, 2)
+    assert buf.count_after(2.5) == 0
+    assert buf.last_at_or_before(2.5) == (2.0, 2)   # anchor kept
+    assert buf.lookup_nearest(0.0) == (0.0, 0)      # history kept
+
+    # boundary is inclusive of ts itself, and the call is idempotent
+    assert buf.drop_after(2.0) == 0
+    assert buf.drop_after(2.5) == 0
+
+    # usable again: new actions land after the surviving past
+    buf.insert(3.0, "new")
+    assert buf.first_after(2.5) == (3.0, "new")
+
+
+def test_drop_after_empty_and_all():
+    buf = TimestampedBuffer(maxlen=10)
+    assert buf.drop_after(1.0) == 0
+
+    buf.insert(1.0, "a")
+    buf.insert(2.0, "b")
+    assert buf.drop_after(0.0) == 2
+    assert buf.latest() is None
+
+
+def test_drop_after_duplicate_ts():
+    buf = TimestampedBuffer(maxlen=10)
+    buf.insert(1.0, "a")
+    buf.insert(1.0, "b")
+    buf.insert(2.0, "c")
+
+    assert buf.drop_after(1.0) == 1  # both ts=1.0 entries survive
+    assert buf.latest() == (1.0, "b")
+
+
 def test_single_element():
     buf = TimestampedBuffer(maxlen=10)
     buf.append(1.0, "a")
@@ -534,6 +576,9 @@ def main():
     tests = [
         ("test_empty_buffer", test_empty_buffer),
         ("test_clear", test_clear),
+        ("test_drop_after_keeps_the_past", test_drop_after_keeps_the_past),
+        ("test_drop_after_empty_and_all", test_drop_after_empty_and_all),
+        ("test_drop_after_duplicate_ts", test_drop_after_duplicate_ts),
         ("test_single_element", test_single_element),
         ("test_exact_match", test_exact_match),
         ("test_equidistant", test_equidistant),

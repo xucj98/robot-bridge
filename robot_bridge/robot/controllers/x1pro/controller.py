@@ -46,6 +46,11 @@ from robot_bridge.robot.controllers.base import RobotControllerBase
 
 from .buffers import TimestampedBuffer
 from .delay_estimator import DelayEstimator
+from .source_publisher import (
+    ACTION_SOURCE_TOPIC,
+    ActionSourcePublisher,
+    spawn_in_container,
+)
 from .helpers import (
     decode_jpeg_bytes,
 )
@@ -170,6 +175,12 @@ class X1ProController(RobotControllerBase):
         self._recording_proc: Optional[subprocess.Popen] = None
         self._recording_dir: Optional[str] = None
         self._recording_start: Optional[float] = None
+
+        # Action-source telemetry (recorded into the bag).  Runs from
+        # startup so the topic exists whenever recording starts.
+        self._source_pub = ActionSourcePublisher(
+            spawn=lambda: spawn_in_container(self._RECORDER_CONTAINER),
+        )
 
     # ------------------------------------------------------------------
     # Stream data consumer (runs in main process)
@@ -437,6 +448,33 @@ class X1ProController(RobotControllerBase):
         now = time.time()
         return self._action_queue.first_after(now) is None
 
+    def clear_actions(self) -> int:
+        """Drop not-yet-executed actions; the arm holds its last target.
+
+        Called at every scheduler mode transition so a takeover takes
+        effect immediately instead of after the in-flight chunk drains
+        (~1s at 100 Hz).  The exec worker owns its own copy of the
+        buffer in another process, so the cut travels its queue as a
+        marker ``(cut_ts, None)``: FIFO ordering guarantees actions
+        enqueued before the cut are dropped even if the worker has not
+        drained them yet.
+
+        Only the future is dropped.  The executed history stays — it is
+        what ``get_obs(master_state_ts)`` serves the policy — and it
+        keeps the worker's interpolation anchor, so the next action
+        (e.g. the first teleop packet) is approached from the pose the
+        arm was actually commanded to, not jumped to.
+        """
+        cut = time.time()
+        dropped = self._action_queue.drop_after(cut)
+        self._action_exec_queue.put((cut, None))
+        logger.info("clear_actions: dropped %d queued actions", dropped)
+        return dropped
+
+    def set_action_source(self, source: str):
+        """Publish the current action source for the recorder."""
+        self._source_pub.set(source)
+
     # ------------------------------------------------------------------
     # UDP teleop support
     # ------------------------------------------------------------------
@@ -496,6 +534,7 @@ class X1ProController(RobotControllerBase):
         "/right_arm_cartesian_controller/pose_cmd",
         "/left_gripper_controller/commands",
         "/right_gripper_controller/commands",
+        ACTION_SOURCE_TOPIC,
     ]
 
     _RECORDER_CONTAINER = "ex001-recorder-1"
@@ -665,5 +704,7 @@ class X1ProController(RobotControllerBase):
         # Close main-process SDK connection
         if hasattr(self, "_image_robot"):
             self._image_robot.close()
+
+        self._source_pub.close()
 
         logger.info("X1ProController shut down")

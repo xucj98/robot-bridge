@@ -160,13 +160,45 @@ exec worker 进程，运行时只改一半会静默半生效，所以与当前�
 
 `idle=True` 表示动作队列中没有未来（`ts > now`）的 action。
 
+### `clear_actions` — 丢弃未执行的动作
+
+**请求**：`{"cmd": "clear_actions"}`　　**响应**：`{"status": "ok", "dropped": int}`
+
+只截断**未来**（`ts > now`）：已执行的历史保留——它既是
+`get_obs(master_state_ts)` 喂给模型的动作历史，也是 exec worker 的插值锚点
+（下一个动作从「上一次实际下发的位姿」平滑过渡，而不是跳变）。丢弃后机械臂
+保持最后一个下发的目标位姿。
+
+takeover scheduler 在**每次模式切换时对主从两臂都调用**：否则切换要等在途
+chunk 跑完（100 Hz 下约 1 秒），而且只截从臂会让主臂把镜像的 chunk 跑完、
+领先从臂，把无缝接管变成一次对齐移动。
+
+x1pro 的 exec worker 在独立进程里持有自己的一份 buffer，所以截断以
+`(cut_ts, None)` 标记走同一条队列下发——FIFO 顺序保证截断前入队但尚未 drain
+的动作同样被丢弃。没有动作队列的 controller 返回 `dropped=0`。
+
+### `set_action_source` — 声明动作来源（录制用）
+
+**请求**：`{"cmd": "set_action_source", "source": str}`　　**响应**：`{"status": "ok", "source": str}`
+
+`source` ∈ `idle` / `teleop` / `autonomous`（scheduler 的模式，任务语义由
+scheduler 持有）。x1pro 把它发布为 ROS2 topic `/robot_bridge/action_source`
+（`std_msgs/msg/String`），该 topic 在录制清单里，于是每个 episode 都带上逐帧
+的来源信息（自主运行 / 人工接管），见
+[data-collection-format.md](data-collection-format.md)。
+
+发布器是 recorder 容器内的常驻进程，从 server 启动就以 2 Hz 心跳发布（`ros2
+bag record --topics` 需要 topic 在录制开始时已存在；第一次切换之前的帧也要有
+值），初值 `unknown`。纯遥测：失败只 log，不影响控制。不录制的 controller
+忽略该命令。
+
 ### `homing` — 回零位（任务复位）
 
 **请求**：`{"cmd": "homing"}`　　**响应**：`{"status": "ok"}`
 
 阻塞执行回零。x1pro：张开夹爪 → 双臂回零位 → 闭合夹爪，随后清空动作队列
-（任务复位语义——master 历史回落到实测 slave 位姿）；x1pro_master：TOPPRA
-对齐到零位。
+（任务复位语义——master 历史回落到实测 slave 位姿）；x1pro_master：读实测位姿
+后经普通 chunk 路径执行限速直线轨迹到零位。
 
 ### `start_recording` — 开始录制
 
@@ -329,8 +361,9 @@ params:
 ### X1 Pro Master（主臂）
 
 主臂设备上的 server（`configs/robot_controllers/x1pro_master.yaml`），供 takeover
-scheduler 调用：`get_obs`（主臂位姿+夹爪）、`execute`（TOPPRA 对齐到目标位姿）、
-`set_mode`（teleop 重力补偿 / end_pose / idle）、`start_state_push` /
+scheduler 调用：`get_obs`（主臂位姿+夹爪）、`execute`（action chunk，时间戳分配
+与从臂同算法，要求 end_pose 模式）、`clear_actions`（切换模式时截断未执行的
+镜像 chunk）、`set_mode`（teleop 重力补偿 / end_pose / idle）、`start_state_push` /
 `stop_state_push`（UDP 状态推送，teleop 链路）。
 
 **夹爪单位约定**：master 上报的 gripper 一律是**原始按钮行程（0-1）**，不做
