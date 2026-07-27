@@ -1,0 +1,302 @@
+"""Policy manager control plane — JSON WebSocket API + operator web UI.
+
+Same shape as the scheduler's ``scheduler/control.py``: one port serves
+the static page (plain HTTP GET) and the JSON WebSocket protocol::
+
+    {"id": 1, "cmd": "status"}                       → full state snapshot
+    {"id": 2, "cmd": "scan_remote", "backend": "openpi", "host": "zx-data"}
+    {"id": 3, "cmd": "sync",   "backend": ..., "host": ..., "path": "g/r/s"}
+    {"id": 4, "cmd": "cancel_sync", "job_id": 3}
+    {"id": 5, "cmd": "deploy", "backend": ..., "host": ..., "path": ...,
+              "policy_config": null}
+    {"id": 6, "cmd": "stop_server"}
+    {"id": 7, "cmd": "delete_local", "backend": ..., "host": ..., "path": ...}
+    {"id": 8, "cmd": "get_log", "target": "manager"|"policy", "lines": 200}
+
+Mutual exclusion is enforced here (deploy while busy, delete of an
+active/syncing model, duplicate sync) — the UI's disabled buttons are a
+hint, not the defence.
+"""
+
+import json
+import logging
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from robot_bridge.policy_manager import remote
+from robot_bridge.policy_manager.backends import load_backend_specs
+from robot_bridge.policy_manager.runner import PolicyServerRunner
+from robot_bridge.policy_manager.store import LocalStore
+from robot_bridge.policy_manager.sync import SyncManager
+
+logger = logging.getLogger(__name__)
+
+_STATIC_DIR = Path(__file__).parent / "static"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+class PolicyManager:
+    """Business logic behind the control plane (transport-independent)."""
+
+    def __init__(self, config: Dict[str, Any], repo_root: Optional[Path] = None,
+                 runner: Optional[PolicyServerRunner] = None,
+                 sync: Optional[SyncManager] = None):
+        self._specs = load_backend_specs(config)
+        if not self._specs:
+            raise ValueError("no backends configured")
+        self._stores = {name: LocalStore(spec) for name, spec in self._specs.items()}
+        self._sync = sync or SyncManager(
+            max_concurrent=int(config.get("max_concurrent_syncs", 2)))
+        self._runner = runner or PolicyServerRunner(
+            repo_root or _REPO_ROOT,
+            probe_timeout_s=float(config.get("probe_timeout_s", 180)),
+        )
+        self._disk_reserve = float(config.get("disk_reserve_gb", 20)) * 1e9
+        # {backend: {alias: {"root", "scanned_at", "error", "models"}}}
+        self._remote_lock = threading.Lock()
+        self._remote_cache: Dict[str, Dict[str, Dict[str, Any]]] = {
+            name: {
+                s.alias: {"root": s.root, "scanned_at": None, "error": None, "models": []}
+                for s in spec.sources
+            }
+            for name, spec in self._specs.items()
+        }
+
+    @property
+    def runner(self) -> PolicyServerRunner:
+        return self._runner
+
+    # ------------------------------------------------------------------
+    # Dispatch
+    # ------------------------------------------------------------------
+    def handle(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        cmd = request.get("cmd")
+        handler = getattr(self, f"handle_{cmd}", None) if isinstance(cmd, str) else None
+        if handler is None or not cmd or cmd.startswith("_"):
+            return {"status": "error", "message": f"unknown cmd: {cmd}"}
+        try:
+            return handler(request)
+        except (ValueError, KeyError, FileNotFoundError, RuntimeError) as e:
+            return {"status": "error", "message": str(e)}
+
+    def _spec(self, request):
+        name = request.get("backend")
+        if name not in self._specs:
+            raise KeyError(f"unknown backend: {name}")
+        return self._specs[name]
+
+    # ------------------------------------------------------------------
+    # Commands
+    # ------------------------------------------------------------------
+    def handle_status(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        server = self._runner.get_status()
+        local = []
+        local_state = {}   # (backend, host, path) -> complete|incomplete
+        for name, store in self._stores.items():
+            for m in store.scan():
+                key = (name, m.host, m.path)
+                local_state[key] = "complete" if m.complete else "incomplete"
+                syncing = self._sync.is_syncing(name, m.host, m.path)
+                local.append({
+                    **m.to_dict(), "backend": name,
+                    "active": self._runner.is_active(name, m.host, m.path),
+                    "syncing": syncing,
+                })
+        with self._remote_lock:
+            remote_view = {}
+            for name, hosts in self._remote_cache.items():
+                remote_view[name] = {}
+                for alias, entry in hosts.items():
+                    models = []
+                    for m in entry["models"]:
+                        key = (name, alias, m["path"])
+                        if self._sync.is_syncing(name, alias, m["path"]):
+                            state = "syncing"
+                        else:
+                            state = local_state.get(key, "absent")
+                        models.append({**m, "local_state": state})
+                    remote_view[name][alias] = {**entry, "models": models}
+        return {
+            "status": "ok",
+            "state": {
+                "server": server,
+                "jobs": self._sync.jobs(),
+                "local": local,
+                "remote": remote_view,
+                "disk": {name: store.disk_free() for name, store in self._stores.items()},
+                "disk_reserve": self._disk_reserve,
+                "backends": sorted(self._specs.keys()),
+                "now": time.time(),
+            },
+        }
+
+    def handle_scan_remote(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Blocking scan (seconds).  Only an explicit request hits ssh —
+        the train server is shared infrastructure, no background polling."""
+        backends = [request["backend"]] if request.get("backend") else list(self._specs)
+        errors = []
+        for name in backends:
+            spec = self._specs[name]
+            sources = spec.sources
+            if request.get("host"):
+                sources = [spec.source(request["host"])]
+            for source in sources:
+                try:
+                    models = [m.to_dict() for m in remote.scan(source)]
+                    entry = {"root": source.root, "scanned_at": time.time(),
+                             "error": None, "models": models}
+                except Exception as e:
+                    logger.warning("Scan failed for %s: %s", source.alias, e)
+                    entry = None
+                    errors.append(f"{source.alias}: {e}")
+                with self._remote_lock:
+                    cached = self._remote_cache[name].setdefault(
+                        source.alias,
+                        {"root": source.root, "scanned_at": None, "error": None, "models": []},
+                    )
+                    if entry is not None:
+                        cached.update(entry)
+                    else:
+                        cached["error"] = errors[-1]
+        if errors:
+            return {"status": "error", "message": "; ".join(errors)}
+        return {"status": "ok"}
+
+    def handle_sync(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        spec = self._spec(request)
+        source = spec.source(request["host"])
+        path = request["path"]
+        if self._runner.is_active(spec.name, source.alias, path):
+            raise RuntimeError("model is deployed; stop the server before resyncing")
+        size = remote.du_step(source, path)
+        free = self._stores[spec.name].disk_free()["free"]
+        if size > free - self._disk_reserve:
+            raise RuntimeError(
+                f"insufficient disk: need {size / 1e9:.1f}G, "
+                f"free {free / 1e9:.1f}G (reserve {self._disk_reserve / 1e9:.0f}G)"
+            )
+        job = self._sync.submit(spec, source, path, size)
+        return {"status": "ok", "job_id": job.id, "size": size}
+
+    def handle_cancel_sync(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        self._sync.cancel(int(request["job_id"]))
+        return {"status": "ok"}
+
+    def handle_deploy(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        spec = self._spec(request)
+        host, path = request["host"], request["path"]
+        store = self._stores[spec.name]
+        step_dir = store.step_dir(host, path)
+        if not step_dir.is_dir():
+            raise FileNotFoundError(f"no such local model: {host}/{path}")
+        if self._sync.is_syncing(spec.name, host, path):
+            raise RuntimeError("model is still syncing")
+        if store.read_sidecar(step_dir) is None:
+            raise RuntimeError("model is incomplete (no sync marker); resync it first")
+        policy_config = request.get("policy_config") or None
+        from robot_bridge.policy_manager.backends import is_legacy_step_dir
+        if is_legacy_step_dir(step_dir) and not policy_config:
+            raise RuntimeError(
+                "legacy checkpoint (no saved metadata): policy_config is required")
+        self._runner.deploy(spec, host, path, step_dir, policy_config=policy_config)
+        return {"status": "ok"}
+
+    def handle_stop_server(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        self._runner.stop()
+        return {"status": "ok"}
+
+    def handle_delete_local(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        spec = self._spec(request)
+        host, path = request["host"], request["path"]
+        if self._runner.is_active(spec.name, host, path):
+            raise RuntimeError("model is deployed; stop the server first")
+        if self._sync.is_syncing(spec.name, host, path):
+            raise RuntimeError("model is syncing; cancel the job first")
+        self._stores[spec.name].delete(host, path)
+        return {"status": "ok"}
+
+    def handle_get_log(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        target = request.get("target", "manager")
+        lines = int(request.get("lines", 200))
+        if target == "manager":
+            from robot_bridge.utils.logging import get_recent_logs
+            return {"status": "ok", "lines": get_recent_logs(lines)}
+        if target == "policy":
+            return {"status": "ok", "lines": self._runner.get_log(lines)}
+        return {"status": "error", "message": f"no such log target: {target}"}
+
+    def shutdown(self):
+        self._runner.shutdown()
+
+
+class ManagerServer:
+    """HTTP page + JSON WebSocket on one port (same plumbing as ControlServer)."""
+
+    def __init__(self, manager: PolicyManager, host: str = "0.0.0.0", port: int = 8100):
+        self._manager = manager
+        self._host = host
+        self._port = port
+        self._server = None
+        self._thread: Optional[threading.Thread] = None
+
+    def _ws_handler(self, conn):
+        logger.info("Manager client connected: %s", conn.remote_address)
+        try:
+            while True:
+                raw = conn.recv()
+                request = None
+                try:
+                    request = json.loads(raw)
+                    response = self._manager.handle(request)
+                except Exception as e:  # bad request must not kill the connection
+                    logger.exception("Manager request failed")
+                    response = {"status": "error", "message": str(e)}
+                if isinstance(request, dict) and "id" in request:
+                    response["id"] = request["id"]
+                conn.send(json.dumps(response))
+        except Exception as e:
+            logger.info("Manager client disconnected: %s", e)
+
+    def _process_request(self, conn, request):
+        if "websocket" in request.headers.get("Upgrade", "").lower():
+            return None  # continue the WebSocket handshake
+        import http
+        path = request.path.split("?")[0]
+        if path in ("/", "/index.html"):
+            page = _STATIC_DIR / "manager.html"
+            resp = conn.respond(http.HTTPStatus.OK, page.read_text(encoding="utf-8"))
+            del resp.headers["Content-Type"]
+            resp.headers["Content-Type"] = "text/html; charset=utf-8"
+            return resp
+        return conn.respond(http.HTTPStatus.NOT_FOUND, "not found\n")
+
+    def start(self):
+        import websockets.sync.server
+
+        self._server = websockets.sync.server.serve(
+            self._ws_handler,
+            self._host,
+            self._port,
+            compression=None,
+            process_request=self._process_request,
+        )
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, name="manager-server", daemon=True
+        )
+        self._thread.start()
+        logger.info(
+            "Policy Manager UI: http://%s:%d/",
+            self._host if self._host != "0.0.0.0" else "<this-host>",
+            self._port,
+        )
+
+    def serve_forever(self):
+        self.start()
+        self._thread.join()
+
+    def stop(self):
+        if self._server is not None:
+            self._server.shutdown()
+            self._server = None

@@ -11,6 +11,8 @@ duck typing) must satisfy:
   - ``serve_forever`` blocks until ``shutdown`` is called; multiple
     clients may connect simultaneously; a client disconnecting must
     not crash the server.
+  - ``shutdown`` also closes live client connections, so a process
+    hosting the server exits promptly even with clients attached.
   - all value types in the codec's data contract survive the wire.
   - ``close`` may be called multiple times safely.
 """
@@ -45,12 +47,16 @@ class WebSocketServer:
         self._host = host
         self._port = port
         self._server = None
+        self._conns: set = set()
+        self._conns_lock = threading.Lock()
 
     def serve_forever(self) -> None:
         import websockets.sync.server
 
         def ws_handler(conn):
             logger.info("Client connected: %s", conn.remote_address)
+            with self._conns_lock:
+                self._conns.add(conn)
             try:
                 while True:
                     raw = conn.recv()
@@ -62,6 +68,9 @@ class WebSocketServer:
                     conn.send(packb(response))
             except Exception as e:
                 logger.info("Client disconnected: %s", e)
+            finally:
+                with self._conns_lock:
+                    self._conns.discard(conn)
 
         self._server = websockets.sync.server.serve(
             ws_handler, self._host, self._port, compression=None, max_size=None
@@ -76,6 +85,18 @@ class WebSocketServer:
         if self._server is not None:
             self._server.shutdown()
             self._server = None
+        # The library's handler threads are non-daemon and shutdown()
+        # above only closes the listener — an attached client would
+        # keep the process alive in recv() long after shutdown (SIGINT
+        # then hangs until someone escalates).  Close live connections
+        # so handler threads unblock and the process can exit.
+        with self._conns_lock:
+            conns = list(self._conns)
+        for conn in conns:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 class WebSocketClient:

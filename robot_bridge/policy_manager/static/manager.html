@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Policy Manager</title>
+<style>
+  :root {
+    --bg: #14171c; --panel: #1d2229; --border: #2c333d;
+    --text: #d8dee6; --dim: #7d8794; --accent: #3b82f6;
+    --ok: #22c55e; --warn: #f59e0b; --danger: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 15px;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 16px; background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 10;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); flex-shrink: 0; }
+  .dot.on { background: var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .spacer { flex: 1; }
+  .meta { color: var(--dim); font-size: 13px; }
+  .meta.danger { color: var(--danger); }
+  .meta.warn { color: var(--warn); }
+  main { padding: 16px; max-width: 1000px; margin: 0 auto; }
+  section {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px 16px; margin-bottom: 14px;
+  }
+  section h2 {
+    margin: 0 0 10px; font-size: 13px; color: var(--dim);
+    font-weight: 600; letter-spacing: .05em;
+  }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button {
+    background: #262d37; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 14px; font-size: 14px; cursor: pointer;
+    transition: background .1s;
+  }
+  button:hover { background: #303945; }
+  button:active { transform: translateY(1px); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger:hover { background: #4a2328; border-color: var(--danger); }
+  button.small { padding: 4px 10px; font-size: 13px; }
+  button:disabled { opacity: .4; cursor: default; }
+  .chip {
+    display: inline-block; padding: 2px 8px; font-size: 12px; border-radius: 6px;
+    background: rgba(59,130,246,.15); color: #93c5fd; margin-right: 6px;
+  }
+  .tag { display: inline-block; padding: 1px 6px; font-size: 11px; border-radius: 4px;
+         border: 1px solid var(--border); color: var(--dim); margin-left: 6px; }
+  .tag.ok { color: var(--ok); border-color: rgba(34,197,94,.4); }
+  .tag.warn { color: var(--warn); border-color: rgba(245,158,11,.4); }
+  .tag.danger { color: var(--danger); border-color: rgba(239,68,68,.4); }
+  /* server card */
+  #server-state-line { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  #server-state-text { font-weight: 600; }
+  #server-model { font-family: ui-monospace, Consolas, monospace; font-size: 13px;
+                  color: #b6c2cf; word-break: break-all; margin-bottom: 8px; }
+  #server-error {
+    background: rgba(239,68,68,.08); border: 1px solid rgba(239,68,68,.35);
+    border-radius: 8px; padding: 8px 10px; font-size: 13px; color: #fca5a5;
+    margin: 8px 0; display: none; white-space: pre-wrap;
+  }
+  .breath { animation: breath 1.6s ease-in-out infinite; }
+  @keyframes breath { 50% { opacity: .35; } }
+  /* jobs */
+  .job { padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .job:last-child { border-bottom: none; }
+  .job .path { font-family: ui-monospace, Consolas, monospace; font-size: 13px; word-break: break-all; }
+  .job .stats { color: var(--dim); font-size: 12px; margin-top: 4px;
+                display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .bar { flex: 1; min-width: 120px; height: 6px; background: #0d1014; border-radius: 3px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); border-radius: 3px; transition: width .5s; }
+  .job.done .bar > div { background: var(--ok); }
+  .job.failed .bar > div, .job.cancelled .bar > div { background: var(--danger); }
+  /* trees */
+  details { margin-left: 0; }
+  details details { margin-left: 18px; }
+  summary { cursor: pointer; padding: 5px 4px; border-radius: 6px; user-select: none; }
+  summary:hover { background: rgba(255,255,255,.03); }
+  summary .name { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  .steps { margin-left: 36px; }
+  .step-row {
+    display: flex; align-items: center; gap: 10px; padding: 5px 8px;
+    border-radius: 6px; font-size: 13px;
+  }
+  .step-row:hover { background: rgba(255,255,255,.03); }
+  .step-row.active { background: rgba(34,197,94,.08); }
+  .step-row.dimmed { opacity: .55; }
+  .step-row .name { font-family: ui-monospace, Consolas, monospace; min-width: 60px; }
+  .step-row .info { color: var(--dim); font-size: 12px; }
+  .step-row .grow { flex: 1; }
+  .src-head { display: flex; align-items: center; gap: 10px; margin: 10px 0 6px; flex-wrap: wrap; }
+  .src-head .root { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  .empty { color: var(--dim); font-size: 13px; padding: 8px 4px; }
+  /* debug */
+  #debug-panels { display: none; }
+  #debug-panels.show { display: block; }
+  .log-tabs { display: flex; gap: 6px; margin: 8px 0; }
+  .log-tabs button { padding: 6px 12px; font-size: 13px; }
+  .log-tabs button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  pre.log {
+    background: #0d1014; border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px; font-size: 12px; line-height: 1.5; height: 320px;
+    overflow: auto; white-space: pre-wrap; word-break: break-all;
+    font-family: ui-monospace, Consolas, monospace; color: #b6c2cf; margin: 0;
+  }
+  #toast {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+    background: var(--danger); color: #fff; padding: 8px 16px; border-radius: 8px;
+    font-size: 14px; display: none; z-index: 20; max-width: 80vw;
+  }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="conn-dot"></span>
+  <h1>Policy Manager</h1>
+  <span class="spacer"></span>
+  <span class="meta" id="disk-info">磁盘 -</span>
+</header>
+
+<main>
+  <section id="sec-server">
+    <h2>当前服务</h2>
+    <div id="server-state-line">
+      <span class="dot" id="server-dot"></span>
+      <span id="server-state-text">-</span>
+      <span class="meta" id="server-info"></span>
+    </div>
+    <div id="server-model"></div>
+    <div id="server-meta"></div>
+    <div id="server-error"></div>
+    <div class="row" style="margin-top:10px">
+      <button id="btn-start" class="primary" style="display:none" onclick="startCurrent()">▶ 启动</button>
+      <button id="btn-stop" style="display:none" onclick="stopServer()">■ 停止</button>
+      <button id="btn-restart" style="display:none" onclick="restartServer()">↻ 重启</button>
+      <button onclick="showLog('policy')">查看日志</button>
+    </div>
+  </section>
+
+  <section id="sec-jobs" style="display:none">
+    <h2>同步任务</h2>
+    <div id="jobs-list"></div>
+  </section>
+
+  <section id="sec-local">
+    <h2>本地模型库</h2>
+    <div id="local-tree" class="empty">加载中…</div>
+  </section>
+
+  <section id="sec-remote">
+    <h2>训练服务器</h2>
+    <div id="remote-tree" class="empty">加载中…</div>
+  </section>
+
+  <section>
+    <h2>调试</h2>
+    <div class="row">
+      <button id="debug-btn" onclick="toggleDebug()">显示日志</button>
+    </div>
+    <div id="debug-panels">
+      <div class="log-tabs" id="log-tabs"></div>
+      <pre class="log" id="log-view">(加载中…)</pre>
+    </div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+let ws = null, nextId = 1, pending = {}, state = null;
+let debugOn = false, logTarget = "manager";
+const LOG_TARGETS = ["manager", "policy"];
+const openKeys = new Set();       // preserved <details> open state across renders
+const lastRender = {};            // section -> JSON snapshot, skip unchanged renders
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => { document.getElementById("conn-dot").classList.add("on"); pollStatus(); };
+  ws.onclose = () => {
+    document.getElementById("conn-dot").classList.remove("on");
+    setTimeout(connect, 1500);
+  };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    const cb = pending[msg.id];
+    if (cb) { delete pending[msg.id]; cb(msg); }
+  };
+}
+
+function call(req) {
+  return new Promise((resolve) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return resolve(null);
+    req.id = nextId++;
+    pending[req.id] = resolve;
+    ws.send(JSON.stringify(req));
+  });
+}
+
+async function cmd(req, okMsg) {
+  const resp = await call(req);
+  if (resp && resp.status !== "ok") toast(resp.message || "操作失败");
+  refreshStatus();
+  return resp;
+}
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg; el.style.display = "block";
+  setTimeout(() => { el.style.display = "none"; }, 4000);
+}
+
+// ---------------------------------------------------------------- helpers
+function fmtBytes(n) {
+  if (n == null) return "-";
+  if (n >= 1e9) return (n / 1e9).toFixed(1) + "G";
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+  return Math.round(n / 1e3) + "K";
+}
+function fmtRate(bps) { return (bps / 1e6).toFixed(1) + "MB/s"; }
+function fmtEta(s) {
+  if (s == null) return "";
+  s = Math.round(s);
+  if (s >= 3600) return `${Math.floor(s / 3600)}h${Math.floor(s % 3600 / 60)}m`;
+  if (s >= 60) return `${Math.floor(s / 60)}m${s % 60}s`;
+  return `${s}s`;
+}
+function fmtAgo(ts) {
+  if (!ts || !state) return "从未";
+  const d = Math.max(0, state.now - ts);
+  if (d < 60) return "刚刚";
+  if (d < 3600) return `${Math.floor(d / 60)} 分钟前`;
+  if (d < 86400) return `${Math.floor(d / 3600)} 小时前`;
+  return `${Math.floor(d / 86400)} 天前`;
+}
+function fmtDate(ts) {
+  if (!ts) return "-";
+  const d = new Date(ts * 1000);
+  return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function fmtDur(s) {
+  s = Math.max(0, Math.round(s));
+  if (s >= 3600) return `${Math.floor(s / 3600)}h${Math.floor(s % 3600 / 60)}m`;
+  if (s >= 60) return `${Math.floor(s / 60)}m${s % 60}s`;
+  return `${s}s`;
+}
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+}
+function att(s) { return esc(s); }  // attribute-safe (quotes escaped above)
+
+function detailsEl(key, summaryHtml, cls) {
+  const open = openKeys.has(key) ? " open" : "";
+  return `<details data-key="${att(key)}"${open}${cls ? ` class="${cls}"` : ""}>
+    <summary>${summaryHtml}</summary>`;
+}
+function bindDetails(rootEl) {
+  rootEl.querySelectorAll("details").forEach(d => {
+    d.addEventListener("toggle", () => {
+      if (d.open) openKeys.add(d.dataset.key); else openKeys.delete(d.dataset.key);
+    });
+  });
+}
+function renderIfChanged(sectionId, el, data, renderFn) {
+  const snap = JSON.stringify(data);
+  if (lastRender[sectionId] === snap) return;
+  lastRender[sectionId] = snap;
+  renderFn(el);
+  bindDetails(el);
+}
+
+// ---------------------------------------------------------------- status
+async function pollStatus() {
+  await refreshStatus();
+  setTimeout(pollStatus, 1000);
+}
+async function refreshStatus() {
+  const resp = await call({cmd: "status"});
+  if (!resp || resp.status !== "ok") return;
+  state = resp.state;
+  renderDisk(); renderServer(); renderJobs(); renderLocal(); renderRemote();
+}
+
+// ---------------------------------------------------------------- server
+const STATE_TEXT = {
+  stopped: "已停止", starting: "启动中（加载 checkpoint …）",
+  running: "运行中", stopping: "停止中…", error: "启动失败 / 异常退出",
+};
+function renderServer() {
+  const s = state.server;
+  const dot = document.getElementById("server-dot");
+  dot.className = "dot " + (s.state === "running" ? "on" :
+    (s.state === "starting" || s.state === "stopping") ? "warn breath" : "");
+  let text = STATE_TEXT[s.state] || s.state;
+  document.getElementById("server-state-text").textContent = text;
+
+  const info = [];
+  if (s.current) info.push(s.current.backend);
+  info.push(`:${s.port}`, `GPU ${s.gpu}`);
+  if (s.since && (s.state === "running" || s.state === "starting"))
+    info.push((s.state === "running" ? "已运行 " : "已耗时 ") + fmtDur(state.now - s.since));
+  document.getElementById("server-info").textContent = info.join(" · ");
+
+  document.getElementById("server-model").textContent =
+    s.model ? s.model + (s.current && s.current.policy_config
+      ? `  (policy_config=${s.current.policy_config})` : "") : "（未选择模型）";
+
+  const metaEl = document.getElementById("server-meta");
+  if (s.metadata && Object.keys(s.metadata).length && s.state === "running") {
+    const m = s.metadata, chips = [];
+    if (m.mode) chips.push(m.mode);
+    if (m.policy_hz) chips.push(`${m.policy_hz}Hz`);
+    if (m.action_horizon) chips.push(`horizon ${m.action_horizon}`);
+    if (m.action_dim) chips.push(`action_dim ${m.action_dim}`);
+    if (m.prompts) chips.push(`prompts ×${m.prompts.length}`);
+    metaEl.innerHTML = chips.map(c => `<span class="chip">${esc(c)}</span>`).join("");
+  } else metaEl.innerHTML = "";
+
+  const errEl = document.getElementById("server-error");
+  if (s.error) { errEl.textContent = s.error; errEl.style.display = "block"; }
+  else errEl.style.display = "none";
+
+  document.getElementById("btn-start").style.display =
+    (s.state === "stopped" || s.state === "error") && s.current ? "" : "none";
+  document.getElementById("btn-stop").style.display =
+    (s.state === "running" || s.state === "starting") ? "" : "none";
+  document.getElementById("btn-restart").style.display = s.state === "running" ? "" : "none";
+}
+
+function deployReq(backend, host, path, policyConfig) {
+  return cmd({cmd: "deploy", backend, host, path, policy_config: policyConfig || null});
+}
+function askPolicyConfig() {
+  const last = localStorage.getItem("rb_policy_config") || "";
+  const v = prompt("legacy checkpoint（无保存的训练配置）：请输入 policy_config", last);
+  if (v == null || !v.trim()) return null;
+  localStorage.setItem("rb_policy_config", v.trim());
+  return v.trim();
+}
+function deployModel(backend, host, path, legacy) {
+  const s = state.server;
+  if (s.state === "starting" || s.state === "stopping") return toast("服务正在切换中，请稍候");
+  if ((s.state === "running" || s.state === "starting") && s.model) {
+    if (!confirm(`将停止当前模型\n  ${s.model}\n并启动\n  ${host}/${path}\n正在连接的 scheduler 会断开。继续？`))
+      return;
+  }
+  let pc = null;
+  if (legacy) { pc = askPolicyConfig(); if (!pc) return; }
+  deployReq(backend, host, path, pc);
+}
+function startCurrent() {
+  const c = state.server.current;
+  if (!c) return;
+  deployReq(c.backend, c.host, c.path, c.policy_config);
+}
+function restartServer() {
+  const c = state.server.current;
+  if (!c) return;
+  if (!confirm(`重启当前模型？正在连接的 scheduler 会断开。`)) return;
+  deployReq(c.backend, c.host, c.path, c.policy_config);
+}
+function stopServer() {
+  if (!confirm("停止 policy server？正在连接的 scheduler 会断开。")) return;
+  cmd({cmd: "stop_server"});
+}
+
+// ---------------------------------------------------------------- disk
+function renderDisk() {
+  const parts = [], seen = new Set();
+  let cls = "meta";
+  for (const [backend, d] of Object.entries(state.disk || {})) {
+    const key = `${d.free}/${d.total}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    parts.push(`磁盘 ${fmtBytes(d.free)} 可用 / ${fmtBytes(d.total)}`);
+    if (d.free < 20e9) cls = "meta danger";
+    else if (d.free < 40e9 && cls === "meta") cls = "meta warn";
+  }
+  const el = document.getElementById("disk-info");
+  el.textContent = parts.join(" · ") || "磁盘 -";
+  el.className = cls;
+}
+
+// ---------------------------------------------------------------- jobs
+const JOB_STATE = {queued: "排队中", running: "同步中", done: "完成",
+                   failed: "失败", cancelled: "已取消"};
+function renderJobs() {
+  const jobs = (state.jobs || []).slice().reverse();
+  document.getElementById("sec-jobs").style.display = jobs.length ? "" : "none";
+  renderIfChanged("jobs", document.getElementById("jobs-list"), jobs, el => {
+    el.innerHTML = jobs.map(j => {
+      const pct = Math.round(j.progress * 100);
+      const active = j.state === "queued" || j.state === "running";
+      const stats = [];
+      if (j.state === "running") {
+        stats.push(`${pct}%`);
+        if (j.rate_bps) stats.push(fmtRate(j.rate_bps));
+        if (j.eta_s != null) stats.push("ETA " + fmtEta(j.eta_s));
+      } else stats.push(JOB_STATE[j.state] || j.state);
+      if (j.size) stats.push(fmtBytes(j.size));
+      if (j.error) stats.push(esc(j.error));
+      return `<div class="job ${j.state}">
+        <div class="path">${j.state === "running" ? "⬇" : j.state === "queued" ? "⏸" : ""}
+          ${esc(j.host)}/${esc(j.path)}
+          ${j.state === "queued" ? '<span class="tag">排队中（并发上限）</span>' : ""}</div>
+        <div class="stats">
+          <div class="bar"><div style="width:${j.state === "done" ? 100 : pct}%"></div></div>
+          ${stats.map(s => `<span>${s}</span>`).join("")}
+          ${active ? `<button class="small" onclick="cancelJob(${j.id})">取消</button>` : ""}
+        </div>
+      </div>`;
+    }).join("");
+  });
+}
+function cancelJob(id) { cmd({cmd: "cancel_sync", job_id: id}); }
+
+// ---------------------------------------------------------------- trees
+function groupTree(models, keyFn) {
+  // models -> {host: {group: {run: [steps]}}}
+  const tree = {};
+  for (const m of models) {
+    ((tree[m.host] ??= {})[m.group] ??= {})[m.run] ??= [];
+    tree[m.host][m.group][m.run].push(m);
+  }
+  return tree;
+}
+function sortedRuns(runs, latestFn) {
+  return Object.entries(runs).sort((a, b) => latestFn(b[1]) - latestFn(a[1]));
+}
+
+// ---------------------------------------------------------------- local
+function renderLocal() {
+  const models = state.local || [];
+  renderIfChanged("local", document.getElementById("local-tree"), models, el => {
+    if (!models.length) {
+      el.className = "empty";
+      el.innerHTML = "还没有已同步的模型 — 在下方训练服务器列表选择并同步。";
+      return;
+    }
+    el.className = "";
+    const backends = [...new Set(models.map(m => m.backend))];
+    let html = "";
+    for (const backend of backends) {
+      const ms = models.filter(m => m.backend === backend);
+      const tree = groupTree(ms);
+      let inner = "";
+      for (const [host, groups] of Object.entries(tree)) {
+        let ghtml = "";
+        for (const [group, runs] of Object.entries(groups)) {
+          const latest = rs => Math.max(...rs.map(m => m.synced_at || 0));
+          let rhtml = "";
+          for (const [run, steps] of sortedRuns(runs, latest)) {
+            steps.sort((a, b) => Number(a.step) - Number(b.step));
+            const rows = steps.map(m => localStepRow(m)).join("");
+            rhtml += detailsEl(`l:${backend}/${host}/${group}/${run}`,
+              `<span class="name">${esc(run)}</span>`) +
+              `<div class="steps">${rows}</div></details>`;
+          }
+          ghtml += detailsEl(`l:${backend}/${host}/${group}`,
+            `<span class="name">${esc(group)}</span>`) + rhtml + "</details>";
+        }
+        inner += detailsEl(`l:${backend}/${host}`,
+          `<span class="name">${backends.length > 1 ? esc(backend) + " / " : ""}${esc(host)}</span>`)
+          + ghtml + "</details>";
+      }
+      html += inner;
+    }
+    el.innerHTML = html;
+  });
+}
+function localStepRow(m) {
+  const arg = `'${att(m.backend)}','${att(m.host)}','${att(m.path)}'`;
+  const badges = [];
+  if (m.active) {
+    const s = state.server.state;
+    badges.push(`<span class="tag ok">● ${STATE_TEXT[s] || s}</span>`);
+  }
+  if (m.legacy) badges.push('<span class="tag warn">legacy</span>');
+  if (m.syncing) badges.push('<span class="tag">同步中</span>');
+  else if (!m.complete) badges.push('<span class="tag danger">不完整</span>');
+  const canDeploy = m.complete && !m.active && !m.syncing;
+  const canDelete = !m.active && !m.syncing;
+  return `<div class="step-row${m.active ? " active" : ""}${!m.complete && !m.syncing ? " dimmed" : ""}">
+    <span class="name">${esc(m.step)}</span>
+    <span class="info">${fmtBytes(m.size)}</span>
+    <span class="info">${m.synced_at ? "已同步 " + fmtDate(m.synced_at) : ""}</span>
+    ${badges.join("")}
+    <span class="grow"></span>
+    ${m.active && (state.server.state === "running" || state.server.state === "starting")
+      ? `<button class="small" onclick="stopServer()">停止</button>`
+      : canDeploy ? `<button class="small primary" onclick="deployModel(${arg},${m.legacy})">部署</button>` : ""}
+    ${canDelete ? `<button class="small danger" onclick="deleteModel(${arg},${m.size ?? "null"})">删除</button>` : ""}
+  </div>`;
+}
+function deleteModel(backend, host, path, size) {
+  if (!confirm(`删除本地模型\n  ${host}/${path}\n${size ? "将释放 " + fmtBytes(size) + "。" : ""}此操作不可恢复。`))
+    return;
+  cmd({cmd: "delete_local", backend, host, path});
+}
+
+// ---------------------------------------------------------------- remote
+function renderRemote() {
+  const rem = state.remote || {};
+  renderIfChanged("remote", document.getElementById("remote-tree"), rem, el => {
+    let html = "";
+    for (const [backend, hosts] of Object.entries(rem)) {
+      for (const [alias, entry] of Object.entries(hosts)) {
+        const scanKey = `${backend}:${alias}`;
+        html += `<div class="src-head">
+          <span class="root">${esc(alias)}:${esc(entry.root)}</span>
+          <span class="meta">（${fmtAgo(entry.scanned_at)}扫描）</span>
+          ${entry.error ? `<span class="tag danger">不可达: ${esc(entry.error)}</span>` : ""}
+          <span class="grow" style="flex:1"></span>
+          <button class="small" id="scan-${att(scanKey)}"
+                  onclick="scanRemote('${att(backend)}','${att(alias)}')">重新扫描</button>
+        </div>`;
+        if (!entry.scanned_at && !entry.error) {
+          html += `<div class="empty">尚未扫描 — 点击 [重新扫描] 获取模型列表。</div>`;
+          continue;
+        }
+        if (!entry.models.length) {
+          html += `<div class="empty">（空）</div>`;
+          continue;
+        }
+        const tree = groupTree(entry.models.map(m => ({...m, host: alias})));
+        for (const [, groups] of Object.entries(tree)) {
+          for (const [group, runs] of Object.entries(groups)) {
+            const latest = rs => Math.max(...rs.map(m => m.mtime || 0));
+            let rhtml = "";
+            for (const [run, steps] of sortedRuns(runs, latest)) {
+              steps.sort((a, b) => Number(a.step) - Number(b.step));
+              const rows = steps.map(m => remoteStepRow(backend, alias, m)).join("");
+              rhtml += detailsEl(`r:${backend}/${alias}/${group}/${run}`,
+                `<span class="name">${esc(run)}</span>
+                 <span class="meta">${fmtDate(latest(steps))}</span>
+                 ${steps.every(s => s.legacy) ? '<span class="tag warn">legacy</span>' : ""}`) +
+                `<div class="steps">${rows}</div></details>`;
+            }
+            rhtml = detailsEl(`r:${backend}/${alias}/${group}`,
+              `<span class="name">${esc(group)}</span>`) + rhtml + "</details>";
+            html += rhtml;
+          }
+        }
+      }
+    }
+    el.className = html ? "" : "empty";
+    el.innerHTML = html || "没有配置训练服务器（RB_*_TRAIN_URLS）。";
+  });
+}
+function remoteStepRow(backend, alias, m) {
+  const arg = `'${att(backend)}','${att(alias)}','${att(m.path)}'`;
+  let action = "", badges = [];
+  if (m.legacy) badges.push('<span class="tag warn">legacy</span>');
+  if (!m.committed) {
+    badges.push('<span class="tag">训练中</span>');
+  } else if (m.local_state === "complete") {
+    badges.push('<span class="tag ok">✓ 已在本地</span>');
+  } else if (m.local_state === "syncing") {
+    const job = (state.jobs || []).find(j =>
+      j.backend === backend && j.host === alias && j.path === m.path &&
+      (j.state === "running" || j.state === "queued"));
+    badges.push(`<span class="tag">同步中 ${job && job.state === "running"
+      ? Math.round(job.progress * 100) + "%" : "（排队）"}</span>`);
+  } else {
+    if (m.local_state === "incomplete") badges.push('<span class="tag danger">本地不完整</span>');
+    action = `<button class="small" onclick="syncModel(${arg})">同步${m.local_state === "incomplete" ? "（续传）" : ""}</button>`;
+  }
+  return `<div class="step-row${!m.committed ? " dimmed" : ""}">
+    <span class="name">${esc(m.step)}</span>
+    <span class="info">${fmtDate(m.mtime)}</span>
+    ${badges.join("")}
+    <span class="grow"></span>
+    ${action}
+  </div>`;
+}
+async function scanRemote(backend, host) {
+  const btn = document.getElementById(`scan-${backend}:${host}`);
+  if (btn) { btn.disabled = true; btn.textContent = "扫描中…"; }
+  const resp = await call({cmd: "scan_remote", backend, host});
+  if (resp && resp.status !== "ok") toast(resp.message || "扫描失败");
+  delete lastRender.remote;   // force re-render (button state lives in DOM)
+  refreshStatus();
+}
+async function syncModel(backend, host, path) {
+  const resp = await cmd({cmd: "sync", backend, host, path});
+  if (resp && resp.status === "ok") delete lastRender.remote;
+}
+
+// ---------------------------------------------------------------- debug
+function toggleDebug() {
+  debugOn = !debugOn;
+  document.getElementById("debug-panels").classList.toggle("show", debugOn);
+  document.getElementById("debug-btn").textContent = debugOn ? "隐藏日志" : "显示日志";
+  if (debugOn) { renderLogTabs(); pollLog(); }
+}
+function showLog(target) {
+  logTarget = target;
+  if (!debugOn) toggleDebug(); else { renderLogTabs(); pollLog(); }
+  document.getElementById("debug-panels").scrollIntoView({behavior: "smooth"});
+}
+function renderLogTabs() {
+  document.getElementById("log-tabs").innerHTML = LOG_TARGETS.map(t =>
+    `<button class="${t === logTarget ? "active" : ""}"
+       onclick="logTarget='${t}';renderLogTabs();pollLog()">${t}</button>`).join("");
+}
+let logTimer = null;
+async function pollLog() {
+  clearTimeout(logTimer);
+  if (!debugOn) return;
+  const resp = await call({cmd: "get_log", target: logTarget, lines: 300});
+  if (resp && resp.status === "ok") {
+    const el = document.getElementById("log-view");
+    const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
+    el.textContent = resp.lines.join("\n") || "(空)";
+    if (atBottom) el.scrollTop = el.scrollHeight;
+  }
+  logTimer = setTimeout(pollLog, 2000);
+}
+
+connect();
+</script>
+</body>
+</html>

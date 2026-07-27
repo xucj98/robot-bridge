@@ -98,6 +98,16 @@ if [[ -n "${proxy}" ]]; then
 
   rm -f "${control_socket}"
 
+  # An interrupted deployment can orphan the previous tunnel's sshd,
+  # which keeps holding the remote listen port (the local control
+  # socket is gone, so the EXIT cleanup never ran).  The listener
+  # lives under root's sshd, invisible to a plain-user ss/fuser —
+  # kill by port via sudo before binding.
+  if ssh "${host}" "ss -ltn | grep -q '127.0.0.1:${remote_socks_port} '"; then
+    echo "Port ${remote_socks_port} on ${host} held by a stale tunnel — killing it"
+    ssh "${host}" "printf '%s\n' '${sudo_password}' | sudo -S -p '' fuser -k -TERM ${remote_socks_port}/tcp; sleep 1"
+  fi
+
   echo "Starting temporary reverse SOCKS tunnel on ${host}:127.0.0.1:${remote_socks_port}"
   ssh -A -M -S "${control_socket}" -fN \
     -o ExitOnForwardFailure=yes \

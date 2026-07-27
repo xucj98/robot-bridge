@@ -1,0 +1,23 @@
+# Policy manager — backend registry + task parameters.
+#
+# train_urls / ckpt_root yaml values double as format reference and
+# defaults; per-machine values are injected via env_map (see below).
+# Local mirror layout: <ckpt_root>/<host>/<group>/<run>/<step>.
+
+backends:
+  openpi:
+    config: configs/policy_backends/openpi.yaml
+    train_urls: [zx-data:/mnt/public3/xcj/openpi/checkpoints]
+    ckpt_root: ~/Projects/openpi/checkpoints
+
+# Concurrent rsync pulls (the source caps each connection at ~10MB/s).
+max_concurrent_syncs: 2
+# Refuse a sync that would leave less than this much free disk.
+disk_reserve_gb: 20
+# Kill the policy server if not ready after this long (cold start ~32s
+# on a SATA SSD; JAX init included).
+probe_timeout_s: 180
+
+env_map:
+  backends.openpi.train_urls: RB_OPENPI_TRAIN_URLS
+  backends.openpi.ckpt_root: RB_OPENPI_CKPT_ROOT
