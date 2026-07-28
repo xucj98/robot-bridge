@@ -102,6 +102,63 @@
   .src-head { display: flex; align-items: center; gap: 10px; margin: 10px 0 6px; flex-wrap: wrap; }
   .src-head .root { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
   .empty { color: var(--dim); font-size: 13px; padding: 8px 4px; }
+  /* instance cards */
+  .inst {
+    border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+    margin-bottom: 10px; background: #191e25;
+  }
+  .inst.err { border-color: rgba(239,68,68,.45); background: rgba(239,68,68,.06); }
+  .inst-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .inst-port { font-weight: 600; font-family: ui-monospace, Consolas, monospace; }
+  .inst-model {
+    font-family: ui-monospace, Consolas, monospace; font-size: 12.5px;
+    color: #b6c2cf; word-break: break-all; margin: 6px 0;
+  }
+  .inst-url {
+    font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--dim);
+    cursor: pointer; border: 1px dashed var(--border); border-radius: 6px; padding: 1px 6px;
+  }
+  .inst-url:hover { color: var(--text); border-color: var(--accent); }
+  .inst-err-box {
+    background: rgba(239,68,68,.08); border: 1px solid rgba(239,68,68,.35);
+    border-radius: 8px; padding: 6px 9px; font-size: 12.5px; color: #fca5a5;
+    margin: 6px 0; white-space: pre-wrap; max-height: 130px; overflow: auto;
+  }
+  /* modal */
+  #modal-bg {
+    display: none; position: fixed; inset: 0; background: rgba(0,0,0,.6);
+    z-index: 30; align-items: center; justify-content: center; padding: 16px;
+  }
+  #modal-bg.show { display: flex; }
+  #modal {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 16px 18px; max-width: 620px; width: 100%; max-height: 90vh; overflow: auto;
+  }
+  #modal h3 { margin: 0 0 6px; font-size: 15px; }
+  #modal .sub {
+    font-family: ui-monospace, Consolas, monospace; font-size: 12.5px;
+    color: var(--dim); word-break: break-all; margin-bottom: 12px;
+  }
+  #modal label { display: block; font-size: 12px; color: var(--dim); margin: 10px 0 4px; }
+  #modal input[type=number], #modal input[type=text] {
+    background: #0d1014; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-size: 14px; width: 130px;
+  }
+  #modal input[type=text] { width: 100%; }
+  .gpu-row {
+    display: flex; align-items: center; gap: 10px; padding: 7px 9px; border-radius: 8px;
+    border: 1px solid var(--border); margin-bottom: 6px; cursor: pointer; font-size: 13px;
+  }
+  .gpu-row:hover { background: rgba(255,255,255,.03); }
+  .gpu-row.sel { border-color: var(--accent); background: rgba(59,130,246,.1); }
+  .gpu-row .gname { min-width: 190px; }
+  .gpu-row .gmem { color: var(--dim); font-variant-numeric: tabular-nums; }
+  .modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+  .warn-box {
+    background: rgba(245,158,11,.1); border: 1px solid rgba(245,158,11,.4);
+    border-radius: 8px; padding: 9px 11px; font-size: 13px; color: #fcd34d;
+    margin-bottom: 10px;
+  }
   /* debug */
   #debug-panels { display: none; }
   #debug-panels.show { display: block; }
@@ -130,22 +187,9 @@
 </header>
 
 <main>
-  <section id="sec-server">
-    <h2>当前服务</h2>
-    <div id="server-state-line">
-      <span class="dot" id="server-dot"></span>
-      <span id="server-state-text">-</span>
-      <span class="meta" id="server-info"></span>
-    </div>
-    <div id="server-model"></div>
-    <div id="server-meta"></div>
-    <div id="server-error"></div>
-    <div class="row" style="margin-top:10px">
-      <button id="btn-start" class="primary" style="display:none" onclick="startCurrent()">▶ 启动</button>
-      <button id="btn-stop" style="display:none" onclick="stopServer()">■ 停止</button>
-      <button id="btn-restart" style="display:none" onclick="restartServer()">↻ 重启</button>
-      <button onclick="showLog('policy')">查看日志</button>
-    </div>
+  <section id="sec-instances">
+    <h2>服务实例 <span class="meta" id="inst-summary"></span></h2>
+    <div id="inst-list" class="empty">加载中…</div>
   </section>
 
   <section id="sec-jobs" style="display:none">
@@ -175,13 +219,16 @@
   </section>
 </main>
 
+<div id="modal-bg" onclick="if (event.target === this) closeModal()">
+  <div id="modal"></div>
+</div>
+
 <div id="toast"></div>
 
 <script>
 "use strict";
 let ws = null, nextId = 1, pending = {}, state = null;
-let debugOn = false, logTarget = "manager";
-const LOG_TARGETS = ["manager", "policy"];
+let debugOn = false, logTarget = "manager", logPort = null;
 const openKeys = new Set();       // preserved <details> open state across renders
 const lastRender = {};            // section -> JSON snapshot, skip unchanged renders
 
@@ -290,90 +337,212 @@ async function refreshStatus() {
   const resp = await call({cmd: "status"});
   if (!resp || resp.status !== "ok") return;
   state = resp.state;
-  renderDisk(); renderServer(); renderJobs(); renderLocal(); renderRemote();
+  renderDisk(); renderInstances(); renderJobs(); renderLocal(); renderRemote();
 }
 
-// ---------------------------------------------------------------- server
+// ---------------------------------------------------------------- instances
 const STATE_TEXT = {
-  stopped: "已停止", starting: "启动中（加载 checkpoint …）",
-  running: "运行中", stopping: "停止中…", error: "启动失败 / 异常退出",
+  starting: "启动中", running: "运行中", stopping: "停止中…",
+  error: "启动失败", stopped: "已停止",
 };
-function renderServer() {
-  const s = state.server;
-  const dot = document.getElementById("server-dot");
-  dot.className = "dot " + (s.state === "running" ? "on" :
-    (s.state === "starting" || s.state === "stopping") ? "warn breath" : "");
-  let text = STATE_TEXT[s.state] || s.state;
-  document.getElementById("server-state-text").textContent = text;
+function renderInstances() {
+  const list = state.instances || [];
+  const n = (st) => list.filter(i => i.state === st).length;
+  const parts = [];
+  if (n("running")) parts.push(`${n("running")} 运行中`);
+  if (n("starting")) parts.push(`${n("starting")} 启动中`);
+  if (n("stopping")) parts.push(`${n("stopping")} 停止中`);
+  if (n("error")) parts.push(`${n("error")} 失败`);
+  document.getElementById("inst-summary").textContent = parts.join(" · ");
 
-  const info = [];
-  if (s.current) info.push(s.current.backend);
-  info.push(`:${s.port}`, `GPU ${s.gpu}`);
-  if (s.since && (s.state === "running" || s.state === "starting"))
-    info.push((s.state === "running" ? "已运行 " : "已耗时 ") + fmtDur(state.now - s.since));
-  document.getElementById("server-info").textContent = info.join(" · ");
-
-  document.getElementById("server-model").textContent =
-    s.model ? s.model + (s.current && s.current.policy_config
-      ? `  (policy_config=${s.current.policy_config})` : "") : "（未选择模型）";
-
-  const metaEl = document.getElementById("server-meta");
-  if (s.metadata && Object.keys(s.metadata).length && s.state === "running") {
-    const m = s.metadata, chips = [];
-    if (m.mode) chips.push(m.mode);
-    if (m.policy_hz) chips.push(`${m.policy_hz}Hz`);
-    if (m.action_horizon) chips.push(`horizon ${m.action_horizon}`);
-    if (m.action_dim) chips.push(`action_dim ${m.action_dim}`);
-    if (m.prompts) chips.push(`prompts ×${m.prompts.length}`);
-    metaEl.innerHTML = chips.map(c => `<span class="chip">${esc(c)}</span>`).join("");
-  } else metaEl.innerHTML = "";
-
-  const errEl = document.getElementById("server-error");
-  if (s.error) { errEl.textContent = s.error; errEl.style.display = "block"; }
-  else errEl.style.display = "none";
-
-  document.getElementById("btn-start").style.display =
-    (s.state === "stopped" || s.state === "error") && s.current ? "" : "none";
-  document.getElementById("btn-stop").style.display =
-    (s.state === "running" || s.state === "starting") ? "" : "none";
-  document.getElementById("btn-restart").style.display = s.state === "running" ? "" : "none";
-}
-
-function deployReq(backend, host, path, policyConfig) {
-  return cmd({cmd: "deploy", backend, host, path, policy_config: policyConfig || null});
-}
-function askPolicyConfig() {
-  const last = localStorage.getItem("rb_policy_config") || "";
-  const v = prompt("legacy checkpoint（无保存的训练配置）：请输入 policy_config", last);
-  if (v == null || !v.trim()) return null;
-  localStorage.setItem("rb_policy_config", v.trim());
-  return v.trim();
-}
-function deployModel(backend, host, path, legacy) {
-  const s = state.server;
-  if (s.state === "starting" || s.state === "stopping") return toast("服务正在切换中，请稍候");
-  if ((s.state === "running" || s.state === "starting") && s.model) {
-    if (!confirm(`将停止当前模型\n  ${s.model}\n并启动\n  ${host}/${path}\n正在连接的 scheduler 会断开。继续？`))
+  renderIfChanged("inst", document.getElementById("inst-list"), list, el => {
+    if (!list.length) {
+      el.className = "empty";
+      el.innerHTML = "没有运行中的实例 — 在下方本地模型库点 [部署] 启动一个。";
       return;
+    }
+    el.className = "";
+    el.innerHTML = list.map(i => instCard(i)).join("");
+  });
+}
+function instCard(i) {
+  const err = i.state === "error";
+  const dot = i.state === "running" ? "dot on"
+    : (i.state === "starting" || i.state === "stopping") ? "dot warn breath"
+    : err ? "dot" : "dot";
+  const bits = [];
+  if (i.gpu !== null && i.gpu !== undefined && i.gpu !== "") bits.push(`GPU ${esc(i.gpu)}`);
+  if (i.memory_gb) bits.push(`${i.memory_gb}G`);
+  if (i.since && (i.state === "running" || i.state === "starting")) {
+    bits.push((i.state === "running" ? "已运行 " : "已耗时 ") + fmtDur(state.now - i.since));
   }
-  let pc = null;
-  if (legacy) { pc = askPolicyConfig(); if (!pc) return; }
-  deployReq(backend, host, path, pc);
+  const meta = [];
+  if (i.state === "running" && i.metadata) {
+    const m = i.metadata;
+    if (m.mode) meta.push(m.mode);
+    if (m.policy_hz) meta.push(`${m.policy_hz}Hz`);
+    if (m.action_horizon) meta.push(`horizon ${m.action_horizon}`);
+    if (m.prompts) meta.push(`prompts ×${m.prompts.length}`);
+  }
+  const url = `ws://${location.hostname}:${i.port}`;
+  const live = i.state === "running" || i.state === "starting";
+  return `<div class="inst${err ? " err" : ""}">
+    <div class="inst-head">
+      <span class="${dot}"></span>
+      <span class="inst-port">:${i.port}</span>
+      <span>${err ? "✕ " : ""}${STATE_TEXT[i.state] || i.state}</span>
+      <span class="meta">${bits.join(" · ")}</span>
+      <span class="grow" style="flex:1"></span>
+      <span class="inst-url" title="点击复制" onclick="copyText('${att(url)}')">${esc(url)} ⧉</span>
+    </div>
+    <div class="inst-model">${esc(i.model)}${i.policy_config
+      ? `  (policy_config=${esc(i.policy_config)})` : ""}</div>
+    ${meta.length ? `<div>${meta.map(c => `<span class="chip">${esc(c)}</span>`).join("")}</div>` : ""}
+    ${i.error ? `<div class="inst-err-box">${esc(i.error)}</div>` : ""}
+    <div class="row" style="margin-top:8px">
+      ${i.state === "running" ? `<button class="small" onclick="restartInstance(${i.port})">↻ 重启</button>` : ""}
+      ${live ? `<button class="small" onclick="stopInstance(${i.port})">■ 停止</button>` : ""}
+      ${err ? `<button class="small" onclick="closeInstance(${i.port})">关闭</button>` : ""}
+      <button class="small" onclick="showLog('policy', ${i.port})">日志</button>
+    </div>
+  </div>`;
 }
-function startCurrent() {
-  const c = state.server.current;
-  if (!c) return;
-  deployReq(c.backend, c.host, c.path, c.policy_config);
+function copyText(t) {
+  navigator.clipboard?.writeText(t).then(() => toast("已复制 " + t),
+                                        () => toast("复制失败：" + t));
 }
-function restartServer() {
-  const c = state.server.current;
-  if (!c) return;
-  if (!confirm(`重启当前模型？正在连接的 scheduler 会断开。`)) return;
-  deployReq(c.backend, c.host, c.path, c.policy_config);
+function stopInstance(port) {
+  if (!confirm(`停止实例 :${port}？连到 :${port} 的 scheduler 会断开。`)) return;
+  cmd({cmd: "stop_instance", port});
 }
-function stopServer() {
-  if (!confirm("停止 policy server？正在连接的 scheduler 会断开。")) return;
-  cmd({cmd: "stop_server"});
+function closeInstance(port) { cmd({cmd: "stop_instance", port}); }
+function restartInstance(port) {
+  const i = (state.instances || []).find(x => x.port === port);
+  if (!i) return;
+  if (!confirm(`重启实例 :${port}？连到 :${port} 的 scheduler 会断开。`)) return;
+  cmd({cmd: "deploy", backend: i.backend, host: i.host, path: i.path,
+       port: i.port, gpu: i.gpu, memory_gb: i.memory_gb,
+       policy_config: i.policy_config, replace: true});
+}
+
+// ---------------------------------------------------------------- deploy modal
+function closeModal() { document.getElementById("modal-bg").classList.remove("show"); }
+function openModal(html) {
+  document.getElementById("modal").innerHTML = html;
+  document.getElementById("modal-bg").classList.add("show");
+}
+const LAST = {
+  get mem() { return localStorage.getItem("rb_mem_gb") || "8"; },
+  set mem(v) { localStorage.setItem("rb_mem_gb", v); },
+  get pc() { return localStorage.getItem("rb_policy_config") || ""; },
+  set pc(v) { localStorage.setItem("rb_policy_config", v); },
+};
+let deployCtx = null;
+
+function openDeploy(backend, host, path, legacy, port) {
+  const gpus = state.gpus || [];
+  const needsMem = !!(state.backends?.[backend]?.gpu_memory_env);
+  deployCtx = {backend, host, path, legacy,
+               gpu: port != null ? null : (state.suggested_gpu ?? (gpus[0] ? String(gpus[0].index) : null))};
+  const gpuRows = gpus.length ? gpus.map(g => {
+    const insts = (state.instances || []).filter(i => String(i.gpu) === String(g.index)).length;
+    return `<div class="gpu-row${String(g.index) === String(deployCtx.gpu) ? " sel" : ""}"
+                 data-gpu="${g.index}" onclick="pickGpu('${g.index}')">
+      <span class="gname">GPU ${g.index} · ${esc(g.name)}</span>
+      <span class="gmem">已用 ${(g.used_mib/1024).toFixed(1)} / ${(g.total_mib/1024).toFixed(1)}G</span>
+      <span class="gmem">剩 ${(g.free_mib/1024).toFixed(1)}G</span>
+      <span class="gmem">${insts} 实例</span>
+    </div>`;
+  }).join("") : `<div class="empty">未检测到 GPU（将沿用 RB_POLICY_GPU）</div>`;
+
+  openModal(`
+    <h3>部署模型</h3>
+    <div class="sub">${esc(host)}/${esc(path)}${legacy ? "  [legacy]" : ""}</div>
+    <label>GPU</label>
+    <div id="gpu-list">${gpuRows}</div>
+    <label>端口</label>
+    <input type="number" id="dp-port" value="${port ?? state.suggested_port}">
+    ${needsMem ? `<label>显存（G，留空 = 不限制）</label>
+    <input type="number" id="dp-mem" step="0.5" value="${LAST.mem}">
+    <span class="meta" id="dp-frac"></span>` : ""}
+    ${legacy ? `<label>policy_config（legacy 必填）</label>
+    <input type="text" id="dp-pc" value="${att(LAST.pc)}">` : ""}
+    <div class="modal-actions">
+      <button onclick="closeModal()">取消</button>
+      <button class="primary" onclick="submitDeploy(false)">部署</button>
+    </div>`);
+  updateFrac();
+}
+function pickGpu(idx) {
+  deployCtx.gpu = String(idx);
+  document.querySelectorAll("#gpu-list .gpu-row").forEach(r =>
+    r.classList.toggle("sel", r.dataset.gpu === String(idx)));
+  updateFrac();
+}
+function updateFrac() {
+  const el = document.getElementById("dp-frac");
+  if (!el) return;
+  const mem = parseFloat(document.getElementById("dp-mem")?.value);
+  const g = (state.gpus || []).find(x => String(x.index) === String(deployCtx.gpu));
+  el.textContent = (mem > 0 && g)
+    ? `该卡上 = ${(mem * 1024 / g.total_mib * 100).toFixed(0)}%` : "";
+}
+document.addEventListener("input", (e) => { if (e.target.id === "dp-mem") updateFrac(); });
+
+async function submitDeploy(replace) {
+  const port = parseInt(document.getElementById("dp-port").value, 10);
+  const memEl = document.getElementById("dp-mem");
+  const mem = memEl ? parseFloat(memEl.value) : NaN;
+  const pcEl = document.getElementById("dp-pc");
+  if (memEl && mem > 0) LAST.mem = String(mem);
+  if (pcEl) {
+    if (!pcEl.value.trim()) return toast("legacy 模型需要 policy_config");
+    LAST.pc = pcEl.value.trim();
+  }
+  const req = {cmd: "deploy", backend: deployCtx.backend, host: deployCtx.host,
+               path: deployCtx.path, port, gpu: deployCtx.gpu,
+               memory_gb: (memEl && mem > 0) ? mem : null,
+               policy_config: pcEl ? pcEl.value.trim() : null, replace};
+  const resp = await call(req);
+  if (resp && resp.status === "ok") { closeModal(); refreshStatus(); return; }
+  if (resp && (resp.reason === "port_in_use_external" || resp.reason === "port_in_use_by_instance")) {
+    portConflict(resp);
+    return;
+  }
+  toast(resp?.message || "部署失败");
+}
+function portConflict(resp) {
+  const byInst = resp.reason === "port_in_use_by_instance";
+  const suggested = resp.suggested_port;
+  openModal(`
+    <h3>⚠ 端口 ${resp.port} 已被占用</h3>
+    <div class="warn-box">${esc(resp.message)}${byInst
+      ? "<br>停止它并在该端口部署新模型？连到这个端口的 scheduler 会断开。"
+      : "<br>该端口被本机其他进程监听（可能是手工启动的 policy server），请换一个端口。"}</div>
+    <label>换用端口</label>
+    <input type="number" id="dp-port" value="${suggested}">
+    <div class="modal-actions">
+      <button onclick="closeModal()">取消</button>
+      ${byInst ? `<button class="danger" onclick="retryDeploy(${resp.port}, true)">停止并替换 :${resp.port}</button>` : ""}
+      <button class="primary" onclick="retryDeploy(null, false)">用新端口部署</button>
+    </div>`);
+}
+async function retryDeploy(forcePort, replace) {
+  if (forcePort != null) document.getElementById("dp-port").value = forcePort;
+  // the memory/policy_config inputs are gone in the conflict dialog; reuse last values
+  const port = parseInt(document.getElementById("dp-port").value, 10);
+  const needsMem = !!(state.backends?.[deployCtx.backend]?.gpu_memory_env);
+  const mem = needsMem ? parseFloat(LAST.mem) : NaN;
+  const resp = await call({cmd: "deploy", backend: deployCtx.backend, host: deployCtx.host,
+    path: deployCtx.path, port, gpu: deployCtx.gpu,
+    memory_gb: mem > 0 ? mem : null,
+    policy_config: deployCtx.legacy ? LAST.pc : null, replace});
+  if (resp && resp.status === "ok") { closeModal(); refreshStatus(); return; }
+  if (resp && (resp.reason === "port_in_use_external" || resp.reason === "port_in_use_by_instance")) {
+    portConflict(resp);
+    return;
+  }
+  toast(resp?.message || "部署失败");
 }
 
 // ---------------------------------------------------------------- disk
@@ -483,24 +652,26 @@ function renderLocal() {
 function localStepRow(m) {
   const arg = `'${att(m.backend)}','${att(m.host)}','${att(m.path)}'`;
   const badges = [];
-  if (m.active) {
-    const s = state.server.state;
-    badges.push(`<span class="tag ok">● ${STATE_TEXT[s] || s}</span>`);
+  for (const port of (m.instances || [])) {
+    const inst = (state.instances || []).find(i => i.port === port);
+    const cls = inst && inst.state === "running" ? "ok" : "";
+    badges.push(`<span class="tag ${cls}">● :${port}${
+      inst && inst.gpu !== null && inst.gpu !== "" ? " GPU" + esc(inst.gpu) : ""}</span>`);
   }
   if (m.legacy) badges.push('<span class="tag warn">legacy</span>');
   if (m.syncing) badges.push('<span class="tag">同步中</span>');
   else if (!m.complete) badges.push('<span class="tag danger">不完整</span>');
-  const canDeploy = m.complete && !m.active && !m.syncing;
-  const canDelete = !m.active && !m.syncing;
-  return `<div class="step-row${m.active ? " active" : ""}${!m.complete && !m.syncing ? " dimmed" : ""}">
+  const deployed = (m.instances || []).length > 0;
+  const canDeploy = m.complete && !m.syncing;
+  const canDelete = !deployed && !m.syncing;
+  return `<div class="step-row${deployed ? " active" : ""}${
+      !m.complete && !m.syncing ? " dimmed" : ""}">
     <span class="name">${esc(m.step)}</span>
     <span class="info">${fmtBytes(m.size)}</span>
     <span class="info">${m.synced_at ? "已同步 " + fmtDate(m.synced_at) : ""}</span>
     ${badges.join("")}
     <span class="grow"></span>
-    ${m.active && (state.server.state === "running" || state.server.state === "starting")
-      ? `<button class="small" onclick="stopServer()">停止</button>`
-      : canDeploy ? `<button class="small primary" onclick="deployModel(${arg},${m.legacy})">部署</button>` : ""}
+    ${canDeploy ? `<button class="small primary" onclick="openDeploy(${arg},${m.legacy})">部署</button>` : ""}
     ${canDelete ? `<button class="small danger" onclick="deleteModel(${arg},${m.size ?? "null"})">删除</button>` : ""}
   </div>`;
 }
@@ -605,26 +776,35 @@ function toggleDebug() {
   document.getElementById("debug-btn").textContent = debugOn ? "隐藏日志" : "显示日志";
   if (debugOn) { renderLogTabs(); pollLog(); }
 }
-function showLog(target) {
+function showLog(target, port) {
   logTarget = target;
+  logPort = port ?? null;
   if (!debugOn) toggleDebug(); else { renderLogTabs(); pollLog(); }
   document.getElementById("debug-panels").scrollIntoView({behavior: "smooth"});
 }
 function renderLogTabs() {
-  document.getElementById("log-tabs").innerHTML = LOG_TARGETS.map(t =>
-    `<button class="${t === logTarget ? "active" : ""}"
-       onclick="logTarget='${t}';renderLogTabs();pollLog()">${t}</button>`).join("");
+  const tabs = [`<button class="${logTarget === "manager" ? "active" : ""}"
+     onclick="showLog('manager')">manager</button>`];
+  for (const i of (state?.instances || [])) {
+    tabs.push(`<button class="${logTarget === "policy" && logPort === i.port ? "active" : ""}"
+      onclick="showLog('policy', ${i.port})">实例 :${i.port}</button>`);
+  }
+  document.getElementById("log-tabs").innerHTML = tabs.join("");
 }
 let logTimer = null;
 async function pollLog() {
   clearTimeout(logTimer);
   if (!debugOn) return;
-  const resp = await call({cmd: "get_log", target: logTarget, lines: 300});
+  const req = {cmd: "get_log", target: logTarget, lines: 300};
+  if (logTarget === "policy") req.port = logPort;
+  const resp = await call(req);
+  const el = document.getElementById("log-view");
   if (resp && resp.status === "ok") {
-    const el = document.getElementById("log-view");
     const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
     el.textContent = resp.lines.join("\n") || "(空)";
     if (atBottom) el.scrollTop = el.scrollHeight;
+  } else if (resp) {
+    el.textContent = "(" + (resp.message || "无日志") + ")";
   }
   logTimer = setTimeout(pollLog, 2000);
 }

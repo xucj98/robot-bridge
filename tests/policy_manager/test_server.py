@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from robot_bridge.policy_manager.runner import PolicyServerRunner
+from robot_bridge.policy_manager.runner import InstanceRegistry
 from robot_bridge.policy_manager.server import ManagerServer, PolicyManager
 from robot_bridge.policy_manager.store import LocalStore
 from robot_bridge.utils.logging import configure_logging
@@ -18,7 +18,7 @@ from tests.policy_manager.conftest import make_step
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 POLICY_PORT = 18920
-UI_PORT = 18921
+UI_PORT = 18990    # away from the instance port range
 
 
 @pytest.fixture
@@ -30,17 +30,18 @@ def stack(tmp_path, train_root):
                 "config": "configs/policy_backends/mock.yaml",
                 "train_urls": [str(train_root)],
                 "ckpt_root": str(tmp_path / "ckpts"),
+                "gpu_memory_env": "XLA_PYTHON_CLIENT_MEM_FRACTION",
             }
         },
         "max_concurrent_syncs": 2,
         "disk_reserve_gb": 0,
     }
-    runner = PolicyServerRunner(
-        REPO_ROOT, python_exe=sys.executable, port=POLICY_PORT, gpu="",
+    registry = InstanceRegistry(
+        REPO_ROOT, python_exe=sys.executable, port_base=POLICY_PORT, default_gpu="",
         probe_timeout_s=30.0, probe_interval_s=0.3, sigint_grace_s=8.0,
-        log_file=tmp_path / "policy.log",
+        log_dir=tmp_path / "logs",
     )
-    manager = PolicyManager(config, repo_root=REPO_ROOT, runner=runner)
+    manager = PolicyManager(config, repo_root=REPO_ROOT, registry=registry)
     server = ManagerServer(manager, host="127.0.0.1", port=UI_PORT)
     server.start()
     time.sleep(0.3)
@@ -75,7 +76,7 @@ class Client:
             if predicate(state):
                 return state
             assert time.monotonic() < deadline, f"timeout waiting for {what}: " \
-                f"server={state['server']}, jobs={state['jobs']}"
+                f"instances={state['instances']}, jobs={state['jobs']}"
             time.sleep(0.2)
 
     def close(self):
@@ -87,8 +88,10 @@ def test_full_flow(stack):
     try:
         # initial snapshot
         state = c.status()
-        assert state["server"]["state"] == "stopped"
-        assert state["backends"] == ["mock"]
+        assert state["instances"] == []
+        assert list(state["backends"]) == ["mock"]
+        assert state["port_base"] == POLICY_PORT
+        assert state["suggested_port"] == POLICY_PORT
         assert state["disk"]["mock"]["free"] > 0
         entry = state["remote"]["mock"]["local"]
         assert entry["scanned_at"] is None and entry["models"] == []
@@ -101,47 +104,73 @@ def test_full_flow(stack):
         assert all(m["local_state"] == "absent" for m in models.values())
         assert not models["g2/run_c/5000"]["committed"]
 
-        # sync one model, wait for completion
-        resp = c.call({"cmd": "sync", "backend": "mock", "host": "local",
-                       "path": "g1/run_a/10000"})
-        assert resp["status"] == "ok" and resp["size"] > 0
-        state = c.wait(lambda s: s["jobs"] and s["jobs"][0]["state"] == "done",
-                       what="sync done")
-        (local,) = state["local"]
-        assert local["path"] == "g1/run_a/10000" and local["complete"]
-        remote_m = {m["path"]: m for m in state["remote"]["mock"]["local"]["models"]}
-        assert remote_m["g1/run_a/10000"]["local_state"] == "complete"
+        # sync two models
+        for path in ("g1/run_a/10000", "g1/run_a/20000"):
+            resp = c.call({"cmd": "sync", "backend": "mock", "host": "local",
+                           "path": path})
+            assert resp["status"] == "ok" and resp["size"] > 0
+        state = c.wait(lambda s: len(s["jobs"]) == 2
+                       and all(j["state"] == "done" for j in s["jobs"]),
+                       what="both syncs done")
+        assert {m["path"] for m in state["local"]} == {"g1/run_a/10000", "g1/run_a/20000"}
 
-        # deploy it (mock backend starts in seconds)
-        assert c.call({"cmd": "deploy", "backend": "mock", "host": "local",
-                       "path": "g1/run_a/10000"})["status"] == "ok"
-        state = c.wait(lambda s: s["server"]["state"] in ("running", "error"),
-                       what="server running")
-        assert state["server"]["state"] == "running", state["server"]["error"]
-        assert state["server"]["model"] == "local/g1/run_a/10000"
-        (local,) = state["local"]
-        assert local["active"] is True
+        # deploy both — two instances side by side on consecutive ports
+        r1 = c.call({"cmd": "deploy", "backend": "mock", "host": "local",
+                     "path": "g1/run_a/10000"})
+        assert r1["status"] == "ok" and r1["port"] == POLICY_PORT
+        r2 = c.call({"cmd": "deploy", "backend": "mock", "host": "local",
+                     "path": "g1/run_a/20000"})
+        assert r2["port"] == POLICY_PORT + 1
+        state = c.wait(lambda s: len(s["instances"]) == 2
+                       and all(i["state"] in ("running", "error") for i in s["instances"]),
+                       what="both instances up")
+        assert [i["state"] for i in state["instances"]] == ["running", "running"], state["instances"]
+        by_path = {m["path"]: m for m in state["local"]}
+        assert by_path["g1/run_a/10000"]["instances"] == [POLICY_PORT]
+        assert by_path["g1/run_a/20000"]["instances"] == [POLICY_PORT + 1]
+        assert c.status()["suggested_port"] == POLICY_PORT + 2
 
-        # deployed model cannot be deleted or resynced
-        assert "stop the server" in c.call(
+        # deployed model: no delete, no resync
+        assert "stop the instance" in c.call(
             {"cmd": "delete_local", "backend": "mock", "host": "local",
              "path": "g1/run_a/10000"})["message"]
         assert c.call({"cmd": "sync", "backend": "mock", "host": "local",
                        "path": "g1/run_a/10000"})["status"] == "error"
 
-        # policy log is served
-        resp = c.call({"cmd": "get_log", "target": "policy", "lines": 100})
-        assert resp["status"] == "ok" and isinstance(resp["lines"], list)
-        resp = c.call({"cmd": "get_log", "target": "manager", "lines": 100})
-        assert resp["status"] == "ok" and resp["lines"]
+        # per-instance logs
+        resp = c.call({"cmd": "get_log", "target": "policy", "port": POLICY_PORT})
+        assert resp["status"] == "ok" and any(f"port={POLICY_PORT}" in line
+                                             for line in resp["lines"])
+        assert c.call({"cmd": "get_log", "target": "policy"})["status"] == "error"
+        assert c.call({"cmd": "get_log", "target": "manager"})["lines"]
 
-        # stop, then delete works
-        assert c.call({"cmd": "stop_server"})["status"] == "ok"
-        state = c.wait(lambda s: s["server"]["state"] == "stopped", what="stopped")
-        assert state["server"]["current"] is not None  # kept for restart
+        # port conflict: same port without replace → structured error
+        resp = c.call({"cmd": "deploy", "backend": "mock", "host": "local",
+                       "path": "g1/run_a/20000", "port": POLICY_PORT})
+        assert resp["status"] == "error"
+        assert resp["reason"] == "port_in_use_by_instance"
+        assert resp["port"] == POLICY_PORT
+        assert resp["suggested_port"] == POLICY_PORT + 2
+        assert resp["instance"]["path"] == "g1/run_a/10000"
+
+        # replace=true on that port: model swaps, port stays
+        assert c.call({"cmd": "deploy", "backend": "mock", "host": "local",
+                       "path": "g1/run_a/20000", "port": POLICY_PORT,
+                       "replace": True})["status"] == "ok"
+        state = c.wait(lambda s: any(i["port"] == POLICY_PORT and i["state"] == "running"
+                                     and i["path"] == "g1/run_a/20000"
+                                     for i in s["instances"]), what="replaced")
+        assert len(state["instances"]) == 2
+
+        # stop one: entry disappears, port freed, the other keeps running
+        assert c.call({"cmd": "stop_instance", "port": POLICY_PORT})["status"] == "ok"
+        state = c.status()
+        assert [i["port"] for i in state["instances"]] == [POLICY_PORT + 1]
+        assert state["suggested_port"] == POLICY_PORT
+
+        # now deletable
         assert c.call({"cmd": "delete_local", "backend": "mock", "host": "local",
                        "path": "g1/run_a/10000"})["status"] == "ok"
-        assert c.status()["local"] == []
     finally:
         c.close()
 
@@ -173,10 +202,39 @@ def test_deploy_validation(stack, tmp_path):
                        "path": "g/r/1"})["status"] == "error"
         assert c.call({"cmd": "nope"})["status"] == "error"
         assert c.call({"cmd": "_spec"})["status"] == "error"
+        assert c.call({"cmd": "stop_instance", "port": 65000})["status"] == "error"
 
         # unreachable train server host
         assert c.call({"cmd": "sync", "backend": "mock", "host": "nohost",
                        "path": "g/r/1"})["status"] == "error"
+    finally:
+        c.close()
+
+
+def test_deploy_memory_and_gpu_defaults(stack, tmp_path, monkeypatch):
+    """memory_gb from the dialog becomes a fraction of the chosen card."""
+    from robot_bridge.policy_manager import gpus as gpus_mod
+    from robot_bridge.policy_manager.store import LocalStore
+    gpus = gpus_mod.parse_query("0, NVIDIA GeForce RTX 4090, 24564, 0, 24564\n")
+    monkeypatch.setattr(gpus_mod, "query", lambda: gpus)
+    stack.registry._inventory = gpus_mod.GpuInventory()
+
+    store = LocalStore(stack._specs["mock"])
+    d = make_step(tmp_path / "ckpts" / "local" / "g" / "r", "1")
+    store.write_sidecar(d, source="s", nbytes=1)
+
+    c = Client()
+    try:
+        assert c.status()["suggested_gpu"] == "0"
+        assert c.call({"cmd": "deploy", "backend": "mock", "host": "local",
+                       "path": "g/r/1", "memory_gb": 8})["status"] == "ok"
+        state = c.wait(lambda s: s["instances"] and
+                       s["instances"][0]["state"] in ("running", "error"),
+                       what="instance up")
+        inst = state["instances"][0]
+        assert inst["gpu"] == "0"
+        assert inst["memory_gb"] == 8
+        assert inst["memory_fraction"] == pytest.approx(0.3335, abs=1e-4)
     finally:
         c.close()
 

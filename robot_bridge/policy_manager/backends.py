@@ -38,6 +38,11 @@ class BackendSpec:
     config: str                     # backend yaml passed to run_policy_server.py
     ckpt_root: Path                 # local mirror root
     sources: List[TrainSource] = field(default_factory=list)
+    # How this backend caps GPU memory, as an env var name.  JAX
+    # preallocates 75% of the card by default, so openpi must be capped
+    # (XLA_PYTHON_CLIENT_MEM_FRACTION); torch-style backends allocate on
+    # demand and leave this unset — no cap, no memory field in the UI.
+    gpu_memory_env: Optional[str] = None
 
     def source(self, alias: str) -> TrainSource:
         for s in self.sources:
@@ -67,6 +72,7 @@ def load_backend_specs(config: dict) -> Dict[str, BackendSpec]:
             config=cfg["config"],
             ckpt_root=Path(os.path.expanduser(str(ckpt_root))),
             sources=[parse_train_url(u) for u in (cfg.get("train_urls") or [])],
+            gpu_memory_env=cfg.get("gpu_memory_env") or None,
         )
     return specs
 

@@ -8,14 +8,21 @@ the static page (plain HTTP GET) and the JSON WebSocket protocol::
     {"id": 3, "cmd": "sync",   "backend": ..., "host": ..., "path": "g/r/s"}
     {"id": 4, "cmd": "cancel_sync", "job_id": 3}
     {"id": 5, "cmd": "deploy", "backend": ..., "host": ..., "path": ...,
+              "port": 8947, "gpu": "1", "memory_gb": 8, "replace": false,
               "policy_config": null}
-    {"id": 6, "cmd": "stop_server"}
+    {"id": 6, "cmd": "stop_instance",  "port": 8947}
     {"id": 7, "cmd": "delete_local", "backend": ..., "host": ..., "path": ...}
-    {"id": 8, "cmd": "get_log", "target": "manager"|"policy", "lines": 200}
+    {"id": 8, "cmd": "get_log", "target": "manager"|"policy", "port": 8947}
 
-Mutual exclusion is enforced here (deploy while busy, delete of an
-active/syncing model, duplicate sync) — the UI's disabled buttons are a
-hint, not the defence.
+``deploy`` without ``port`` allocates the lowest free port ≥ the base
+port; with a port already serving a live instance it needs
+``replace: true``.  Port conflicts come back as structured errors
+(``reason``/``suggested_port``) so the page can offer a fix instead of
+the manager silently picking another port.
+
+Mutual exclusion is enforced here (deploy on a busy port, delete of a
+deployed/syncing model, duplicate sync) — the UI's disabled buttons are
+a hint, not the defence.
 """
 
 import json
@@ -26,8 +33,8 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from robot_bridge.policy_manager import remote
-from robot_bridge.policy_manager.backends import load_backend_specs
-from robot_bridge.policy_manager.runner import PolicyServerRunner
+from robot_bridge.policy_manager.backends import is_legacy_step_dir, load_backend_specs
+from robot_bridge.policy_manager.runner import InstanceRegistry, PortInUse
 from robot_bridge.policy_manager.store import LocalStore
 from robot_bridge.policy_manager.sync import SyncManager
 
@@ -41,7 +48,7 @@ class PolicyManager:
     """Business logic behind the control plane (transport-independent)."""
 
     def __init__(self, config: Dict[str, Any], repo_root: Optional[Path] = None,
-                 runner: Optional[PolicyServerRunner] = None,
+                 registry: Optional[InstanceRegistry] = None,
                  sync: Optional[SyncManager] = None):
         self._specs = load_backend_specs(config)
         if not self._specs:
@@ -49,7 +56,7 @@ class PolicyManager:
         self._stores = {name: LocalStore(spec) for name, spec in self._specs.items()}
         self._sync = sync or SyncManager(
             max_concurrent=int(config.get("max_concurrent_syncs", 2)))
-        self._runner = runner or PolicyServerRunner(
+        self._registry = registry or InstanceRegistry(
             repo_root or _REPO_ROOT,
             probe_timeout_s=float(config.get("probe_timeout_s", 180)),
         )
@@ -65,8 +72,8 @@ class PolicyManager:
         }
 
     @property
-    def runner(self) -> PolicyServerRunner:
-        return self._runner
+    def registry(self) -> InstanceRegistry:
+        return self._registry
 
     # ------------------------------------------------------------------
     # Dispatch
@@ -78,6 +85,11 @@ class PolicyManager:
             return {"status": "error", "message": f"unknown cmd: {cmd}"}
         try:
             return handler(request)
+        except PortInUse as e:
+            return {"status": "error", "reason": e.reason, "port": e.port,
+                    "instance": e.instance,
+                    "suggested_port": self._registry.suggested_port(),
+                    "message": str(e)}
         except (ValueError, KeyError, FileNotFoundError, RuntimeError) as e:
             return {"status": "error", "message": str(e)}
 
@@ -91,18 +103,23 @@ class PolicyManager:
     # Commands
     # ------------------------------------------------------------------
     def handle_status(self, request: Dict[str, Any]) -> Dict[str, Any]:
-        server = self._runner.get_status()
+        instances = self._registry.statuses()
+        ports_by_model: Dict[tuple, list] = {}
+        for inst in instances:
+            if inst["state"] in ("starting", "running", "stopping"):
+                key = (inst["backend"], inst["host"], inst["path"])
+                ports_by_model.setdefault(key, []).append(inst["port"])
+
         local = []
         local_state = {}   # (backend, host, path) -> complete|incomplete
         for name, store in self._stores.items():
             for m in store.scan():
                 key = (name, m.host, m.path)
                 local_state[key] = "complete" if m.complete else "incomplete"
-                syncing = self._sync.is_syncing(name, m.host, m.path)
                 local.append({
                     **m.to_dict(), "backend": name,
-                    "active": self._runner.is_active(name, m.host, m.path),
-                    "syncing": syncing,
+                    "instances": sorted(ports_by_model.get(key, [])),
+                    "syncing": self._sync.is_syncing(name, m.host, m.path),
                 })
         with self._remote_lock:
             remote_view = {}
@@ -121,13 +138,20 @@ class PolicyManager:
         return {
             "status": "ok",
             "state": {
-                "server": server,
+                "instances": instances,
+                "gpus": [g.to_dict() for g in self._registry.inventory.get()],
+                "port_base": self._registry.port_base,
+                "suggested_port": self._registry.suggested_port(),
+                "suggested_gpu": self._registry.suggested_gpu(),
                 "jobs": self._sync.jobs(),
                 "local": local,
                 "remote": remote_view,
                 "disk": {name: store.disk_free() for name, store in self._stores.items()},
                 "disk_reserve": self._disk_reserve,
-                "backends": sorted(self._specs.keys()),
+                "backends": {
+                    name: {"gpu_memory_env": spec.gpu_memory_env}
+                    for name, spec in sorted(self._specs.items())
+                },
                 "now": time.time(),
             },
         }
@@ -168,8 +192,11 @@ class PolicyManager:
         spec = self._spec(request)
         source = spec.source(request["host"])
         path = request["path"]
-        if self._runner.is_active(spec.name, source.alias, path):
-            raise RuntimeError("model is deployed; stop the server before resyncing")
+        ports = self._registry.ports_of(spec.name, source.alias, path)
+        if ports:
+            raise RuntimeError(
+                f"model is deployed on {', '.join(f':{p}' for p in ports)}; "
+                "stop the instance before resyncing")
         size = remote.du_step(source, path)
         free = self._stores[spec.name].disk_free()["free"]
         if size > free - self._disk_reserve:
@@ -196,22 +223,31 @@ class PolicyManager:
         if store.read_sidecar(step_dir) is None:
             raise RuntimeError("model is incomplete (no sync marker); resync it first")
         policy_config = request.get("policy_config") or None
-        from robot_bridge.policy_manager.backends import is_legacy_step_dir
         if is_legacy_step_dir(step_dir) and not policy_config:
             raise RuntimeError(
                 "legacy checkpoint (no saved metadata): policy_config is required")
-        self._runner.deploy(spec, host, path, step_dir, policy_config=policy_config)
-        return {"status": "ok"}
+        memory_gb = request.get("memory_gb")
+        instance = self._registry.deploy(
+            spec, host, path, step_dir,
+            port=request.get("port"), gpu=request.get("gpu"),
+            memory_gb=float(memory_gb) if memory_gb else None,
+            policy_config=policy_config,
+            replace=bool(request.get("replace")),
+        )
+        return {"status": "ok", "port": instance.port, "gpu": instance.gpu}
 
-    def handle_stop_server(self, request: Dict[str, Any]) -> Dict[str, Any]:
-        self._runner.stop()
+    def handle_stop_instance(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        self._registry.stop(int(request["port"]))
         return {"status": "ok"}
 
     def handle_delete_local(self, request: Dict[str, Any]) -> Dict[str, Any]:
         spec = self._spec(request)
         host, path = request["host"], request["path"]
-        if self._runner.is_active(spec.name, host, path):
-            raise RuntimeError("model is deployed; stop the server first")
+        ports = self._registry.ports_of(spec.name, host, path)
+        if ports:
+            raise RuntimeError(
+                f"model is deployed on {', '.join(f':{p}' for p in ports)}; "
+                "stop the instance first")
         if self._sync.is_syncing(spec.name, host, path):
             raise RuntimeError("model is syncing; cancel the job first")
         self._stores[spec.name].delete(host, path)
@@ -224,11 +260,14 @@ class PolicyManager:
             from robot_bridge.utils.logging import get_recent_logs
             return {"status": "ok", "lines": get_recent_logs(lines)}
         if target == "policy":
-            return {"status": "ok", "lines": self._runner.get_log(lines)}
+            port = request.get("port")
+            if port is None:
+                raise ValueError("get_log target=policy needs a port")
+            return {"status": "ok", "lines": self._registry.get(int(port)).get_log(lines)}
         return {"status": "error", "message": f"no such log target: {target}"}
 
     def shutdown(self):
-        self._runner.shutdown()
+        self._registry.shutdown()
 
 
 class ManagerServer:

@@ -1,6 +1,6 @@
 # Policy Manager API
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-07-24。
+> 与代码同步维护的 as-built 文档；最后核对：2026-07-28（多实例）。
 
 Policy manager 的 Web 控制面协议（`policy_manager/server.py`）。与
 scheduler 控制台同构：单端口（`RB_POLICY_MANAGER_PORT`，默认 8100），
@@ -25,46 +25,65 @@ HTTP GET 发操作页面，JSON WebSocket 文本帧走命令。第三方工具�
 | `scan_remote` | `backend?`, `host?` | 阻塞扫描训练服务器（秒级）；缺省全部。只有此命令触发 ssh，无后台轮询 |
 | `sync` | `backend`, `host`, `path` | 提交同步任务。提交时先对该 step 做一次远端 `du`（体积用于磁盘预检与展示）。返回 `job_id`、`size` |
 | `cancel_sync` | `job_id` | 取消排队/进行中的任务（排队任务立即终态；进行中终止 rsync，已传部分保留可续传）|
-| `deploy` | `backend`, `host`, `path`, `policy_config?` | 部署本地模型（先停当前实例）。立即返回，进度经 `status` 观察（starting → running \| error）|
-| `stop_server` | — | 停止 policy server（`current` 保留，可一键重启）|
+| `deploy` | `backend`, `host`, `path`, `port?`, `gpu?`, `memory_gb?`, `replace?`, `policy_config?` | 启动一个实例。`port` 缺省 = ≥ 基准端口的最小空闲端口；指向已有活跃实例时需 `replace: true`（先停再起，[重启] 走这条）。立即返回 `port`/`gpu`，进度经 `status` 观察 |
+| `stop_instance` | `port` | 停止该实例：结束进程、移除条目、释放端口。对 `error` 态实例即"关闭"（进程已死，只清记录）|
 | `delete_local` | `backend`, `host`, `path` | 删除本地模型（step 目录 + sidecar）|
-| `get_log` | `target`: `manager`\|`policy`, `lines?` | manager 进程日志 / policy server 子进程输出尾部 |
+| `get_log` | `target`: `manager`\|`policy`, `port`（policy 必填）, `lines?` | manager 进程日志 / 指定实例的子进程输出尾部 |
+
+**端口冲突返回结构化错误**，页面据此弹框让用户改端口（manager 不静默换端口）：
+
+```jsonc
+{"status": "error",
+ "reason": "port_in_use_external" | "port_in_use_by_instance",
+ "port": 8946,
+ "suggested_port": 8947,
+ "instance": {…占用者的 status 条目，仅 by_instance…},
+ "message": "端口 8946 被本机其他进程占用"}
+```
 
 互斥规则在 manager 侧强制（UI 按钮禁用只是提示）：
 
-- 部署中（starting/stopping）拒绝新的 deploy / stop；
-- active（starting/running/stopping 的当前模型）拒绝 delete 和 sync；
-- 同步中的模型拒绝 delete 和 deploy；同一模型拒绝重复 sync；
-- 不完整（无 sidecar）的模型拒绝 deploy；
-- legacy（无 `metadata/`）且未给 `policy_config` 的 deploy 报错；
+- 同一端口 `starting`/`stopping` 中拒绝新的 deploy/stop；
+- 端口被外部进程监听 → 拒绝；被活跃实例占用且未给 `replace` → 拒绝（上面两个 reason）；
+- 被任一活跃实例占用的模型拒绝 delete 与 sync；同步中的模型拒绝 delete/deploy；
+- 不完整（无 sidecar）的模型拒绝 deploy；legacy（无 `metadata/`）且未给 `policy_config` 拒绝 deploy；
 - 磁盘预检：`step 大小 > 可用 − disk_reserve_gb` 拒绝 sync。
+
+**显存不做预检**：装不下就让实例在启动阶段 OOM 失败（`error` + 日志尾部）。
 
 ## status 返回结构
 
 ```jsonc
 {
-  "server": {                       // policy server 子进程
-    "state": "stopped|starting|running|stopping|error",
-    "current": {"backend": "openpi", "host": "zx-data",
-                "path": "g/r/30000", "policy_config": null},  // 停止后保留
-    "model": "zx-data/g/r/30000",   // host/path 拼接，null = 未选择
-    "port": 8946, "gpu": "1", "pid": 12345,
-    "since": 1784880000.0,          // 本次启动时刻
-    "metadata": {...},              // 就绪后的 get_metadata 结果（JSON 化）
+  "instances": [{                   // 活着的实例 + 未关闭的失败条目，按端口排序
+    "port": 8946, "gpu": "0",
+    "state": "starting|running|stopping|error",
+    "backend": "openpi", "host": "zx-data", "path": "g/r/30000",
+    "model": "zx-data/g/r/30000",   // host/path 拼接
+    "policy_config": null,
+    "memory_gb": 8,                 // 操作者输入的显存池（GB）
+    "memory_fraction": 0.3335,      // 按该卡容量换算后传给子进程的值
+    "pid": 12345, "since": 1784880000.0,
+    "metadata": {…},                // 就绪后的 get_metadata 结果（JSON 化）
     "error": null                   // error 态的原因
-  },
+  }],
+  "gpus": [{"index": 0, "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": 24564, "used_mib": 16800, "free_mib": 7764}],
+  "port_base": 8946,                // = RB_POLICY_PORT
+  "suggested_port": 8947,           // 最小空闲端口（部署对话框预填）
+  "suggested_gpu": "1",             // 剩余显存最多的卡
   "jobs": [{                        // 同步任务（含已结束的，倒序显示）
     "id": 3, "backend": "openpi", "host": "zx-data", "path": "g/r/30000",
     "size": 12100000000, "state": "queued|running|done|failed|cancelled",
     "progress": 0.64, "rate_bps": 9800000.0, "eta_s": 420.0,
-    "error": null, "created_at": ..., "finished_at": ...
+    "error": null, "created_at": …, "finished_at": …
   }],
   "local": [{                       // 本地模型库（managed 条目）
     "backend": "openpi", "host": "zx-data", "group": "g", "run": "r",
     "step": "30000", "path": "g/r/30000",
     "size": 12100000000,            // sidecar 记录的 bytes；不完整为 null
-    "synced_at": ..., "complete": true, "legacy": false,
-    "active": true,                 // 是当前部署（starting/running/stopping）
+    "synced_at": …, "complete": true, "legacy": false,
+    "instances": [8946],            // 正在服务该模型的端口（可多个）
     "syncing": false
   }],
   "remote": {                       // 训练服务器扫描缓存
@@ -75,7 +94,7 @@ HTTP GET 发操作页面，JSON WebSocket 文本帧走命令。第三方工具�
         "error": null,              // 不可达时的错误信息
         "models": [{
           "group": "g", "run": "r", "step": "30000", "path": "g/r/30000",
-          "mtime": ..., 
+          "mtime": …,
           "committed": true,        // orbax 提交标记存在（训练侧写完）
           "legacy": false,          // 无 metadata/（部署需 policy_config）
           "local_state": "absent|complete|incomplete|syncing"
@@ -83,9 +102,9 @@ HTTP GET 发操作页面，JSON WebSocket 文本帧走命令。第三方工具�
       }
     }
   },
-  "disk": {"openpi": {"free": ..., "total": ...}},  // 各后端 ckpt_root 所在盘
+  "disk": {"openpi": {"free": …, "total": …}},  // 各后端 ckpt_root 所在盘
   "disk_reserve": 20000000000.0,
-  "backends": ["openpi"],
+  "backends": {"openpi": {"gpu_memory_env": "XLA_PYTHON_CLIENT_MEM_FRACTION"}},
   "now": 1784880100.0               // 服务端时钟（uptime/相对时间用它算）
 }
 ```
@@ -113,6 +132,7 @@ backends:
     config: configs/policy_backends/openpi.yaml   # 传给 run_policy_server.py
     train_urls: [zx-data:/mnt/public3/xcj/openpi/checkpoints]
     ckpt_root: ~/Projects/openpi/checkpoints
+    gpu_memory_env: XLA_PYTHON_CLIENT_MEM_FRACTION   # JAX 后端才需要
 max_concurrent_syncs: 2
 disk_reserve_gb: 20
 probe_timeout_s: 180
@@ -120,6 +140,14 @@ env_map:
   backends.openpi.train_urls: RB_OPENPI_TRAIN_URLS
   backends.openpi.ckpt_root: RB_OPENPI_CKPT_ROOT
 ```
+
+`gpu_memory_env` 是该后端限制显存的环境变量名：JAX 默认预分配 75% 显存，必须
+限制，manager 把部署时输入的 GB 按目标卡的总容量换算成份额注入它
+（8G 在 24564 MiB 的 4090 上 = 0.3335）。torch 类后端省略该项——按需分配，
+部署对话框也不显示显存输入。
+
+多实例的端口来自 `RB_POLICY_PORT`（基准）向上探测，无范围上限；实例数量没有
+人为上限，能开几个由显存决定。
 
 `train_urls` 条目为 `host:path`（host = ssh 别名，认证走 `~/.ssh/config`）；
 纯本地路径（测试用）也接受，别名记作 `local`。
