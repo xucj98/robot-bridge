@@ -9,8 +9,10 @@ Usage:
 """
 
 import argparse
+import atexit
 import logging
 import os
+import signal
 
 from robot_bridge.config import load_config, apply_overrides
 from robot_bridge.utils.logging import configure_logging
@@ -37,19 +39,54 @@ def main():
     config = apply_overrides(config, overrides=args.overrides, env_map=env_map)
 
     udp_port = args.port + 1
-    server = create_robot_server_from_config(config, host=args.host, port=args.port, udp_port=udp_port)
 
-    logging.getLogger(__name__).info(
+    log = logging.getLogger(__name__)
+
+    # Register signal handlers and atexit early so cleanup fires
+    # even when initialization (create_robot_server_from_config) fails
+    # mid-way — e.g. stream_worker crashes during SDK setup.
+    server = None
+    _shutdown_done = False
+
+    def _do_shutdown():
+        nonlocal _shutdown_done
+        if _shutdown_done:
+            return
+        _shutdown_done = True
+        if server is not None:
+            log.info("Shutting down robot server (port %d) …", args.port)
+            try:
+                server.shutdown()
+            except Exception:
+                log.exception("Error during shutdown")
+            log.info("Robot server shut down (port %d released).", args.port)
+
+    def _signal_handler(signum, frame):
+        log.info("Received signal %s, initiating shutdown …", signum)
+        # Switch to default handler so a second Ctrl+C during shutdown
+        # (e.g. during the ~6s homing sequence) kills the process
+        # immediately instead of being ignored.
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        if signum == signal.SIGINT:
+            log.warning("Homing in progress — press Ctrl+C again to force-exit")
+        _do_shutdown()
+
+    signal.signal(signal.SIGTERM, _signal_handler)
+    signal.signal(signal.SIGINT, _signal_handler)
+    atexit.register(_do_shutdown)
+
+    log.info(
         "Robot server starting (controller=%s, tcp=%d, udp=%d)",
         config["controller"], args.port, udp_port,
     )
 
+    server = create_robot_server_from_config(config, host=args.host, port=args.port, udp_port=udp_port)
+
     try:
         server.serve_forever()
-    except KeyboardInterrupt:
-        pass
     finally:
-        server.shutdown()
+        _do_shutdown()
 
 
 if __name__ == "__main__":

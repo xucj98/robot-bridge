@@ -121,6 +121,7 @@ class X1ProController(RobotControllerBase):
         self._stop_event: mp.Event = ctx.Event()
         self._stream_ready: mp.Event = ctx.Event()
         self._exec_ready: mp.Event = ctx.Event()
+        self._shutting_down: mp.Event = ctx.Event()  # set before homing-on-shutdown
 
         # Start stream worker process
         from .stream_worker import stream_worker_main
@@ -136,7 +137,8 @@ class X1ProController(RobotControllerBase):
         from .exec_worker import exec_worker_main
         self._exec_proc = ctx.Process(
             target=exec_worker_main,
-            args=(sdk_url, self._action_exec_queue, self._stop_event, self._exec_ready, self.control_hz),
+            args=(sdk_url, self._action_exec_queue, self._stop_event, self._exec_ready,
+                  self._shutting_down, self.control_hz),
             name="exec_worker",
             daemon=True,
         )
@@ -613,6 +615,10 @@ class X1ProController(RobotControllerBase):
         # Stop recording if in progress
         if self._recording_proc is not None:
             self.stop_recording()
+
+        # Tell the exec worker to suppress verbose logging during the
+        # shutdown homing sequence so the terminal goes quiet immediately.
+        self._shutting_down.set()
 
         # Home the robot before stopping workers (so the arm returns to
         # zero instead of freezing in place on Ctrl+C).

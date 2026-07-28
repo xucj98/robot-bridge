@@ -1,10 +1,15 @@
 """Conversion helpers for x2robot SDK messages."""
 
+import logging
+import os
+from datetime import datetime
 from typing import Optional
 
 import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation as R
+
+logger = logging.getLogger(__name__)
 
 
 def pose_to_array(pose) -> np.ndarray:
@@ -71,3 +76,47 @@ def quat_to_euler_xyz(quat) -> list:
     if norm < 1e-6:
         return [0.0, 0.0, 0.0]
     return R.from_quat(q / norm).as_euler("xyz").tolist()
+
+
+def save_grip_plot(grip_records: list, output_dir: str) -> str:
+    """Save a gripper-position-over-time plot as PNG.
+
+    Args:
+        grip_records: list of ``(t, left_grip, right_grip)`` tuples.
+        output_dir: directory to write the PNG into (created if needed).
+
+    Returns:
+        Path to the saved PNG file, or ``None`` on failure.
+    """
+    if not grip_records:
+        return None
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        times, left_grip, right_grip = zip(*grip_records)
+
+        fig, ax = plt.subplots(figsize=(12, 5))
+        ax.plot(times, left_grip,  label="left  gripper", linewidth=0.8, alpha=0.85)
+        ax.plot(times, right_grip, label="right gripper", linewidth=0.8, alpha=0.85)
+        ax.axhline(y=0.0, color="gray", linestyle="--", linewidth=0.5)
+        ax.axhline(y=4.5, color="gray", linestyle="--", linewidth=0.5)
+        ax.set_xlabel("time (s)")
+        ax.set_ylabel("grip position (0=closed, 4.5=open)")
+        ax.set_title("Gripper Position Over Time")
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+
+        os.makedirs(output_dir, exist_ok=True)
+        path = os.path.join(
+            output_dir,
+            f"right_grip_plot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png",
+        )
+        fig.savefig(path, dpi=150, bbox_inches="tight")
+        plt.close(fig)
+        logger.info("Grip plot saved → %s (%d points)", path, len(grip_records))
+        return path
+    except Exception:
+        logger.exception("Grip plot failed")
+        return None

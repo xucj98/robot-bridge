@@ -6,6 +6,8 @@ ndarray packing from ``robot_bridge.transport.base``).
 
 
 import logging
+import socket
+import struct
 import threading
 import time
 from typing import Any, Callable, Dict
@@ -68,6 +70,18 @@ class WebSocketServer(TransportServer):
 
     def shutdown(self) -> None:
         if self._server is not None:
+            # Set SO_LINGER (l_onoff=1, l_linger=0) so close() sends RST
+            # instead of FIN, avoiding TIME_WAIT and releasing the port
+            # immediately — critical when the server needs to restart.
+            try:
+                sock = getattr(self._server, "socket", None)
+                if sock is not None:
+                    sock.setsockopt(
+                        socket.SOL_SOCKET, socket.SO_LINGER,
+                        struct.pack("ii", 1, 0),
+                    )
+            except Exception:
+                pass
             self._server.shutdown()
             self._server = None
 

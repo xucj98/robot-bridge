@@ -40,6 +40,9 @@ logger = logging.getLogger(__name__)
 
 INTERVAL_WINDOW = 100
 
+# Directory for grip plot output — same directory as this module.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
 
 def _setup_logging():
     """Configure logging for the child process (not inherited via spawn)."""
@@ -67,6 +70,7 @@ def exec_worker_main(
     action_queue: "mp.Queue",
     stop_event: "mp.Event",
     ready_event: "mp.Event",
+    shutting_down: "mp.Event",
     control_hz: float = 100.0,
 ):
     """Main function for the exec worker process.
@@ -77,6 +81,8 @@ def exec_worker_main(
             execute action at wall-clock time ``ts``.
         stop_event: Set when the controller is shutting down.
         ready_event: Set when the SDK connection is established.
+        shutting_down: Set before the shutdown homing sequence so the
+            worker can suppress verbose logs immediately.
         control_hz: Tick frequency for sampling + execution.
     """
     _setup_logging()
@@ -176,10 +182,9 @@ def exec_worker_main(
     #      1.0 → EMA disabled.  0.15-0.30 → moderate.  0.05 → very smooth.
     #   Both default to passthrough when set to 0 / 1.0 respectively.
     _smooth_window = int(os.environ.get("RB_SMOOTH_WINDOW", "4"))
-    _smooth_alpha = float(os.environ.get("RB_SMOOTH_ALPHA", "0.30"))
+    _smooth_alpha = float(os.environ.get("RB_SMOOTH_ALPHA", "0.90"))
     _raw_ring: collections.deque = collections.deque(maxlen=max(1, _smooth_window))
     _smoothed_action: np.ndarray | None = None
-    _prev_clamped_action: np.ndarray | None = None  # for per-axis delta clamp
 
     buffer = TimestampedBuffer(maxlen=300)  # 3s @ 100Hz
     dt = 1.0 / control_hz
@@ -187,7 +192,10 @@ def exec_worker_main(
     last_exec_time = None
     interval_window = collections.deque(maxlen=INTERVAL_WINDOW)
     action_log_count = 0  # log first N actions after each drain for debugging
-    _tick_count = 0  # periodic diagnostic counter
+    _tick_count = 0
+    _traj_log_interval = max(1, int(control_hz))  # log right-arm trajectory ~1 Hz
+    _grip_records: list = []  # (t, left_grip, right_grip) for plot on shutdown
+    _grip_t0 = time.time()
 
     while not stop_event.is_set():
         # 1. Drain queue → buffer (non-blocking)
@@ -231,7 +239,7 @@ def exec_worker_main(
                 logger.warning("Exec worker: action queue drained")
             action_log_count = 0  # reset on drain
             _smoothed_action = None  # reset smoother so next batch starts clean
-            _prev_clamped_action = None  # reset delta clamp
+            _tick_count = 0          # reset trajectory log counter
             _raw_ring.clear()
             continue
 
@@ -245,7 +253,8 @@ def exec_worker_main(
             })
 
         # Log first few actions after each drain for debugging
-        if action_log_count < 3:
+        # Suppressed during shutdown-homing.
+        if action_log_count < 3 and not shutting_down.is_set():
             logger.info(
                 "EXEC[%d] L=[%+.4f %+.4f %+.4f] grip=%+.4f | R=[%+.4f %+.4f %+.4f] grip=%+.4f",
                 action_log_count,
@@ -270,6 +279,19 @@ def exec_worker_main(
                 a = _smooth_alpha
                 _smoothed_action = _smoothed_action * (1.0 - a) + action * a
             action = _smoothed_action
+
+        # Periodic right-arm trajectory log (~1 Hz): position + rotation + gripper.
+        # Grep for "TRAJ_R" to extract data for plotting.
+        # Suppressed during shutdown-homing so the terminal goes quiet immediately.
+        _tick_count += 1
+        if _tick_count % _traj_log_interval == 0 and not shutting_down.is_set():
+            logger.info(
+                "TRAJ_R XYZ=[%+7.4f %+7.4f %+7.4f] ROT=[%+7.4f %+7.4f %+7.4f] GRIP=%+.4f",
+                action[7], action[8], action[9],
+                action[10], action[11], action[12],
+                action[13],
+            )
+            _grip_records.append((time.time() - _grip_t0, float(action[6]), float(action[13])))
 
         exec_start = time.time()
         try:
@@ -309,4 +331,10 @@ def exec_worker_main(
         logger.warning("Exec worker: gripper close failed: %s", _e)
 
     _save_traj_log()
+
+    # --- Save grip-over-time plot ---
+    from .helpers import save_grip_plot
+    _plot_dir = os.path.join(_HERE, "images")
+    save_grip_plot(_grip_records, _plot_dir)
+
     logger.info("Exec worker: shutting down")

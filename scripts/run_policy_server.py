@@ -8,8 +8,10 @@ Usage:
 """
 
 import argparse
+import atexit
 import logging
 import os
+import signal
 
 from robot_bridge.config import load_config, apply_overrides
 from robot_bridge.utils.logging import configure_logging
@@ -35,18 +37,48 @@ def main():
     env_map = config.pop("env_map", {})
     config = apply_overrides(config, overrides=args.overrides, env_map=env_map)
 
-    server = create_policy_server_from_config(config, host=args.host, port=args.port)
+    log = logging.getLogger(__name__)
 
-    logging.getLogger(__name__).info(
+    # Register signal handlers and atexit early so cleanup fires
+    # even when initialization fails mid-way.
+    server = None
+    _shutdown_done = False
+
+    def _do_shutdown():
+        nonlocal _shutdown_done
+        if _shutdown_done:
+            return
+        _shutdown_done = True
+        if server is not None:
+            log.info("Shutting down policy server (port %d) …", args.port)
+            try:
+                server.shutdown()
+            except Exception:
+                log.exception("Error during shutdown")
+            log.info("Policy server shut down (port %d released).", args.port)
+
+    def _signal_handler(signum, frame):
+        log.info("Received signal %s, initiating shutdown …", signum)
+        # Switch to default handler so a second Ctrl+C during shutdown
+        # kills the process immediately.
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        _do_shutdown()
+
+    signal.signal(signal.SIGTERM, _signal_handler)
+    signal.signal(signal.SIGINT, _signal_handler)
+    atexit.register(_do_shutdown)
+
+    log.info(
         "Policy server starting (backend=%s, port=%d)", config["backend"], args.port
     )
 
+    server = create_policy_server_from_config(config, host=args.host, port=args.port)
+
     try:
         server.serve_forever()
-    except KeyboardInterrupt:
-        pass
     finally:
-        server.shutdown()
+        _do_shutdown()
 
 
 if __name__ == "__main__":
