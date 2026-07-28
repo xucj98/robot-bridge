@@ -113,9 +113,36 @@ def stream_worker_main(
     logger.info("Stream worker: connected, model=%s", robot.get_robot_model())
 
     robot.system.set_work_mode(RobotModeParam(mode=RobotWorkMode.SDK))
-    robot.robot_control.set_manipulator_control_mode(
-        ManipulatorControlModeParam(mode=ManipulatorControlMode.MANIPULATOR_END_POSE)
-    )
+
+    # Set manipulator control mode with retry: the exec worker may be
+    # running homing() concurrently, and the robot rejects control-mode
+    # changes while homing is in progress.
+    _mode_set = False
+    _mode_retries = 0
+    _deadline = 15.0
+    _mode_deadline = time.time() + _deadline  # generous timeout (homing + priming)
+    while not _mode_set and time.time() < _mode_deadline:
+        try:
+            robot.robot_control.set_manipulator_control_mode(
+                ManipulatorControlModeParam(mode=ManipulatorControlMode.MANIPULATOR_END_POSE)
+            )
+            _mode_set = True
+        except Exception as _e:
+            _mode_retries += 1
+            _err = str(_e)
+            if "homing" in _err.lower():
+                logger.info(
+                    "Stream worker: robot is homing, retrying in 2s (attempt %d) …",
+                    _mode_retries,
+                )
+                time.sleep(2.0)
+            else:
+                raise
+    if not _mode_set:
+        raise RuntimeError(
+            "Stream worker: could not set control mode within %.0fs (%d retries)"
+            % (_deadline, _mode_retries)
+        )
     logger.info("Stream worker: SDK mode, END_POSE control")
 
     # Start all stream threads inside this process.
