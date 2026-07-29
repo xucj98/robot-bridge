@@ -5,6 +5,9 @@ the static page (plain HTTP GET) and the JSON WebSocket protocol::
 
     {"id": 1, "cmd": "status"}                       → full state snapshot
     {"id": 2, "cmd": "scan_remote", "backend": "openpi", "host": "zx-data"}
+    {"id": 9, "cmd": "add_source",    "backend": ..., "url": "host:/path",
+              "alias": null}
+    {"id": 10, "cmd": "remove_source", "backend": ..., "host": "zx-data"}
     {"id": 3, "cmd": "sync",   "backend": ..., "host": ..., "path": "g/r/s"}
     {"id": 4, "cmd": "cancel_sync", "job_id": 3}
     {"id": 5, "cmd": "deploy", "backend": ..., "host": ..., "path": ...,
@@ -20,9 +23,13 @@ port; with a port already serving a live instance it needs
 (``reason``/``suggested_port``) so the page can offer a fix instead of
 the manager silently picking another port.
 
+``add_source``/``remove_source`` edit the train server list, which is
+runtime state persisted under ckpt_root rather than config (see
+``sources``).
+
 Mutual exclusion is enforced here (deploy on a busy port, delete of a
-deployed/syncing model, duplicate sync) — the UI's disabled buttons are
-a hint, not the defence.
+deployed/syncing model, duplicate sync, removing a server mid-sync) —
+the UI's disabled buttons are a hint, not the defence.
 """
 
 import json
@@ -33,8 +40,10 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from robot_bridge.policy_manager import remote
+from robot_bridge.policy_manager import sources as sources_mod
 from robot_bridge.policy_manager.backends import is_legacy_step_dir, load_backend_specs
 from robot_bridge.policy_manager.runner import InstanceRegistry, PortInUse
+from robot_bridge.policy_manager.sources import TrainSource, parse_train_url
 from robot_bridge.policy_manager.store import LocalStore
 from robot_bridge.policy_manager.sync import SyncManager
 
@@ -42,6 +51,12 @@ logger = logging.getLogger(__name__)
 
 _STATIC_DIR = Path(__file__).parent / "static"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _cache_entry(source: TrainSource) -> Dict[str, Any]:
+    """Fresh (never scanned) remote-cache entry for one train server."""
+    return {"root": source.root, "ssh_host": source.ssh_host,
+            "scanned_at": None, "error": None, "models": []}
 
 
 class PolicyManager:
@@ -61,13 +76,11 @@ class PolicyManager:
             probe_timeout_s=float(config.get("probe_timeout_s", 180)),
         )
         self._disk_reserve = float(config.get("disk_reserve_gb", 20)) * 1e9
-        # {backend: {alias: {"root", "scanned_at", "error", "models"}}}
+        # {backend: {alias: {"root", "ssh_host", "scanned_at", "error", "models"}}}
+        # Also guards mutation of spec.sources (add/remove_source).
         self._remote_lock = threading.Lock()
         self._remote_cache: Dict[str, Dict[str, Dict[str, Any]]] = {
-            name: {
-                s.alias: {"root": s.root, "scanned_at": None, "error": None, "models": []}
-                for s in spec.sources
-            }
+            name: {s.alias: _cache_entry(s) for s in spec.sources}
             for name, spec in self._specs.items()
         }
 
@@ -177,9 +190,7 @@ class PolicyManager:
                     errors.append(f"{source.alias}: {e}")
                 with self._remote_lock:
                     cached = self._remote_cache[name].setdefault(
-                        source.alias,
-                        {"root": source.root, "scanned_at": None, "error": None, "models": []},
-                    )
+                        source.alias, _cache_entry(source))
                     if entry is not None:
                         cached.update(entry)
                     else:
@@ -187,6 +198,62 @@ class PolicyManager:
         if errors:
             return {"status": "error", "message": "; ".join(errors)}
         return {"status": "ok"}
+
+    def handle_add_source(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Add a train server to the saved list (see ``sources``).
+
+        The initial scan doubles as the reachability check: a server we
+        cannot list is not worth persisting, so nothing is written unless
+        it succeeds.
+        """
+        spec = self._spec(request)
+        url = str(request.get("url") or "").strip()
+        if not url:
+            raise ValueError("url is required (host:/absolute/path)")
+        source = parse_train_url(url, alias=str(request.get("alias") or "").strip() or None)
+        sources_mod.validate_alias(source.alias)
+        if any(s.alias == source.alias for s in spec.sources):
+            raise ValueError(
+                f"train server {source.alias} already exists — pass a different "
+                "alias to keep two roots on the same host apart")
+        try:
+            models = [m.to_dict() for m in remote.scan(source)]
+        except Exception as e:
+            raise RuntimeError(f"cannot scan {url}: {e}") from e
+        with self._remote_lock:
+            spec.sources.append(source)
+            self._remote_cache[spec.name][source.alias] = {
+                **_cache_entry(source), "scanned_at": time.time(), "models": models,
+            }
+            sources_mod.save(spec.ckpt_root, spec.sources)
+        logger.info("Train server added: %s = %s (%d checkpoints)",
+                    source.alias, url, len(models))
+        return {"status": "ok", "alias": source.alias, "models": len(models)}
+
+    def handle_remove_source(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Forget a train server.  Already-synced models are kept.
+
+        The local mirror under ``<ckpt_root>/<alias>/`` is left alone:
+        those models stay listed and deployable, they just cannot be
+        resynced until the server is added back.
+        """
+        spec = self._spec(request)
+        alias = request["host"]
+        source = spec.source(alias)          # KeyError if unknown
+        in_flight = [j for j in self._sync.jobs()
+                     if j["backend"] == spec.name and j["host"] == alias
+                     and j["state"] in ("queued", "running")]
+        if in_flight:
+            raise RuntimeError(
+                f"{alias} has {len(in_flight)} sync job(s) in flight; "
+                "cancel them first")
+        kept = sum(1 for m in self._stores[spec.name].scan() if m.host == alias)
+        with self._remote_lock:
+            spec.sources.remove(source)
+            self._remote_cache[spec.name].pop(alias, None)
+            sources_mod.save(spec.ckpt_root, spec.sources)
+        logger.info("Train server removed: %s (%d local models kept)", alias, kept)
+        return {"status": "ok", "orphaned_local": kept}
 
     def handle_sync(self, request: Dict[str, Any]) -> Dict[str, Any]:
         spec = self._spec(request)

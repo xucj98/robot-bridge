@@ -1,13 +1,15 @@
 # Policy manager — backend registry + task parameters.
 #
-# train_urls / ckpt_root yaml values double as format reference and
-# defaults; per-machine values are injected via env_map (see below).
-# Local mirror layout: <ckpt_root>/<host>/<group>/<run>/<step>.
+# The ckpt_root yaml value doubles as format reference and default;
+# per-machine values are injected via env_map (see below).
+# Local mirror layout: <ckpt_root>/<alias>/<group>/<run>/<step>.
+#
+# Train servers are NOT configured here: the list is runtime state in
+# <ckpt_root>/.rb_train_sources.json, added/removed from the web page.
 
 backends:
   openpi:
     config: configs/policy_backends/openpi.yaml
-    train_urls: [zx-data:/mnt/public3/xcj/openpi/checkpoints]
     ckpt_root: ~/Projects/openpi/checkpoints
     # JAX preallocates 75% of the card by default, which would leave no
     # room for a second instance; the deploy dialog's GB value is
@@ -24,5 +26,4 @@ disk_reserve_gb: 20
 probe_timeout_s: 180
 
 env_map:
-  backends.openpi.train_urls: RB_OPENPI_TRAIN_URLS
   backends.openpi.ckpt_root: RB_OPENPI_CKPT_ROOT

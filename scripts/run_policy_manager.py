@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Start the policy manager (checkpoint sync + policy server lifecycle + web UI).
 
-Backend roots / train servers are declared in the config yaml; the
-yaml values double as format reference and defaults, per-machine
-values come in via env_map (RB_OPENPI_CKPT_ROOT / RB_OPENPI_TRAIN_URLS).
+Backend roots are declared in the config yaml; the yaml value doubles
+as format reference and default, per-machine values come in via env_map
+(RB_OPENPI_CKPT_ROOT).  Train servers are not config — they are runtime
+state under ckpt_root, added/removed from the web page.
 
 Usage:
     python scripts/run_policy_manager.py --config configs/policy_manager.yaml

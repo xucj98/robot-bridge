@@ -18,7 +18,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from robot_bridge.policy_manager.backends import BackendSpec, TrainSource
+from robot_bridge.policy_manager.backends import BackendSpec
+from robot_bridge.policy_manager.sources import TrainSource
 from robot_bridge.policy_manager.store import LocalStore
 
 logger = logging.getLogger(__name__)

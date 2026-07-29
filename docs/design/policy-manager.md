@@ -1,6 +1,6 @@
 # Policy Manager 实现设计
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-07-28（多实例改造同日落地，
+> 与代码同步维护的 as-built 文档；最后核对：2026-07-29（训练服务器动态增删；
 > 代码在 `robot_bridge/policy_manager/`）。交互设计见 [policy-manager-ux.md](policy-manager-ux.md)，协议字段明细见
 > [reference/policy-manager-api.md](../reference/policy-manager-api.md)，
 > 部署教程见 [tutorials/policy-manager.md](../tutorials/policy-manager.md)。
@@ -10,7 +10,7 @@
 Policy Manager 是运行在 **policy 机**（当前 jx-4090-2）上的独立常驻进程，
 职责三件：
 
-1. **模型库管理**：扫描训练服务器（`RB_OPENPI_TRAIN_URLS` 声明，可多台）上的 checkpoint 树，
+1. **模型库管理**：扫描训练服务器（页面上增删，可多台）上的 checkpoint 树，
    按需 rsync 到本地镜像目录；管理本地模型（列表、完整性、删除）。
 2. **policy server 进程生命周期**：以指定 checkpoint 启动/停止/重启
    `run_policy_server.py` 子进程，探活、收集日志、报告崩溃。
@@ -47,7 +47,7 @@ Policy Manager 是运行在 **policy 机**（当前 jx-4090-2）上的独立常�
 ### 训练机（现状，只读）
 
 ```
-/mnt/public3/xcj/openpi/checkpoints/          ← RB_OPENPI_TRAIN_URLS 中的路径
+/mnt/public3/xcj/openpi/checkpoints/          ← 训练服务器上的 root
   <group>/                                     e.g. table_clean_sm2sm
     <run_name>/                                e.g. table_clean_sop_..._bs96_steps40k
       wandb_id.txt, *.log                      run 级散件
@@ -124,14 +124,13 @@ manager 需要知道每个后端四件事。按 conventions §6（等第二个�
 backends:
   openpi:
     config: configs/policy_backends/openpi.yaml   # 传给 run_policy_server.py
-    # 以下两项 yaml 值兼作格式参考与默认值，环境变量按机器覆盖：
-    train_urls: [zx-data:/mnt/public3/xcj/openpi/checkpoints]
+    # yaml 值兼作格式参考与默认值，环境变量按机器覆盖：
     ckpt_root: ~/Projects/openpi/checkpoints      # 本地模型库根目录
+    # 训练服务器列表不在这里——见 §4.1（运行态，页面上增删）
     # JAX 类后端声明显存限制机制；torch 类后端省略此项（见 §7.4）
     gpu_memory_env: XLA_PYTHON_CLIENT_MEM_FRACTION
     # 部署单元的判定/启动细节在 backends.py 的 openpi 实现里（见下）
 env_map:
-  backends.openpi.train_urls: RB_OPENPI_TRAIN_URLS
   backends.openpi.ckpt_root: RB_OPENPI_CKPT_ROOT
 ```
 
@@ -143,16 +142,34 @@ env_map:
 | 显存限制机制 | `gpu_memory_env: XLA_PYTHON_CLIENT_MEM_FRACTION`——JAX 会预分配 75% 显存，必须限制；manager 把操作者输入的 GB 按目标卡容量换算成份额注入该变量（§7.4）。**要多少显存不进配置**，由部署者在对话框里给；torch 类后端不声明这一项（按需分配，无需限制），对话框也就不显示显存输入 |
 | 列表摘要字段 | run 名自带信息量，扫描不读 yaml；部署后从 get_metadata 取 |
 
-`RB_OPENPI_TRAIN_URLS` 取值为 YAML 列表字符串（与 env_map 的
-`yaml.safe_load` 注入一致）：
+### 4.1 训练服务器列表是运行态，不是配置（sources.py）
 
-```bash
-export RB_OPENPI_TRAIN_URLS="[zx-data:/mnt/public3/xcj/openpi/checkpoints, <host2>:<path>]"
-```
+列表只存在一处：`<ckpt_root>/.rb_train_sources.json`，由页面
+`add_source`/`remove_source` 增删，改完立即生效、重启后仍在。**没有 yaml 默认值
+也没有 `RB_*_TRAIN_URLS`**：新机器从空列表开始，操作者在浏览器里把训练机加上。
+
+配置层若同时存在就是第二个权威，而它表达不了"删除"——env/yaml 里写着的那台会在
+每次重启后复活。既然增删本身已经是页面功能，配置层就没有职责了。
+
+状态文件放在 `ckpt_root` 下而不是仓库里，两个理由：镜像目录
+`<ckpt_root>/<alias>/<group>/<run>/<step>` 的 `<alias>` 只有靠这份映射才可解释，
+两者应当同生共死；且 `push_code.sh` 是覆盖式同步，放仓库会被推码冲掉。
+文件损坏时**启动即报错**而不是退化成空列表——空列表的含义是"都被删了"，
+不能同时兼任"读不出来"。
 
 `host:path` 中 host 即 ssh 别名，认证/跳板全部交给 policy 机的
-`~/.ssh/config`，manager 不管理凭据。`train_urls` 在**进程启动时读取一次**，
-加训练机需改 env/yaml 后重启 manager（见 §12 遗留项）。
+`~/.ssh/config`，manager 不管理凭据。
+
+- `alias` 兼作镜像目录名，因此按目录名校验（`[A-Za-z0-9][A-Za-z0-9._-]*`，
+  不许以 `.` 开头），默认取 ssh host；只有同一台机器上要挂两个根路径时才需要
+  显式指定，重名直接拒绝。
+- **添加时先扫描一次**，扫不通就不落盘：连不上的服务器没有保存价值，且扫描结果
+  正好是操作者接下来要看的列表。可达性检查与首次扫描是同一个动作，不另造探针。
+- **删除不动本地镜像**：已同步的模型仍在列表里、仍可部署，只是不能再同步
+  （`spec.source(alias)` 抛 KeyError）。删一台服务器顺手删几十 G 权重不是操作者
+  的预期。响应里回报有多少个本地模型变成这种孤儿状态。
+- 有该服务器的同步任务在排队/进行中时拒绝删除（`server.py` 的互斥规则，
+  见 §8）。
 
 ## 5. 训练机扫描（remote.py）
 
@@ -430,6 +447,8 @@ CI）→ 空列表，GPU 选择沿用 `RB_POLICY_GPU`；某卡容量解析不出
   - 端口被外部进程监听 → 拒绝（`reason: port_in_use_external`）；被本管理器的
     活跃实例占用且未给 `replace: true` → 拒绝（`reason: port_in_use_by_instance`）；
   - 被任一活跃实例占用的模型拒绝 delete；同步中的模型拒绝 delete/deploy；
+  - 有排队/进行中同步任务的训练服务器拒绝 `remove_source`；重名 alias 拒绝
+    `add_source`（§4.1）；
   - 不完整（无 sidecar）拒绝 deploy；legacy 缺 `policy_config` 拒绝 deploy；
 - 无鉴权，假设与 scheduler 控制台一致（内网）。破坏性命令由 UI 确认框把关。
 
@@ -439,7 +458,7 @@ CI）→ 空列表，GPU 选择沿用 `RB_POLICY_GPU`；某卡容量解析不出
 |----|----|------|
 | `RB_POLICY_MANAGER_PORT` | env（机器级） | manager 控制面端口，默认 8100 |
 | `RB_OPENPI_CKPT_ROOT` | env（机器级，经 env_map） | openpi 本地模型库根目录；yaml 有默认值兼作格式参考 |
-| `RB_OPENPI_TRAIN_URLS` | env（机器级，经 env_map） | YAML 列表 `[host:path, …]`；yaml 有默认值兼作格式参考 |
+| 训练服务器列表 | **不是配置** | `<ckpt_root>/.rb_train_sources.json` 里的运行态，页面上增删（§4.1）|
 | `RB_POLICY_PORT` | env（既有，不变） | **端口基准**：默认取 ≥ 它的最小空闲端口，向上无封顶 |
 | `RB_POLICY_GPU` | env（既有，不变） | 部署对话框未指定 GPU 时的兜底默认（无 GPU 清点信息时也用它） |
 | `RB_PY` | env（既有，不变） | 子进程解释器 |
@@ -478,7 +497,11 @@ CI）→ 空列表，GPU 选择沿用 `RB_POLICY_GPU`；某卡容量解析不出
   - 显存变量注入：声明了 `gpu_memory_env` 的后端 + 填了 GB →
     子进程 env 里有该变量且值正确；留空 → **不注入**该变量；未声明该字段的
     后端（构造一个 mock 后端）→ 即使传了 memory_gb 也不注入；
-  - server：WS 客户端打全部命令，验证互斥规则、多实例 status 形状。
+  - sources：alias 校验的接受/拒绝集；状态文件存取往返、损坏即抛；
+    列表**只**来自磁盘（新机器为空，没有 yaml/env 兜底）；
+  - server：WS 客户端打全部命令，验证互斥规则、多实例 status 形状；训练服务器
+    增删（加完立即可同步、扫不通不落盘、删除保留本地镜像、同步中拒绝删除、
+    重启后读回改动后的列表）。
 - `scripts/tests/policy_manager/`（真实环境，人眼）：jx-4090-2 上
   扫描→同步→部署→重启→删除全流程；显存与延迟实测（§7.4 的表格就是这么来的：
   各池子档位能否加载、稳态推理延迟、占满卡时的 BLAS 失败与退化）。
@@ -489,8 +512,6 @@ CI）→ 空列表，GPU 选择沿用 `RB_POLICY_GPU`；某卡容量解析不出
   台机器需要另一个 venv，"每机一个 RB_PY"的约定要松动（可能变成 manager yaml 里
   per-backend `python:` + env_map）。落地第二个后端时一并决定，非 JAX 后端的显存
   限制机制也在那时进后端描述符（§4）。
-- **训练机热添加**：`train_urls` 启动时读一次，加训练机要改 env 再重启 manager。
-  若变频繁，加一个 `reload_config` 命令即可，不改数据模型。
 - **legacy 模型的跨机限制**：`policy_config` 要求名字存在于**本机** openpi 训练
   配置注册表，别的 openpi 环境训的 legacy checkpoint 部署不了。治本靠训练侧写
   `metadata/train_config.yaml`（新 checkpoint 已经这样），不在 manager 侧解决。

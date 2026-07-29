@@ -13,7 +13,8 @@ import subprocess
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
-from robot_bridge.policy_manager.backends import REMOTE_SCAN_SCRIPT, TrainSource
+from robot_bridge.policy_manager.backends import REMOTE_SCAN_SCRIPT
+from robot_bridge.policy_manager.sources import TrainSource
 
 logger = logging.getLogger(__name__)
 

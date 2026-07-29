@@ -60,7 +60,6 @@ bash scripts/utils/push_code.sh -n auto       # dry-run 预览
 | `RB_POLICY_GPU` | policy | 选卡（默认 0，进 CUDA_VISIBLE_DEVICES） |
 | `RB_POLICY_MANAGER_PORT` | policy | policy manager 页面/API 端口（默认 8100） |
 | `RB_OPENPI_CKPT_ROOT` | policy | 本地模型库根目录（缺省取 `configs/policy_manager.yaml`） |
-| `RB_OPENPI_TRAIN_URLS` | policy | 训练服务器列表，YAML 列表 `[host:path, …]`（缺省取 yaml） |
 | `RB_X2ROBOT_OFFLINE_DATASET_DIR` | 跑离线评测的机器 | 离线数据集目录 |
 | `RB_CONTROL_PORT` | scheduler 机 | 控制 UI 端口（run_scheduler.sh 缺省 8088） |
 | `RB_LOG_LEVEL` / `RB_ROOT_LOG_LEVEL` | 所有 | 本项目日志级别 / 其他库日志级别（默认都 INFO；调试时 `RB_LOG_LEVEL=DEBUG` 只放开我们自己的日志） |

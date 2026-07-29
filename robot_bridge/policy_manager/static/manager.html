@@ -39,6 +39,8 @@
     margin: 0 0 10px; font-size: 13px; color: var(--dim);
     font-weight: 600; letter-spacing: .05em;
   }
+  .sec-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .sec-head h2 { margin: 0; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   button {
     background: #262d37; color: var(--text); border: 1px solid var(--border);
@@ -145,6 +147,10 @@
     border-radius: 8px; padding: 8px 10px; font-size: 14px; width: 130px;
   }
   #modal input[type=text] { width: 100%; }
+  #modal select {
+    background: #0d1014; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-size: 14px; width: 100%;
+  }
   .gpu-row {
     display: flex; align-items: center; gap: 10px; padding: 7px 9px; border-radius: 8px;
     border: 1px solid var(--border); margin-bottom: 6px; cursor: pointer; font-size: 13px;
@@ -203,7 +209,11 @@
   </section>
 
   <section id="sec-remote">
-    <h2>训练服务器</h2>
+    <div class="sec-head">
+      <h2>训练服务器</h2>
+      <span class="spacer"></span>
+      <button class="small" onclick="openAddSource()">+ 添加</button>
+    </div>
     <div id="remote-tree" class="empty">加载中…</div>
   </section>
 
@@ -262,9 +272,11 @@ async function cmd(req, okMsg) {
   return resp;
 }
 
-function toast(msg) {
+function toast(msg, ok) {
   const el = document.getElementById("toast");
-  el.textContent = msg; el.style.display = "block";
+  el.textContent = msg;
+  el.style.background = ok ? "var(--ok)" : "var(--danger)";
+  el.style.display = "block";
   setTimeout(() => { el.style.display = "none"; }, 4000);
 }
 
@@ -408,7 +420,7 @@ function instCard(i) {
   </div>`;
 }
 function copyText(t) {
-  navigator.clipboard?.writeText(t).then(() => toast("已复制 " + t),
+  navigator.clipboard?.writeText(t).then(() => toast("已复制 " + t, true),
                                         () => toast("复制失败：" + t));
 }
 function stopInstance(port) {
@@ -696,6 +708,8 @@ function renderRemote() {
           <span class="grow" style="flex:1"></span>
           <button class="small" id="scan-${att(scanKey)}"
                   onclick="scanRemote('${att(backend)}','${att(alias)}')">重新扫描</button>
+          <button class="small danger"
+                  onclick="removeSource('${att(backend)}','${att(alias)}')">✕ 移除</button>
         </div>`;
         if (!entry.scanned_at && !entry.error) {
           html += `<div class="empty">尚未扫描 — 点击 [重新扫描] 获取模型列表。</div>`;
@@ -727,8 +741,54 @@ function renderRemote() {
       }
     }
     el.className = html ? "" : "empty";
-    el.innerHTML = html || "没有配置训练服务器（RB_*_TRAIN_URLS）。";
+    el.innerHTML = html || "还没有训练服务器 — 点右上 [+ 添加]。";
   });
+}
+// -------------------------------------------------------- add / remove source
+function openAddSource() {
+  const backends = Object.keys(state.backends || {});
+  openModal(`
+    <h3>添加训练服务器</h3>
+    <div class="sub">保存前会先扫描一次；连不上或路径不存在则不保存。</div>
+    ${backends.length > 1 ? `<label>后端</label>
+    <select id="as-backend">${backends.map(b =>
+      `<option value="${att(b)}">${esc(b)}</option>`).join("")}</select>` : ""}
+    <label>地址（ssh_host:/绝对路径）</label>
+    <input type="text" id="as-url" placeholder="zx-data:/mnt/public3/xcj/openpi/checkpoints">
+    <label>目录别名（可选，默认取 ssh host；本地镜像的目录名）</label>
+    <input type="text" id="as-alias" placeholder="同一台机器上有两个路径时才需要">
+    <div class="modal-actions">
+      <button onclick="closeModal()">取消</button>
+      <button class="primary" id="as-go" onclick="submitAddSource()">扫描并添加</button>
+    </div>`);
+  document.getElementById("as-url").focus();
+}
+async function submitAddSource() {
+  const url = document.getElementById("as-url").value.trim();
+  if (!url) return toast("请填写地址");
+  const backend = document.getElementById("as-backend")?.value
+    || Object.keys(state.backends || {})[0];
+  const alias = document.getElementById("as-alias").value.trim() || null;
+  const btn = document.getElementById("as-go");
+  btn.disabled = true; btn.textContent = "扫描中…";
+  const resp = await call({cmd: "add_source", backend, url, alias});
+  if (resp && resp.status === "ok") {
+    closeModal();
+    delete lastRender.remote;
+    toast(`已添加 ${resp.alias}：${resp.models} 个 checkpoint`, true);
+    refreshStatus();
+    return;
+  }
+  btn.disabled = false; btn.textContent = "扫描并添加";
+  toast(resp?.message || "添加失败");
+}
+async function removeSource(backend, alias) {
+  const n = (state.local || []).filter(m => m.backend === backend && m.host === alias).length;
+  if (!confirm(`移除训练服务器 ${alias}？\n`
+    + (n ? `已同步到本地的 ${n} 个模型不会删除，仍可部署，但无法再从这台服务器同步。\n` : "")
+    + "之后可以重新添加。")) return;
+  const resp = await cmd({cmd: "remove_source", backend, host: alias});
+  if (resp && resp.status === "ok") delete lastRender.remote;
 }
 function remoteStepRow(backend, alias, m) {
   const arg = `'${att(backend)}','${att(alias)}','${att(m.path)}'`;

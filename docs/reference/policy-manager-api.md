@@ -1,6 +1,6 @@
 # Policy Manager API
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-07-28（多实例）。
+> 与代码同步维护的 as-built 文档；最后核对：2026-07-29（训练服务器动态增删）。
 
 Policy manager 的 Web 控制面协议（`policy_manager/server.py`）。与
 scheduler 控制台同构：单端口（`RB_POLICY_MANAGER_PORT`，默认 8100），
@@ -23,6 +23,8 @@ HTTP GET 发操作页面，JSON WebSocket 文本帧走命令。第三方工具�
 |-----|------|------|
 | `status` | — | 全量状态快照（页面 1s 轮询）|
 | `scan_remote` | `backend?`, `host?` | 阻塞扫描训练服务器（秒级）；缺省全部。只有此命令触发 ssh，无后台轮询 |
+| `add_source` | `backend`, `url`, `alias?` | 添加训练服务器。`url` = `ssh_host:/绝对路径`；`alias` 缺省取 ssh host（兼作本地镜像目录名）。**先扫描一次作为可达性检查**，失败则不落盘；成功返回 `alias`、`models`（checkpoint 数）|
+| `remove_source` | `backend`, `host`(=alias) | 移除训练服务器。**不删本地镜像**，返回 `orphaned_local`（仍在本地、不可再同步的模型数）|
 | `sync` | `backend`, `host`, `path` | 提交同步任务。提交时先对该 step 做一次远端 `du`（体积用于磁盘预检与展示）。返回 `job_id`、`size` |
 | `cancel_sync` | `job_id` | 取消排队/进行中的任务（排队任务立即终态；进行中终止 rsync，已传部分保留可续传）|
 | `deploy` | `backend`, `host`, `path`, `port?`, `gpu?`, `memory_gb?`, `replace?`, `policy_config?` | 启动一个实例。`port` 缺省 = ≥ 基准端口的最小空闲端口；指向已有活跃实例时需 `replace: true`（先停再起，[重启] 走这条）。立即返回 `port`/`gpu`，进度经 `status` 观察 |
@@ -47,7 +49,9 @@ HTTP GET 发操作页面，JSON WebSocket 文本帧走命令。第三方工具�
 - 端口被外部进程监听 → 拒绝；被活跃实例占用且未给 `replace` → 拒绝（上面两个 reason）；
 - 被任一活跃实例占用的模型拒绝 delete 与 sync；同步中的模型拒绝 delete/deploy；
 - 不完整（无 sidecar）的模型拒绝 deploy；legacy（无 `metadata/`）且未给 `policy_config` 拒绝 deploy；
-- 磁盘预检：`step 大小 > 可用 − disk_reserve_gb` 拒绝 sync。
+- 磁盘预检：`step 大小 > 可用 − disk_reserve_gb` 拒绝 sync；
+- 有排队/进行中同步任务的训练服务器拒绝 `remove_source`；alias 重名或不是合法
+  目录名（`[A-Za-z0-9][A-Za-z0-9._-]*`）拒绝 `add_source`。
 
 **显存不做预检**：装不下就让实例在启动阶段 OOM 失败（`error` + 日志尾部）。
 
@@ -88,8 +92,9 @@ HTTP GET 发操作页面，JSON WebSocket 文本帧走命令。第三方工具�
   }],
   "remote": {                       // 训练服务器扫描缓存
     "openpi": {
-      "zx-data": {
+      "zx-data": {                  // key = alias = 本地镜像目录名
         "root": "/mnt/public3/xcj/openpi/checkpoints",
+        "ssh_host": "zx-data",      // null = 本地路径（测试）
         "scanned_at": 1784880000.0, // null = 从未扫描
         "error": null,              // 不可达时的错误信息
         "models": [{
@@ -130,14 +135,12 @@ env_map 注入）：
 backends:
   openpi:
     config: configs/policy_backends/openpi.yaml   # 传给 run_policy_server.py
-    train_urls: [zx-data:/mnt/public3/xcj/openpi/checkpoints]
     ckpt_root: ~/Projects/openpi/checkpoints
     gpu_memory_env: XLA_PYTHON_CLIENT_MEM_FRACTION   # JAX 后端才需要
 max_concurrent_syncs: 2
 disk_reserve_gb: 20
 probe_timeout_s: 180
 env_map:
-  backends.openpi.train_urls: RB_OPENPI_TRAIN_URLS
   backends.openpi.ckpt_root: RB_OPENPI_CKPT_ROOT
 ```
 
@@ -149,5 +152,17 @@ env_map:
 多实例的端口来自 `RB_POLICY_PORT`（基准）向上探测，无范围上限；实例数量没有
 人为上限，能开几个由显存决定。
 
-`train_urls` 条目为 `host:path`（host = ssh 别名，认证走 `~/.ssh/config`）；
-纯本地路径（测试用）也接受，别名记作 `local`。
+### 训练服务器列表：运行态，不在配置里
+
+```
+$RB_OPENPI_CKPT_ROOT/.rb_train_sources.json
+{"sources": [{"alias": "zx-data", "ssh_host": "zx-data", "root": "/mnt/…"}]}
+```
+
+这是列表的**唯一**权威，由 `add_source`/`remove_source` 维护。没有 yaml
+`train_urls` 也没有 `RB_*_TRAIN_URLS`——配置层表达不了"删除"，写在那里的服务器会
+每次重启复活。文件不存在 = 空列表（新机器从页面上添加）；文件损坏则 manager
+**启动即报错**，因为空列表的含义是"都被删了"，不能兼任"读不出来"。
+
+条目的 `root` 前缀 `ssh_host` 即 ssh 别名（认证走 `~/.ssh/config`）；`alias` 是
+本地镜像目录名，默认等于 ssh host。`ssh_host: null` 表示纯本地路径（测试用）。

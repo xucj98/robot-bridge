@@ -4,7 +4,8 @@ import time
 
 import pytest
 
-from robot_bridge.policy_manager.backends import BackendSpec, TrainSource
+from robot_bridge.policy_manager.backends import BackendSpec
+from robot_bridge.policy_manager.sources import TrainSource
 from robot_bridge.policy_manager.store import LocalStore
 from robot_bridge.policy_manager.sync import SyncJob, SyncManager
 

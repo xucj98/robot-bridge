@@ -3,7 +3,7 @@
 import pytest
 
 from robot_bridge.policy_manager import remote
-from robot_bridge.policy_manager.backends import TrainSource, parse_train_url
+from robot_bridge.policy_manager.sources import TrainSource, parse_train_url
 
 
 def test_parse_train_url():

@@ -8,26 +8,18 @@ second backend (diffusion policy, ...) lands, extract the interface
 from the two implementations.
 """
 
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from robot_bridge.policy_manager import sources as sources_mod
+from robot_bridge.policy_manager.sources import TrainSource
+
+logger = logging.getLogger(__name__)
+
 SIDECAR_SUFFIX = ".rb_sync.json"
-
-
-@dataclass
-class TrainSource:
-    """One training server entry from ``train_urls``.
-
-    ``alias`` doubles as the ``<host>`` directory name in the local
-    mirror.  ``ssh_host is None`` means the root is a local path
-    (used by tests; rsync/find/du then run without ssh).
-    """
-
-    alias: str
-    ssh_host: Optional[str]
-    root: str
 
 
 @dataclass
@@ -51,27 +43,26 @@ class BackendSpec:
         raise KeyError(f"unknown train server: {alias} (backend {self.name})")
 
 
-def parse_train_url(url: str) -> TrainSource:
-    """Parse a ``host:path`` train URL (plain local path for tests)."""
-    url = str(url)
-    if url.startswith(("/", ".", "~")) or ":" not in url:
-        return TrainSource(alias="local", ssh_host=None, root=os.path.expanduser(url))
-    host, path = url.split(":", 1)
-    return TrainSource(alias=host, ssh_host=host, root=path)
-
-
 def load_backend_specs(config: dict) -> Dict[str, BackendSpec]:
-    """Build backend specs from a loaded (env-applied) manager config."""
+    """Build backend specs from a loaded (env-applied) manager config.
+
+    Train servers are not config — they come from the list saved under
+    ckpt_root and are edited from the page (see ``sources``).
+    """
     specs: Dict[str, BackendSpec] = {}
     for name, cfg in (config.get("backends") or {}).items():
         ckpt_root = cfg.get("ckpt_root")
         if not ckpt_root:
             raise ValueError(f"backend {name}: ckpt_root is required")
+        ckpt_root = Path(os.path.expanduser(str(ckpt_root)))
+        train_sources = sources_mod.load(ckpt_root)
+        logger.info("Backend %s: %d train server(s) from %s", name,
+                    len(train_sources), sources_mod.state_file(ckpt_root))
         specs[name] = BackendSpec(
             name=name,
             config=cfg["config"],
-            ckpt_root=Path(os.path.expanduser(str(ckpt_root))),
-            sources=[parse_train_url(u) for u in (cfg.get("train_urls") or [])],
+            ckpt_root=ckpt_root,
+            sources=train_sources,
             gpu_memory_env=cfg.get("gpu_memory_env") or None,
         )
     return specs

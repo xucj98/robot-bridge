@@ -9,9 +9,12 @@ from pathlib import Path
 
 import pytest
 
+from robot_bridge.policy_manager import sources as sources_mod
 from robot_bridge.policy_manager.runner import InstanceRegistry
 from robot_bridge.policy_manager.server import ManagerServer, PolicyManager
+from robot_bridge.policy_manager.sources import TrainSource
 from robot_bridge.policy_manager.store import LocalStore
+from robot_bridge.policy_manager.sync import SyncManager
 from robot_bridge.utils.logging import configure_logging
 
 from tests.policy_manager.conftest import make_step
@@ -24,11 +27,13 @@ UI_PORT = 18990    # away from the instance port range
 @pytest.fixture
 def stack(tmp_path, train_root):
     configure_logging()
+    # train servers are runtime state, not config: seed the saved list
+    sources_mod.save(tmp_path / "ckpts",
+                     [TrainSource(alias="local", ssh_host=None, root=str(train_root))])
     config = {
         "backends": {
             "mock": {
                 "config": "configs/policy_backends/mock.yaml",
-                "train_urls": [str(train_root)],
                 "ckpt_root": str(tmp_path / "ckpts"),
                 "gpu_memory_env": "XLA_PYTHON_CLIENT_MEM_FRACTION",
             }
@@ -239,10 +244,81 @@ def test_deploy_memory_and_gpu_defaults(stack, tmp_path, monkeypatch):
         c.close()
 
 
+def test_add_and_remove_source(stack, tmp_path):
+    """Train servers are editable at runtime and survive a restart."""
+    second = tmp_path / "train2"
+    make_step(second / "g9" / "run_z", "700")
+
+    c = Client()
+    try:
+        assert list(c.status()["remote"]["mock"]) == ["local"]
+
+        # add: scanned on the way in, so the model list is immediately there
+        resp = c.call({"cmd": "add_source", "backend": "mock",
+                       "url": str(second), "alias": "second"})
+        assert resp["status"] == "ok" and resp["alias"] == "second" and resp["models"] == 1
+        state = c.status()
+        entry = state["remote"]["mock"]["second"]
+        assert entry["root"] == str(second) and entry["scanned_at"] is not None
+        assert [m["path"] for m in entry["models"]] == ["g9/run_z/700"]
+
+        # it is usable straight away, no restart
+        assert c.call({"cmd": "sync", "backend": "mock", "host": "second",
+                       "path": "g9/run_z/700"})["status"] == "ok"
+        c.wait(lambda s: any(j["host"] == "second" and j["state"] == "done"
+                             for j in s["jobs"]), what="second-source sync")
+
+        # rejections: duplicate alias, unsafe alias, unreachable root
+        for req, msg in (
+            ({"url": str(second), "alias": "second"}, "already exists"),
+            ({"url": str(second), "alias": "../evil"}, "invalid alias"),
+            ({"url": str(tmp_path / "nope"), "alias": "nope"}, "cannot scan"),
+            ({"url": ""}, "url is required"),
+        ):
+            resp = c.call({"cmd": "add_source", "backend": "mock", **req})
+            assert resp["status"] == "error" and msg in resp["message"], (req, resp)
+        assert list(c.status()["remote"]["mock"]) == ["local", "second"]
+
+        # remove: the server is forgotten, the synced model is not
+        resp = c.call({"cmd": "remove_source", "backend": "mock", "host": "second"})
+        assert resp["status"] == "ok" and resp["orphaned_local"] == 1
+        state = c.status()
+        assert list(state["remote"]["mock"]) == ["local"]
+        assert any(m["host"] == "second" and m["complete"] for m in state["local"])
+        assert (tmp_path / "ckpts" / "second" / "g9" / "run_z" / "700").is_dir()
+
+        assert c.call({"cmd": "remove_source", "backend": "mock",
+                       "host": "second"})["status"] == "error"
+    finally:
+        c.close()
+
+    # a restart reads the edited list back off disk
+    assert [s.alias for s in stack._specs["mock"].sources] == ["local"]
+    assert sources_mod.load(tmp_path / "ckpts") == stack._specs["mock"].sources
+
+
+def test_remove_source_refused_while_syncing(tmp_path, train_root):
+    """A source in use by a job cannot be pulled out from under it."""
+    class BusySync(SyncManager):
+        def jobs(self):
+            return [{"backend": "mock", "host": "local", "path": "g1/run_a/10000",
+                     "state": "running"}]
+
+    sources_mod.save(tmp_path / "ckpts",
+                     [TrainSource(alias="local", ssh_host=None, root=str(train_root))])
+    config = {"backends": {"mock": {"config": "configs/policy_backends/mock.yaml",
+                                    "ckpt_root": str(tmp_path / "ckpts")}}}
+    manager = PolicyManager(config, repo_root=REPO_ROOT, sync=BusySync())
+    resp = manager.handle({"cmd": "remove_source", "backend": "mock", "host": "local"})
+    assert resp["status"] == "error" and "in flight" in resp["message"]
+    assert [s.alias for s in manager._specs["mock"].sources] == ["local"]
+
+
 def test_disk_reserve_refuses_sync(tmp_path, train_root):
+    sources_mod.save(tmp_path / "ckpts",
+                     [TrainSource(alias="local", ssh_host=None, root=str(train_root))])
     config = {
         "backends": {"mock": {"config": "configs/policy_backends/mock.yaml",
-                              "train_urls": [str(train_root)],
                               "ckpt_root": str(tmp_path / "ckpts")}},
         "disk_reserve_gb": 10 ** 9,   # absurd reserve: nothing fits
     }

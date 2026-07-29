@@ -12,7 +12,6 @@
 #   RB_POLICY_GPU            — CUDA_VISIBLE_DEVICES for children (default: 0)
 #   RB_PY                    — python 解释器（默认 openpi venv）
 #   RB_OPENPI_CKPT_ROOT      — 本地模型库根目录（默认取 yaml）
-#   RB_OPENPI_TRAIN_URLS     — 训练服务器列表（默认取 yaml）
 #
 # Env vars (locally, for SSH):
 #   RB_POLICY_SSH  — SSH target (required, e.g. xr@192.168.31.51)
