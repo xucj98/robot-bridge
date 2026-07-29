@@ -239,15 +239,23 @@ bag record --topics` 需要 topic 在录制开始时已存在；第一次切换�
 **响应**：
 
 ```python
-{"status": "ok", "episode_dir": str, "duration": float}
+{"status": "ok", "episode_dir": str, "duration": float, "archive": str | None}
 ```
 
 停止录制。x1pro 通过第二个 `docker exec` 向容器内的 `ros2 bag record` 进程发
 SIGINT，使其优雅退出并写出 `metadata.yaml`。返回 episode 目录和时长（秒）。
-如果当前未在录制，返回 `episode_dir=None, duration=0.0`。
+如果当前未在录制，返回 `episode_dir=None, duration=0.0, archive=None`。
 
-录制产物是标准 ROS2 bag 目录（`.mcap`/`.db3` + `metadata.yaml`）；转训练数据
-格式见 `scripts/mcap_to_training.py` 与 [data-collection-format.md](data-collection-format.md)。
+落盘后在容器内把 episode 目录打包成 `<episode_dir>.tar` 并删除原目录，`archive`
+返回 tar 路径。**打包完成才返回**，无超时——`docker exec` 不转发信号，杀掉客户端
+不会终止容器内的 `tar`，超时只会上报一个与磁盘事实相反的失败。所以
+`stop_recording` 的耗时随 episode 大小增长（几个 GB 的包，本地磁盘上通常几秒到
+几十秒）。打包失败（非零退出）时 `archive=None` 且原目录保留，`stop_recording`
+本身不报错——录制数据比打包重要。
+
+录制产物是标准 ROS2 bag 目录（`.mcap`/`.db3` + `metadata.yaml`）打成的 tar；
+转训练数据前需先 `tar -xf <episode>.tar` 解包，再按
+`scripts/mcap_to_training.py` 与 [data-collection-format.md](data-collection-format.md) 处理。
 
 ### `is_recording` — 查询录制状态
 

@@ -332,7 +332,9 @@ class RobotControllerBase:
     def stop_recording(self) -> dict:
         """Stop recording and finalize files.
 
-        Returns a dict with ``episode_dir`` and ``duration``.
+        Returns a dict with ``episode_dir`` and ``duration``, plus
+        ``archive`` (path to the packed ``.tar``, or None) for
+        controllers that archive finished episodes.
         Not all controllers support recording.  The default
         implementation raises ``NotImplementedError``.
         """

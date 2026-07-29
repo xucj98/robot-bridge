@@ -103,7 +103,7 @@ exec_ts = master_ts + smoothed_delay + buffer_delay
 
 ### 录制
 
-`start_recording` 在容器 `ex001-recorder-1` 内 `docker exec … ros2 bag record`，录固定 topic 列表（双臂 end_pose / joint_states、夹爪、head/lift/odom、三路压缩图像、控制器指令），默认输出 `/home/xr/bagfiles/bags/<episode>`。`stop_recording` 需第二个 `docker exec` 向容器内进程发 SIGINT（`docker exec` 不转发信号），让 `ros2 bag record` 优雅落盘 metadata.yaml。
+`start_recording` 在容器 `ex001-recorder-1` 内 `docker exec … ros2 bag record`，录固定 topic 列表（双臂 end_pose / joint_states、夹爪、head/lift/odom、三路压缩图像、控制器指令），默认输出 `/home/xr/bagfiles/bags/<episode>`。`stop_recording` 需第二个 `docker exec` 向容器内进程发 SIGINT（`docker exec` 不转发信号），让 `ros2 bag record` 优雅落盘 metadata.yaml；落盘后第三个 `docker exec` 把 episode 目录打成 `<episode>.tar`（先写 `.tar.partial` 再 rename，成功后 `rm -rf` 原目录），失败只记日志、保留目录——录到的数据比打包重要。
 
 ## Server 层（robot/server.py）
 

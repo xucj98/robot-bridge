@@ -588,10 +588,66 @@ class X1ProController(RobotControllerBase):
         logger.info("Recording started: %s (pid=%d)", episode_dir, self._recording_proc.pid)
         return episode_dir
 
+    def _archive_episode(self, episode_dir: str) -> Optional[str]:
+        """Pack a finished episode directory into ``<episode_dir>.tar``.
+
+        Runs inside the recorder container (the bag lives on the
+        container's filesystem).  Written to ``.tar.partial`` first and
+        renamed only on success, so an interrupted pack can never look
+        like a complete archive.  The directory is removed afterwards —
+        the tar is the artifact.
+
+        No compression: the bag is mostly JPEG, so gzip would burn CPU
+        for almost nothing while ``stop_recording`` waits.
+
+        Waits for the pack to finish — no timeout.  A timeout would be a
+        lie: ``docker exec`` does not forward signals, so killing the
+        client leaves the container-side ``tar`` running to completion
+        (rename and ``rm -rf`` included), and we would report a failure
+        the disk contradicts a minute later.
+
+        Returns the tar path, or None if packing failed (in which case
+        the episode directory is left untouched).
+        """
+        parent, _, name = episode_dir.rpartition("/")
+        if not parent or not name:
+            logger.error("Cannot archive episode dir: %s", episode_dir)
+            return None
+
+        tar_path = f"{episode_dir}.tar"
+        q_parent, q_name = shlex.quote(parent), shlex.quote(name)
+        script = (
+            f"set -e; cd {q_parent}; "
+            f"tar -cf {q_name}.tar.partial {q_name}; "
+            f"mv {q_name}.tar.partial {q_name}.tar; "
+            f"rm -rf {q_name}"
+        )
+        started = time.time()
+        proc = subprocess.run(
+            ["docker", "exec", self._RECORDER_CONTAINER, "bash", "-c", script],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        if proc.returncode != 0:
+            logger.error(
+                "Archiving %s failed (rc=%d): %s",
+                episode_dir, proc.returncode,
+                (proc.stderr or b"").decode(errors="replace").strip(),
+            )
+            return None
+        logger.info(
+            "Episode archived: %s (%.1fs)", tar_path, time.time() - started
+        )
+        return tar_path
+
     def stop_recording(self) -> Dict[str, Any]:
-        """Stop ROS2 bag recording and finalize the bag file."""
+        """Stop ROS2 bag recording and finalize the bag file.
+
+        Returns only after the episode directory has been packed into
+        ``<episode_dir>.tar`` and removed; the tar path is returned as
+        ``archive``.
+        """
         if self._recording_proc is None:
-            return {"episode_dir": None, "duration": 0.0}
+            return {"episode_dir": None, "duration": 0.0, "archive": None}
 
         proc = self._recording_proc
         episode_dir = self._recording_dir
@@ -615,7 +671,13 @@ class X1ProController(RobotControllerBase):
         duration = time.time() - self._recording_start if self._recording_start else 0.0
         self._recording_start = None
         logger.info("Recording stopped: %s", episode_dir)
-        return {"episode_dir": episode_dir, "duration": duration}
+
+        archive = self._archive_episode(episode_dir) if episode_dir else None
+        return {
+            "episode_dir": episode_dir,
+            "duration": duration,
+            "archive": archive,
+        }
 
     def is_recording(self) -> bool:
         """Return True if recording is in progress."""

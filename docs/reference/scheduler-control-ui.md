@@ -31,7 +31,7 @@ http://<scheduler-host>:8088/
 | 区块 | 显示条件 | 功能 |
 |------|---------|------|
 | 模式 | takeover scheduler | 空闲 / 遥操作 / 自主运行 切换（快捷键 i/t/a） |
-| 录制 | 总是 | 开始/停止录制（录制中红色脉冲）；采集人输入框——填写后录制包名为 `<person>@<model-name>@YYYY_MM_DD_hh_mm_ss`（model-name 取 checkpoint 目录末两级 `<run>-<step>`，来自 policy metadata 的 `policy_dir`；未填写用默认 episode_ 命名） |
+| 录制 | 总是 | 开始/停止录制（录制中红色脉冲）；采集人输入框——填写后录制包名为 `<person>@<model-name>@YYYY_MM_DD_hh_mm_ss.tar`（model-name 取 checkpoint 目录末两级 `<run>-<step>`，来自 policy metadata 的 `policy_dir`；未填写用默认 `episode_<时间戳>.tar` 命名） |
 | Phase | 模型带 key_state | 0-9 阶段按钮（含标注名）、phase 锁定 |
 | Prompt | 模型带 prompts | 任务指令列表选择 |
 | 执行控制 | openpi scheduler | latency_step 加减、单步模式、下一步 |

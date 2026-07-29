@@ -331,8 +331,8 @@ function render() {
     personEl.value = s.person ?? "";
   }
   document.getElementById("record-name-preview").textContent =
-    s.person ? `包名: ${s.person}@${s.model_name}@<时间戳>`
-             : "未填写：使用默认 episode_ 命名";
+    s.person ? `包名: ${s.person}@${s.model_name}@<时间戳>.tar`
+             : "未填写：使用默认 episode_<时间戳>.tar 命名";
 
   // takeover modes
   const hasModes = Array.isArray(s.modes);

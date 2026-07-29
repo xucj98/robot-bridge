@@ -416,8 +416,9 @@ class SchedulerBase:
             resp = self._robot_client.call({"cmd": "stop_recording"})
             if resp.get("status") == "ok":
                 logger.info(
-                    "Recording stopped: dir=%s duration=%.1fs",
-                    resp.get("episode_dir"), resp.get("duration", 0),
+                    "Recording stopped: %s duration=%.1fs",
+                    resp.get("archive") or resp.get("episode_dir"),
+                    resp.get("duration", 0),
                 )
             else:
                 logger.error("stop_recording failed: %s", resp)
