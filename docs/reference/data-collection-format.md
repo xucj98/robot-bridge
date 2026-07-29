@@ -24,7 +24,7 @@ ROS2 topic
 
 `robot_bridge/robot/controllers/x1pro/controller.py` 的 `start_recording()` 在容器 `ex001-recorder-1` 内执行 `ros2 bag record`（mcap 格式），默认输出目录 `/home/xr/bagfiles/bags/<episode_name>`。`stop_recording()` 向容器内的 `ros2 bag record` 进程发 SIGINT 优雅结束，保证 `metadata.yaml` 完整写出。
 
-录制的 16 个 topic（`_RECORD_TOPICS`，权威列表以 controller.py 为准）：
+录制的 17 个 topic（`_RECORD_TOPICS`，权威列表以 controller.py 为准）：
 
 状态类（始终有数据）：
 
@@ -46,7 +46,27 @@ ROS2 topic
 /left_gripper_controller/commands               /right_gripper_controller/commands
 ```
 
+动作来源（robot-bridge 自己发布的遥测）：
+
+```
+/robot_bridge/action_source
+```
+
 注意：厂商格式使用的 `/master_*_arm/end_pose`、`/master_*_gripper/joint_states` 等主臂状态 topic **未录制**，master 数据改由上述命令 topic 派生（见下）。
+
+### 动作来源（`/robot_bridge/action_source`）
+
+`std_msgs/msg/String`，取值 `idle` / `teleop` / `autonomous` / `unknown`。由从臂
+robot server 在 recorder 容器内的常驻 rclpy 进程发布（`source_publisher.py`）：
+2 Hz 心跳 + 变更时立即发布，从 server 启动就在跑（`ros2 bag record --topics`
+需要 topic 在录制开始时已存在）。值由 takeover scheduler 在每次模式切换时下发
+（`set_action_source`），初值 `unknown`。
+
+**切换边界是准的**：scheduler 切换模式时会同时对主从两臂
+`clear_actions`，丢弃在途 chunk，所以「声明的来源」和「机械臂实际听谁的」在同
+一时刻改变，误差是 UDP/TCP 往返的量级（毫秒），而不是一个 chunk（约 1 秒）。
+唯一的模糊来自 teleop 包带 jitter buffer 延时入队，与前一段的插值过渡重叠几十
+毫秒——物理上限。
 
 ### 转换（scripts/mcap_to_training.py）
 
@@ -61,6 +81,7 @@ python scripts/mcap_to_training.py --input <mcap 文件或目录> --output-dir <
 - **主时钟**：head camera (`/camera_head_front/color/image_raw/compressed`) 的 **header stamp**
 - **帧数**：JSON 帧数 = head camera 消息数 = 各 MP4 帧数（1:1 对齐）
 - **各 topic 对齐**：以 **mcap publish_time** 做 nearest-neighbor 匹配（非 header stamp，因为 `pose_cmd` 等命令 topic 的 header stamp 可能为 0；非插值）
+- **`action_source` 例外**：阶跃信号，取「≤ 帧时间的最后一条」（`find_last_at_or_before`）。用 nearest-neighbor 会让切换点提前半个心跳（0.25s）生效
 
 #### JSON 顶层字段
 
@@ -97,6 +118,7 @@ python scripts/mcap_to_training.py --input <mcap 文件或目录> --output-dir <
 | `car_pose_odom_rotation` | 3 | 同上 | quaternion → euler `xyz` |
 | `velocity_decomposed_odom` | 3 | 同上 | `[twist.linear.x, twist.linear.y, twist.angular.z]` |
 | `car_pose_odom` | 3 | `/odom` 派生 | `[Δpos.x, Δpos.y, Δyaw]`，相对**第一帧** |
+| `action_source` | string | `/robot_bridge/action_source` | `autonomous` / `teleop` / `idle`；该 topic 无消息（旧包）或首条心跳之前为 `unknown` |
 
 缺失数据的默认值：对应 topic 完全无消息时，joint 类字段填零向量、标量填 0.0；follow 的 `position`/`rotation` 字段直接缺省（不写入该帧）。**无 `car_pose_odom_smooth` 字段**。
 
@@ -147,6 +169,7 @@ Camera 实际采集 30 Hz，但厂商 MP4 硬编码标记 **20 fps**，播放慢
 | 关节字段名 | `*_joint_position` / `*_joint_velocity` / `*_joint_effort` | `*_joint_pos` / `*_joint_dev` / `*_joint_cur` |
 | master 数据来源 | 命令 topic：`pose_cmd` + `gripper_controller/commands`（主臂状态 topic 未录制） | 主臂真实状态 topic：`/master_*_arm/end_pose` 等 |
 | master joint 数据 | 硬编码全零占位 | 真实关节数据 |
+| 动作来源 | 逐帧 `action_source`（录 `/robot_bridge/action_source`） | 无 |
 | 每帧 `timestamp` | 有（head camera header stamp） | 无 |
 | 顶层字段 | `name` / `parse_version` / `total` / `fps` / `data` | 无 `fps`；另有 `smooth` / `valid` / `vague_result` / `action_topic` / `first_frame` |
 | `car_pose_odom_smooth` | 无 | 有（算法未确认） |

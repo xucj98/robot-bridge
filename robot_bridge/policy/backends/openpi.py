@@ -75,6 +75,7 @@ class OpenPiBackend(PolicyBackend):
             logger.warning("No dataset metadata in checkpoint: %s", e)
 
         self._train_config = cfg
+        self._policy_dir = str(policy_dir)
         logger.info("Loading policy: dir=%s (config=%s)", policy_dir, cfg.name)
         self._policy = _policy_config.create_trained_policy(
             cfg, policy_dir, default_prompt=default_prompt
@@ -109,8 +110,11 @@ class OpenPiBackend(PolicyBackend):
                 annotation_relative_path, phase_labels, ...).
             prompts: distinct training prompts in first-appearance
                 order (absent for promptless checkpoints).
+            policy_dir: the loaded checkpoint directory — a fact
+                about this server instance (not training-time), used
+                e.g. by the scheduler to stamp recording names.
         """
-        meta: Dict[str, Any] = {}
+        meta: Dict[str, Any] = {"policy_dir": self._policy_dir}
         data_cfg = self._train_config.data
         for field in ("mode", "state_history_size", "state_future_size",
                       "state_step", "slave_state_dim", "action_dim"):

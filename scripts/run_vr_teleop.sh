@@ -37,7 +37,7 @@ ROBOT_PORT=9946          # aligned with colleague's run_x1pro_server.sh (9000 is
 SCALE=1.0
 ROT_SCALE=1.0
 MODE=teleop              # teleop | takeover
-POLICY_URL="ws://192.168.31.51:8946"
+POLICY_URL="ws://172.16.12.22:8946"
 LATENCY_STEP=4           # async pipeline latency steps (takeover/autonomous); 0 = no overlap
 RUN_CLIENT=1
 ROBOT_SDK_URL=""          # empty = use config's sdk_url
@@ -69,7 +69,7 @@ Modes:
 Options:
   --scale VAL           PICO->robot position scale (default 1.0; try 0.5 first)
   --rot-scale VAL       wrist rotation scale for teleop (default 1.0; 0 disables wrist rotation)
-  --policy-url URL      policy server URL (takeover mode; default ws://192.168.31.51:8946)
+  --policy-url URL      policy server URL (takeover mode; default ws://172.16.12.22:8946)
   --latency-step N      async pipeline latency steps (takeover; default 0)
   --no-teleop           only start the three services, don't run a client
   --robot-sdk-url URL   override x1pro sdk_url (default: config value)

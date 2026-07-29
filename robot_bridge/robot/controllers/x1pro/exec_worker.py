@@ -144,6 +144,14 @@ def exec_worker_main(
             except queue.Empty:
                 break
             ts, action = item
+            if action is None:
+                # Cut marker (clear_actions): drop everything scheduled
+                # after ``ts``.  It travels the same queue as the
+                # actions, so anything enqueued before the cut and not
+                # yet drained is dropped too.
+                dropped = buffer.drop_after(ts)
+                logger.info("Exec worker: cut, dropped %d queued actions", dropped)
+                continue
             buffer.insert(ts, action)
 
         # 2. Tick at control_hz

@@ -1,27 +1,33 @@
 """X1 Pro Master controller — wraps the x2robot SDK for the master arm.
 
-Runs on x1pro-m (the master arm device).  Provides:
+Runs on x1pro-m (the master arm device).  The master is a pure
+"mode + chunk executor" (master-follow-takeover.md §2):
 
   - ``get_obs(master_state_ts)`` — read master arm pose + gripper
     (gripper is the raw 0-1 button travel; the task-level mapping to
     slave gripper units lives in the scheduler, not here)
-  - ``execute(actions, blocking)`` — TOPPRA alignment to a target pose
-  - ``set_mode(mode)`` — switch between teleop / end_pose / idle via ROS2 service
+  - ``execute(actions, blocking)`` — x1pro-style chunk execution:
+    timestamps assigned locally (base = max(now, last_queued)), a
+    resident worker ticks at control_hz and interpolates.  Requires
+    ``end_pose`` mode.  The scheduler uses this for follow mirroring
+    and alignment trajectories alike; "follow" itself is a scheduler
+    concept the master never sees.
+  - ``set_mode(mode)`` — teleop (gravity comp) / end_pose (executable)
+    / idle via ROS2 service.  ``end_pose`` opens the worker gate;
+    the other modes clear the action buffer and close it.
   - ``start_state_push / stop_state_push`` — UDP state push for teleop
 
 Architecture:
   - Stream worker process: 4 threads (pose_l/r, gripper_l/r) via master SDK stubs
-  - Main process: consumer thread, get_obs, execute (align thread), set_mode, state push
-
-No exec_worker — the master arm doesn't execute policy actions.  During
-teleop, the master is read-only (human drives it).
+  - Main process: consumer thread, exec worker thread (own SDK
+    connection), get_obs, set_mode, state push
+  - ROS2 mode switches go through a persistent ``docker exec`` shell
+    (~0.1-0.2s) with a one-shot fallback (~1-2s).
 """
 
 import logging
-import math
-import multiprocessing as mp
 import queue as _queue
-import shlex
+import multiprocessing as mp
 import subprocess
 import threading
 import time
@@ -31,8 +37,12 @@ import numpy as np
 
 from robot_bridge.robot.controllers.base import RobotControllerBase
 from robot_bridge.robot.controllers.x1pro.buffers import TimestampedBuffer
+from robot_bridge.robot.controllers.x1pro.helpers import array_to_pose_msg
 from robot_bridge.transport import UDPClient
+from robot_bridge.utils.trajectory import linear_trajectory
 
+from .exec_worker import exec_worker_loop
+from .ros2_channel import Ros2ChannelError, Ros2SwitchChannel
 from .stream_worker import (
     STREAM_GRIPPER_L,
     STREAM_GRIPPER_R,
@@ -50,6 +60,20 @@ _MODE_MAP = {
 }
 
 _ROS2_CONTAINER = "ex001_master-debug-1"
+_ROS2_SETUP = (
+    "source /opt/ros/jazzy/setup.bash && source /opt/xr/bot/setup.bash"
+)
+
+# Homing move speed (m/s).  Fixed behaviour, not config — same
+# rationale as the scheduler-side alignment speed constant.
+_HOMING_SPEED = 0.15
+
+
+def _switch_mode_cmd(ros2_mode: int) -> str:
+    return (
+        "ros2 service call /realtime_controller_manager/switch_controller_mode "
+        f'protocol/srv/SwitchControllerMode "{{mode: {ros2_mode}}}"'
+    )
 
 
 class X1ProMasterController(RobotControllerBase):
@@ -58,17 +82,36 @@ class X1ProMasterController(RobotControllerBase):
     def __init__(self, config: Dict[str, Any]):
         super().__init__(config)
         self._config = config
-        sdk_url = config.get("sdk_url", "x2://127.0.0.1:50051")
+        self._sdk_url = config.get("sdk_url", "x2://127.0.0.1:50051")
         state_buf_size = config.get("state_buffer_size", 1000)
-        self._align_rate_hz = config.get("align_rate_hz", 200.0)
+        action_buf_size = config.get("action_buffer_size", 2000)
+        self._dt = 1.0 / self.control_hz
 
-        # --- Buffers ---
+        # --- State buffers ---
         self._pose_l = TimestampedBuffer(state_buf_size)
         self._pose_r = TimestampedBuffer(state_buf_size)
         self._gripper_l = TimestampedBuffer(state_buf_size)
         self._gripper_r = TimestampedBuffer(state_buf_size)
 
-        # --- Multiprocess IPC ---
+        # --- Execution: shared buffer + gate, consumed by the worker ---
+        self._exec_buffer = TimestampedBuffer(action_buf_size)
+        self._gate = threading.Event()          # set = end_pose active
+        self._worker_stop = threading.Event()
+        self._worker_ready = threading.Event()
+
+        # --- ROS2 mode switching (persistent channel + fallback) ---
+        self._ros2_channel = Ros2SwitchChannel(
+            command=["docker", "exec", "-i", _ROS2_CONTAINER, "bash"],
+            setup_cmd=_ROS2_SETUP,
+        )
+        try:
+            self._ros2_channel.ensure()
+        except Exception as e:
+            # Prewarm failure must not block server startup; switches
+            # will retry the channel and fall back to one-shot.
+            logger.warning("ROS2 channel prewarm failed (%s); will retry on use", e)
+
+        # --- Multiprocess IPC (stream worker) ---
         ctx = mp.get_context("spawn")
         self._mp_ctx = ctx
         self._stream_data_queue: mp.Queue = ctx.Queue()
@@ -78,7 +121,7 @@ class X1ProMasterController(RobotControllerBase):
         from .stream_worker import stream_worker_main
         self._stream_proc = ctx.Process(
             target=stream_worker_main,
-            args=(sdk_url, self._stream_data_queue, self._stop_event, self._stream_ready),
+            args=(self._sdk_url, self._stream_data_queue, self._stop_event, self._stream_ready),
             name="master_stream_worker",
             daemon=True,
         )
@@ -95,8 +138,14 @@ class X1ProMasterController(RobotControllerBase):
         )
         self._consumer_thread.start()
 
-        # --- Alignment state ---
-        self._align_thread: Optional[threading.Thread] = None
+        # --- Exec worker thread (own SDK connection) ---
+        self._worker_thread = threading.Thread(
+            target=self._run_exec_worker, name="master_exec_worker", daemon=True,
+        )
+        self._worker_thread.start()
+        if not self._worker_ready.wait(30.0):
+            raise RuntimeError("Master exec worker did not become ready within 30s")
+        logger.info("Master exec worker ready")
 
         # --- State push state ---
         self._push_thread: Optional[threading.Thread] = None
@@ -104,6 +153,25 @@ class X1ProMasterController(RobotControllerBase):
         self._push_client: Optional[UDPClient] = None
 
         logger.info("X1ProMasterController started")
+
+    # ------------------------------------------------------------------
+    # Configure
+    # ------------------------------------------------------------------
+    def handle_configure(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Reject runtime ``control_hz`` changes — it is baked into
+        ``self._dt`` and the running worker at init, and it must match
+        the scheduler's (mirrored chunks are interpolated at the
+        scheduler's control_hz)."""
+        hz = request.get("control_hz")
+        if hz is not None and float(hz) != self.control_hz:
+            return {
+                "status": "error",
+                "message": (
+                    f"master control_hz is fixed at startup (current: "
+                    f"{self.control_hz}); set it in the robot config"
+                ),
+            }
+        return super().handle_configure(request)
 
     # ------------------------------------------------------------------
     # Stream data consumer
@@ -125,6 +193,57 @@ class X1ProMasterController(RobotControllerBase):
                 self._gripper_l.append(ts, data)
             elif stream_name == STREAM_GRIPPER_R:
                 self._gripper_r.append(ts, data)
+
+    # ------------------------------------------------------------------
+    # Exec worker (thread, own SDK connection)
+    # ------------------------------------------------------------------
+    def _run_exec_worker(self):
+        try:
+            from x2robot import connect
+            robot = connect(self._sdk_url)
+        except Exception:
+            logger.exception("Master exec worker: SDK connect failed")
+            return  # ready never set → __init__ raises
+
+        logger.info("Master exec worker: connected to %s", self._sdk_url)
+        self._worker_ready.set()
+
+        def send(cmd_l: np.ndarray, cmd_r: np.ndarray):
+            robot.master_left_arm.set_end_pose(array_to_pose_msg(cmd_l))
+            robot.master_right_arm.set_end_pose(array_to_pose_msg(cmd_r))
+
+        def on_gate_open():
+            from x2robot.sdk import ManipulatorControlMode, ManipulatorControlModeParam
+            param = ManipulatorControlModeParam(
+                mode=ManipulatorControlMode.MANIPULATOR_END_POSE
+            )
+            robot.master_left_arm.set_control_mode(param)
+            robot.master_right_arm.set_control_mode(param)
+            logger.info("Master exec: END_POSE control mode set")
+
+        def get_measured():
+            latest_l = self._pose_l.latest()
+            latest_r = self._pose_r.latest()
+            if latest_l is None or latest_r is None:
+                return None
+            return latest_l[1], latest_r[1]
+
+        try:
+            exec_worker_loop(
+                buffer=self._exec_buffer,
+                gate=self._gate,
+                stop=self._worker_stop,
+                send=send,
+                on_gate_open=on_gate_open,
+                get_measured=get_measured,
+                control_hz=self.control_hz,
+            )
+        finally:
+            try:
+                robot.close()
+            except Exception:
+                logger.exception("Master exec worker: failed to close SDK connection")
+            logger.info("Master exec worker: stopped")
 
     # ------------------------------------------------------------------
     # Public API
@@ -199,37 +318,85 @@ class X1ProMasterController(RobotControllerBase):
         }
 
     def execute(self, actions: Dict[str, np.ndarray], blocking: bool = False):
-        """Move master arm to a target pose via TOPPRA.
+        """Queue a chunk for timestamped execution (x1pro semantics).
 
-        actions: ``{"arms": (1, 14)}`` — [pose_l(6), gripper_l(1), pose_r(6), gripper_r(1)]
+        actions: ``{"arms": (N, 14)}`` — [pose_l(6), gripper_l(1),
+        pose_r(6), gripper_r(1)].  Gripper columns are accepted but
+        never executed (the master gripper is a button, not an
+        actuator).  Timestamps start from max(now, last queued),
+        spaced by 1/control_hz — identical to the slave, so a chunk
+        mirrored by the scheduler plays on the same timeline.
+
+        Requires ``end_pose`` mode (the worker gate); anything else
+        would silently queue commands the arm never executes.
         """
+        if not self._gate.is_set():
+            raise RuntimeError(
+                "master execute requires end_pose mode "
+                "(call set_mode('end_pose') first)"
+            )
         arms = np.asarray(actions["arms"], dtype=np.float32)
-        target = arms[-1]  # take the last row as target
+        if arms.ndim != 2 or arms.shape[1] != 14:
+            raise ValueError(f"expected actions['arms'] of shape (N, 14), got {arms.shape}")
 
-        if self._align_thread is not None and self._align_thread.is_alive():
-            logger.warning("Align already in progress, waiting...")
-            self._align_thread.join(timeout=30.0)
-
-        done_event = threading.Event()
-        self._align_thread = threading.Thread(
-            target=self._run_alignment,
-            args=(target, done_event),
-            name="master_align",
-            daemon=True,
-        )
-        self._align_thread.start()
+        now = time.time()
+        last = self._exec_buffer.latest()
+        base = max(now, last[0]) if last is not None else now
+        for i in range(len(arms)):
+            self._exec_buffer.insert(base + (i + 1) * self._dt, arms[i])
 
         if blocking:
-            if not done_event.wait(timeout=60.0):
-                raise TimeoutError("Alignment did not complete within 60s")
+            while not self._worker_stop.is_set():
+                if self._exec_buffer.first_after(time.time()) is None:
+                    break
+                time.sleep(0.002)
 
     def is_idle(self) -> bool:
-        return self._align_thread is None or not self._align_thread.is_alive()
+        """True when no queued action lies in the future."""
+        return self._exec_buffer.first_after(time.time()) is None
+
+    def clear_actions(self) -> int:
+        """Drop not-yet-executed actions; the arm holds its last target.
+
+        The scheduler calls this on both arms at every mode transition:
+        the slave stops mid-chunk, so a master still finishing the
+        mirrored copy of that chunk would drift ahead of it and turn a
+        seamless takeover into an alignment move.  The worker shares
+        this buffer (a thread, not a process), so no marker is needed;
+        the executed past stays as the interpolation anchor.
+        """
+        dropped = self._exec_buffer.drop_after(time.time())
+        logger.info("clear_actions: dropped %d queued actions", dropped)
+        return dropped
 
     def homing(self):
-        """Move master arm to zero pose via TOPPRA."""
-        target = np.zeros((1, 14), dtype=np.float32)
-        self.execute(actions={"arms": target}, blocking=True)
+        """Move the master arm to the zero pose (blocking).
+
+        Reads the measured pose and executes a speed-capped linear
+        trajectory through the normal chunk path.  Enters ``end_pose``
+        mode if not already there (and stays in it — the caller's
+        mode machine decides what comes next).
+        """
+        if not self._gate.is_set():
+            self.set_mode("end_pose")
+
+        deadline = time.time() + 10.0
+        while self._pose_l.latest() is None or self._pose_r.latest() is None:
+            if time.time() > deadline:
+                raise RuntimeError("Master pose buffers not populated after 10s")
+            time.sleep(0.05)
+
+        _, pose_l = self._pose_l.latest()
+        _, pose_r = self._pose_r.latest()
+        current = np.concatenate([
+            pose_l, [0.0], pose_r, [0.0],
+        ]).astype(np.float32)
+        target = np.zeros(14, dtype=np.float32)
+
+        traj = linear_trajectory(current, target, _HOMING_SPEED, self.control_hz)
+        logger.info("Master homing: %d steps @ %.2f m/s", len(traj), _HOMING_SPEED)
+        self.execute({"arms": traj}, blocking=True)
+        logger.info("Master homing done")
 
     # ------------------------------------------------------------------
     # Mode switching
@@ -237,36 +404,51 @@ class X1ProMasterController(RobotControllerBase):
     def set_mode(self, mode: str):
         """Switch master arm mode via ROS2 service.
 
-        mode: "teleop" (gravity comp), "end_pose" (SDK control), "idle"
+        mode: "end_pose" (executable — opens the worker gate),
+        "teleop" (gravity comp), "idle".  Leaving end_pose clears the
+        action buffer first so no residual command survives into the
+        next executable stretch.
         """
         if mode not in _MODE_MAP:
             raise ValueError(f"Unknown mode: {mode!r}, valid: {list(_MODE_MAP)}")
 
-        ros2_mode = _MODE_MAP[mode]
-        cmd = (
-            f"docker exec {_ROS2_CONTAINER} bash -c "
-            f"'source /opt/ros/jazzy/setup.bash && "
-            f"source /opt/xr/bot/setup.bash && "
-            f"ros2 service call /realtime_controller_manager/switch_controller_mode "
-            f"protocol/srv/SwitchControllerMode \"{{mode: {ros2_mode}}}\"'"
-        )
-        logger.info("set_mode(%s) → ros2 mode %d", mode, ros2_mode)
+        if mode == "end_pose":
+            self._switch_ros2_mode(_MODE_MAP[mode])
+            self._gate.set()
+        else:
+            self._gate.clear()
+            self._exec_buffer.clear()
+            self._switch_ros2_mode(_MODE_MAP[mode])
+        logger.info("set_mode(%s) success", mode)
+
+    def _switch_ros2_mode(self, ros2_mode: int):
+        """Persistent channel first, one-shot docker exec as fallback."""
+        cmd = _switch_mode_cmd(ros2_mode)
+        try:
+            output = self._ros2_channel.run(cmd)
+        except Ros2ChannelError as e:
+            logger.warning(
+                "ROS2 channel failed (%s); falling back to one-shot docker exec", e
+            )
+            output = self._switch_ros2_oneshot(cmd)
+        # ros2 service call prints "SwitchControllerMode_Response(status=1)"
+        # on success (possibly to stderr, merged into stdout here).
+        if "status=1" not in output:
+            raise RuntimeError(
+                f"ROS2 mode switch returned non-success (mode={ros2_mode}): {output}"
+            )
+        logger.info("ROS2 mode %d set", ros2_mode)
+
+    def _switch_ros2_oneshot(self, cmd: str) -> str:
+        full = f"docker exec {_ROS2_CONTAINER} bash -c '{_ROS2_SETUP} && {cmd}'"
         result = subprocess.run(
-            ["bash", "-c", cmd],
+            ["bash", "-c", full],
             capture_output=True, text=True, timeout=15.0,
         )
         output = result.stdout + result.stderr
         if result.returncode != 0:
-            raise RuntimeError(
-                f"ROS2 service call failed (mode={mode}): {output}"
-            )
-        # Check for status=1 (success) in output — ros2 service call
-        # prints to stderr, format: "SwitchControllerMode_Response(status=1)"
-        if "status=1" not in output:
-            raise RuntimeError(
-                f"ROS2 service call returned non-success: {output}"
-            )
-        logger.info("set_mode(%s) success", mode)
+            raise RuntimeError(f"ROS2 service call failed: {output}")
+        return output
 
     # ------------------------------------------------------------------
     # State push (UDP)
@@ -334,184 +516,25 @@ class X1ProMasterController(RobotControllerBase):
             time.sleep(dt)
 
     # ------------------------------------------------------------------
-    # Alignment (TOPPRA)
-    # ------------------------------------------------------------------
-    def _run_alignment(self, target: np.ndarray, done_event: threading.Event):
-        """Move master arm to target pose using TOPPRA + SLERP.
-
-        target: [pose_l(6), gripper_l(1), pose_r(6), gripper_r(1)]
-        """
-        robot = None
-        try:
-            self._set_ros2_mode_raw(_MODE_MAP["end_pose"])
-
-            from x2robot import connect
-            from x2robot.geometry_msgs import Point, Pose, Quaternion
-            from x2robot.sdk import ManipulatorControlMode, ManipulatorControlModeParam
-
-            sdk_url = self._config.get("sdk_url", "x2://127.0.0.1:50051")
-            robot = connect(sdk_url)
-
-            robot.master_left_arm.set_control_mode(
-                ManipulatorControlModeParam(mode=ManipulatorControlMode.MANIPULATOR_END_POSE)
-            )
-            robot.master_right_arm.set_control_mode(
-                ManipulatorControlModeParam(mode=ManipulatorControlMode.MANIPULATOR_END_POSE)
-            )
-            logger.info("Alignment: END_POSE mode set")
-
-            target_l = target[:6]
-            target_r = target[7:13]
-
-            for arm_name, master_arm, target_pose in [
-                ("left", robot.master_left_arm, target_l),
-                ("right", robot.master_right_arm, target_r),
-            ]:
-                self._move_arm_toppra(master_arm, target_pose, arm_name)
-                logger.info("Alignment: %s arm done", arm_name)
-
-            logger.info("Alignment complete")
-        except Exception:
-            logger.exception("Alignment failed")
-        finally:
-            # done_event.set() must run even if close() fails, or a
-            # blocking execute() would hang until its 60s timeout.
-            if robot is not None:
-                try:
-                    robot.close()
-                except Exception:
-                    logger.exception("Alignment: failed to close SDK connection")
-            done_event.set()
-
-    def _move_arm_toppra(self, master_arm, target_pose: np.ndarray, arm_name: str):
-        """Move one master arm to target_pose [x,y,z,r,p,y] via TOPPRA."""
-        from scipy.spatial.transform import Rotation as Rot
-        from scipy.spatial.transform import Slerp
-
-        start_msg = master_arm.get_end_pose()
-        start_pose = start_msg.pose
-
-        p_start = np.array([
-            start_pose.position.x, start_pose.position.y, start_pose.position.z
-        ], dtype=float)
-        p_end = np.array(target_pose[:3], dtype=float)
-
-        q_start = [
-            start_pose.orientation.x, start_pose.orientation.y,
-            start_pose.orientation.z, start_pose.orientation.w,
-        ]
-        q_end = Rot.from_euler("xyz", target_pose[3:6]).as_quat().tolist()
-
-        # Normalize quaternions
-        q_start = np.array(q_start, dtype=float)
-        q_start = q_start / np.linalg.norm(q_start)
-        q_end = np.array(q_end, dtype=float)
-        q_end = q_end / np.linalg.norm(q_end)
-
-        path_len = float(np.linalg.norm(p_end - p_start))
-        if path_len < 1e-6:
-            logger.info("Alignment %s: already at target", arm_name)
-            return
-
-        try:
-            import toppra as ta
-            import toppra.algorithm as algo
-            import toppra.constraint as constraint
-
-            path = ta.SplineInterpolator([0, 1], np.array([[0], [path_len]]))
-            pc_vel = constraint.JointVelocityConstraint([2.2])
-            pc_acc = constraint.JointAccelerationConstraint([0.3])
-            instance = algo.TOPPRA([pc_vel, pc_acc], path)
-            traj = instance.compute_trajectory(0, 0)
-
-            if traj is None:
-                logger.warning("TOPPRA failed for %s, using linear interpolation", arm_name)
-                traj = None
-        except ImportError:
-            logger.warning("toppra not available, using linear interpolation")
-            traj = None
-
-        dt = 1.0 / self._align_rate_hz
-        from x2robot.geometry_msgs import Pose as GeoPose, Point as GeoPoint, Quaternion as GeoQuat
-
-        if traj is not None:
-            duration = traj.duration
-            slerp = Slerp([0, duration], Rot.from_quat([q_start, q_end]))
-            for t in np.arange(0, duration, dt):
-                s_t = float(traj(t)[0])
-                alpha = float(np.clip(s_t / path_len, 0, 1))
-                pose = GeoPose(
-                    position=GeoPoint(
-                        x=float(p_start[0] + (p_end[0] - p_start[0]) * alpha),
-                        y=float(p_start[1] + (p_end[1] - p_start[1]) * alpha),
-                        z=float(p_start[2] + (p_end[2] - p_start[2]) * alpha),
-                    ),
-                    orientation=GeoQuat(*slerp(t).as_quat().tolist()),
-                )
-                master_arm.set_end_pose(pose)
-                time.sleep(dt)
-        else:
-            # Linear fallback
-            n_steps = max(1, int(path_len / 0.01))
-            for i in range(n_steps + 1):
-                alpha = i / n_steps
-                pose = GeoPose(
-                    position=GeoPoint(
-                        x=float(p_start[0] + (p_end[0] - p_start[0]) * alpha),
-                        y=float(p_start[1] + (p_end[1] - p_start[1]) * alpha),
-                        z=float(p_start[2] + (p_end[2] - p_start[2]) * alpha),
-                    ),
-                    orientation=GeoQuat(
-                        *(q_start * (1 - alpha) + q_end * alpha).tolist()
-                    ),
-                )
-                master_arm.set_end_pose(pose)
-                time.sleep(dt)
-
-        # Final pose
-        master_arm.set_end_pose(GeoPose(
-            position=GeoPoint(x=float(p_end[0]), y=float(p_end[1]), z=float(p_end[2])),
-            orientation=GeoQuat(*q_end.tolist()),
-        ))
-
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
-    def _set_ros2_mode_raw(self, ros2_mode: int):
-        """Call ROS2 switch_controller_mode directly (no validation)."""
-        cmd = (
-            f"docker exec {_ROS2_CONTAINER} bash -c "
-            f"'source /opt/ros/jazzy/setup.bash && "
-            f"source /opt/xr/bot/setup.bash && "
-            f"ros2 service call /realtime_controller_manager/switch_controller_mode "
-            f"protocol/srv/SwitchControllerMode \"{{mode: {ros2_mode}}}\"'"
-        )
-        result = subprocess.run(
-            ["bash", "-c", cmd],
-            capture_output=True, text=True, timeout=15.0,
-        )
-        output = result.stdout + result.stderr
-        if result.returncode != 0 or "status=1" not in output:
-            raise RuntimeError(f"ROS2 mode switch failed: {output}")
-        logger.info("ROS2 mode %d set", ros2_mode)
-
-    # ------------------------------------------------------------------
     # Shutdown
     # ------------------------------------------------------------------
     def shutdown(self):
         """Stop all threads and processes."""
         self.stop_state_push()
 
+        self._gate.clear()
+        self._worker_stop.set()
         self._stop_event.set()
         self._consumer_stop.set()
         self._stream_data_queue.put(None)
 
+        if self._worker_thread is not None:
+            self._worker_thread.join(timeout=5.0)
         if self._consumer_thread is not None:
             self._consumer_thread.join(timeout=5.0)
         if self._stream_proc is not None:
             self._stream_proc.join(timeout=5.0)
 
-        if self._align_thread is not None:
-            self._align_thread.join(timeout=5.0)
+        self._ros2_channel.close()
 
         logger.info("X1ProMasterController shut down")

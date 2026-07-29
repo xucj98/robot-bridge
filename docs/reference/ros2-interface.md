@@ -48,6 +48,26 @@ ssh x1pro "docker exec ex001-ex001_app-1 bash -c '
 | 全部关节状态 | `/joint_states` | `sensor_msgs/msg/JointState` |
 | TF 变换 | `/tf` | `tf2_msgs/msg/TFMessage` |
 
+### robot-bridge 自己发布的 Topic
+
+| 数据 | ROS2 Topic | 类型 |
+|------|-----------|------|
+| 动作来源（idle/teleop/autonomous） | `/robot_bridge/action_source` | `std_msgs/msg/String` |
+
+这是**唯一**由 robot-bridge 发布的 topic，目的是把动作来源录进 mcap（见
+[data-collection-format.md](data-collection-format.md)）。robot 主机上没有 ROS2
+环境，所以发布器是 recorder 容器内的常驻 rclpy 进程，由从臂 robot server 通过
+stdin 喂值（`robot_bridge/robot/controllers/x1pro/source_publisher.py`）。
+
+手动查看：
+
+```bash
+ssh x1pro "docker exec ex001-recorder-1 bash -c '
+  source /opt/ros/jazzy/setup.bash
+  ros2 topic echo /robot_bridge/action_source
+'"
+```
+
 ## 主臂控制
 
 ### 模式切换

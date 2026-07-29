@@ -232,6 +232,8 @@ class VrArmMapper:
         pos_w = R_HEADSET_TO_WORLD.apply(pos)
         rot_w = R_HEADSET_TO_WORLD * rot * R_HEADSET_TO_WORLD.inv()
         if getattr(self, '_flip_xy', False):
+            # 平移前后+左右反, J4/J6 旋转反, 上下对 → 翻 X/Y (平移+旋转),
+            # Z 不翻 (上下/某旋转轴对). diag(-1,-1,1) = Rz(180).
             pos_w = self._FLIP_XY.apply(pos_w)
             rot_w = self._FLIP_XY * rot_w * self._FLIP_XY.inv()
         return pos_w, rot_w

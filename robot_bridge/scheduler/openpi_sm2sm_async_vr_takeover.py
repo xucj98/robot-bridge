@@ -185,6 +185,17 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler, VrArmMapper
             self._drain_action_queue()
             t_drain_end = time.time()
             logger.info("[latency] _drain_action_queue took %.4fs", t_drain_end - t_drain_start)
+            # 清 vr_teleop 的 hold/滤波/prev 状态, 避免 hold 到旧 _hold_pos
+            # (跟当前位姿差远) 跳变抖动. 清后 vr_teleop hold 用 cur_pos (实际当前),
+            # 重新握 grip 激活时捕获新 ref, 干净切换.
+            for s in _ARM_SIDES:
+                self._hold_pos[s] = None
+                self._hold_rot[s] = None
+                self._prev_target_pos[s] = None
+                self._prev_target_rot[s] = None
+                self._one_euro_pos[s] = None
+                self._one_euro_rot[s] = None
+                self._active[s] = False
         self._mode = mode
         if mode == "autonomous":
             # 轻量启动 (照主从臂版 _enter_autonomous): _auto_starting +
@@ -397,7 +408,7 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler, VrArmMapper
 
 def main():
     p = argparse.ArgumentParser(description="VR takeover scheduler (autonomous ↔ VR-teleop)")
-    p.add_argument("--policy-url", default="ws://192.168.31.51:8946", help="Policy server URL")
+    p.add_argument("--policy-url", default="ws://172.16.12.22:8946", help="Policy server URL")
     p.add_argument("--robot-url", default="ws://localhost:9946", help="Slave robot server URL")
     p.add_argument("--vr-url", default="ws://localhost:9100", help="VR server URL")
     p.add_argument("--scale", type=float, default=1.0, help="PICO->robot position scale")

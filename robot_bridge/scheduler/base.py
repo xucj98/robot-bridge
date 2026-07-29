@@ -62,9 +62,11 @@ Only the offline controller emits it today.
 """
 
 import logging
+import re
 import threading
 import time
-from typing import Any, Dict
+from datetime import datetime
+from typing import Any, Dict, Optional
 
 import numpy as np
 
@@ -72,6 +74,15 @@ from robot_bridge.transport import WebSocketClient
 from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
+
+# Episode-name parts: unicode word chars (data collectors type Chinese
+# names) and '-' survive; everything else (spaces, '/', '.', ...)
+# becomes '-'.  '@' is the reserved field separator.
+_NAME_UNSAFE = re.compile(r"[^\w\-]")
+
+
+def _sanitize_name_part(text: str) -> str:
+    return _NAME_UNSAFE.sub("-", text.strip()).strip("-")
 
 
 class SchedulerBase:
@@ -101,6 +112,9 @@ class SchedulerBase:
         self._cli_overrides = frozenset(cli_overrides or ())
         self._control_server = None
         self._iteration = 0
+        # Data collector name, stamped into recording episode names
+        # (set from the control UI; empty = default episode naming).
+        self._person = ""
 
         self._policy_client = WebSocketClient(url=policy_url, lazy=True)
         self._robot_client = WebSocketClient(url=robot_url)
@@ -253,6 +267,17 @@ class SchedulerBase:
         """
         raise NotImplementedError
 
+    def after_execute(self, act_req: Dict[str, Any]):
+        """Hook called after a successful robot ``execute`` (step 5).
+
+        Default no-op.  The takeover scheduler overrides this to
+        mirror the executed chunk to the master arm (follow).  Runs
+        only for chunks the robot accepted — dropped chunks
+        (``build_act_request`` returning None) and failed executes
+        never reach it.
+        """
+        pass
+
     def setup_keyboard_handlers(self, kl: KeyboardListener):
         """Register key bindings on the keyboard listener.
 
@@ -270,6 +295,8 @@ class SchedulerBase:
             "scheduler": type(self).__name__,
             "iteration": self._iteration,
             "recording": self._is_recording(),
+            "person": self._person,
+            "model_name": self._model_name(),
             "actions": sorted(self.control_actions().keys()),
         }
 
@@ -282,7 +309,12 @@ class SchedulerBase:
         """
         return {
             "toggle_recording": lambda args: self._toggle_recording(),
+            "set_person": lambda args: self._set_person(str(args.get("person", ""))),
         }
+
+    def _set_person(self, person: str):
+        self._person = _sanitize_name_part(person)[:64]
+        logger.info("Recording person → %r", self._person)
 
     def log_clients(self) -> Dict[str, Any]:
         """Transport clients usable as remote ``get_log`` targets.
@@ -330,9 +362,51 @@ class SchedulerBase:
                     target=self._do_stop_recording, daemon=True
                 ).start()
 
+    def _model_name(self) -> str:
+        """Short model identifier for episode names.
+
+        Derived from the checkpoint dir exposed in the policy
+        metadata: the last two path components — ``<run>/<step>`` in
+        the model-store layout — joined with '-'.
+        """
+        policy_dir = self._policy_meta.get("policy_dir")
+        if not policy_dir:
+            return "unknown-model"
+        parts = [p for p in str(policy_dir).replace("\\", "/").split("/") if p]
+        return _sanitize_name_part("-".join(parts[-2:])) or "unknown-model"
+
+    def _episode_name(self) -> Optional[str]:
+        """``<person>@<model-name>@YYYY_MM_DD_hh_mm_ss`` when a person
+        is set; None keeps the robot's default episode naming."""
+        if not self._person:
+            return None
+        ts = datetime.now().strftime("%Y_%m_%d_%H_%M_%S")
+        return f"{self._person}@{self._model_name()}@{ts}"
+
+    def _set_action_source(self, source: str):
+        """Tell the robot where its actions come from.
+
+        The robot publishes it as ``/robot_bridge/action_source``, which
+        the recorder captures, so every recorded frame carries its
+        provenance (autonomous vs human takeover).  Telemetry only: a
+        failure is logged, never raised — it must not break a run.
+        """
+        try:
+            resp = self._robot_client.call(
+                {"cmd": "set_action_source", "source": source}
+            )
+            if resp.get("status") != "ok":
+                logger.warning("set_action_source(%s) failed: %s", source, resp)
+        except Exception as e:
+            logger.warning("set_action_source(%s) error: %s", source, e)
+
     def _do_start_recording(self):
         try:
-            resp = self._robot_client.call({"cmd": "start_recording"})
+            req: Dict[str, Any] = {"cmd": "start_recording"}
+            episode_name = self._episode_name()
+            if episode_name is not None:
+                req["episode_name"] = episode_name
+            resp = self._robot_client.call(req)
             if resp.get("status") == "ok":
                 logger.info("Recording started: %s", resp.get("episode_dir"))
             else:
@@ -428,6 +502,8 @@ class SchedulerBase:
             logger.error("execute failed: %s", resp)
             return "retry"
 
+        self.after_execute(act_req)
+
         elapsed = time.time() - t0
         logger.debug(
             "iter=%d  obs=%.3fs  infer=%.3fs  exec=%.3fs  total=%.3fs  shape=%s",
@@ -450,6 +526,9 @@ class SchedulerBase:
         self.setup_keyboard_handlers(self._keyboard)
         self._keyboard.start()
         self._start_control()
+        # This scheduler is a plain policy loop: everything it executes
+        # is autonomous.  Mode-machine subclasses declare their own.
+        self._set_action_source("autonomous")
 
     def _shutdown(self):
         """Tear down the shared runtime and close the transport clients.

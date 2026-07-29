@@ -183,16 +183,16 @@ class RobotControllerBase:
         return {"status": "ok", "idle": self.is_idle()}
 
     def handle_clear_actions(self, request: Dict[str, Any]) -> Dict[str, Any]:
-        """Serve ``{"cmd": "clear_actions"}``.
-
-        Drop all queued actions immediately.  Default implementation is
-        a no-op (controllers without an action queue have nothing to clear).
-        Controllers with an action queue (e.g. x1pro) override this to
-        drop pending actions so a takeover scheduler can cut
-        autonomous→teleop latency from ~chunk_size/control_hz (typically
-        ~200ms for a 20-action chunk at 100Hz) down to a single RPC round-trip.
+        """Drop all queued actions immediately.  Default is a no-op;
+        controllers with an action queue (e.g. x1pro) override to drop
+        pending actions for low-latency autonomous→teleop takeover.
         """
-        return {"status": "ok"}
+        return {"status": "ok", "dropped": self.clear_actions()}
+
+    def handle_set_action_source(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        source = request["source"]
+        self.set_action_source(source)
+        return {"status": "ok", "source": source}
 
     def handle_homing(self, request: Dict[str, Any]) -> Dict[str, Any]:
         self.homing()
@@ -294,6 +294,30 @@ class RobotControllerBase:
     def is_idle(self) -> bool:
         """Return True if all queued actions have been executed."""
         raise NotImplementedError
+
+    def clear_actions(self) -> int:
+        """Drop queued actions that have not been executed yet.
+
+        Returns how many were dropped.  The scheduler calls this at
+        every mode transition so the new mode takes effect now instead
+        of after the in-flight chunk drains; the robot holds its last
+        commanded target until new actions arrive.  Already-executed
+        actions stay (they are the action history served as
+        ``master_state``).
+
+        Controllers with no queued future have nothing to drop; the
+        default reports 0.
+        """
+        return 0
+
+    def set_action_source(self, source: str):
+        """Declare where the actions being executed come from.
+
+        ``"idle"`` / ``"teleop"`` / ``"autonomous"`` — scheduler-side
+        truth, published as telemetry so a recorded episode carries the
+        provenance of every frame.  Controllers that do not record
+        ignore it; the default is a no-op.
+        """
 
     def start_recording(self, episode_name=None, record_dir=None) -> str:
         """Start recording a new episode.  Returns the episode directory path.

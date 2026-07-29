@@ -64,6 +64,22 @@ class TimestampedBuffer:
             self._timestamps.clear()
             self._data.clear()
 
+    def drop_after(self, ts: float) -> int:
+        """Drop entries with timestamp > *ts*; return how many.
+
+        Truncates the *future* only.  Entries at or before *ts* stay:
+        for an action queue they are the executed history (the
+        ``master_state`` the policy is fed) and the ``before`` anchor
+        the exec worker interpolates from.
+        """
+        with self._lock:
+            idx = bisect.bisect_right(self._timestamps, ts)
+            dropped = len(self._timestamps) - idx
+            if dropped:
+                del self._timestamps[idx:]
+                del self._data[idx:]
+            return dropped
+
     def latest_ts(self) -> Optional[float]:
         with self._lock:
             if not self._timestamps:

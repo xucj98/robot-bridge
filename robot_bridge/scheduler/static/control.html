@@ -53,11 +53,12 @@
   button.active small { color: #dbeafe; }
   .prompt-btn { text-align: left; width: 100%; }
   .kv { color: var(--dim); font-size: 13px; margin-right: 6px; }
-  input[type=number] {
+  input[type=number], input[type=text] {
     background: #0d1014; color: var(--text); border: 1px solid var(--border);
     border-radius: 8px; padding: 9px 10px; width: 90px; font-size: 15px;
   }
-  input[type=number]:focus { outline: none; border-color: var(--accent); }
+  input[type=text] { width: 160px; }
+  input[type=number]:focus, input[type=text]:focus { outline: none; border-color: var(--accent); }
   .val { font-variant-numeric: tabular-nums; min-width: 2ch; display: inline-block; text-align: center; }
   #record-btn.active { animation: pulse 1.2s infinite; }
   @keyframes pulse { 50% { opacity: .65; } }
@@ -108,6 +109,11 @@
       <button id="record-btn" class="big danger" onclick="action('toggle_recording')">● 开始录制</button>
       <button id="homing-btn" class="big" style="display:none"
               onclick="homingConfirm()">⌂ Homing</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <span class="kv">采集人</span>
+      <input id="person" type="text" placeholder="用于录制包名">
+      <span class="kv" id="record-name-preview"></span>
     </div>
   </section>
 
@@ -236,6 +242,31 @@ async function applyGripperMap() {
   refreshStatus();
 }
 
+// 采集人输入：与 gripper 相同的脏标记 + 800ms 防抖提交
+const personDirty = {};
+let personTimer = null;
+{
+  const el = document.getElementById("person");
+  el.addEventListener("input", () => {
+    personDirty.person = true;
+    clearTimeout(personTimer);
+    personTimer = setTimeout(applyPerson, 800);
+  });
+  el.addEventListener("change", () => {
+    clearTimeout(personTimer);
+    applyPerson();
+  });
+}
+
+async function applyPerson() {
+  const el = document.getElementById("person");
+  const resp = await call({cmd: "action", name: "set_person",
+                           args: {person: el.value}});
+  if (resp && resp.status !== "ok") { toast(resp.message || "设置失败"); return; }
+  personDirty.person = false;
+  refreshStatus();
+}
+
 // 与终端相同的快捷键（按 scheduler 能力绑定；数字键经 press_digit
 // 走 scheduler 侧同一状态机，phase/prompt 模式与终端保持一致）
 document.addEventListener("keydown", (e) => {
@@ -293,6 +324,15 @@ function render() {
   const rec = document.getElementById("record-btn");
   rec.classList.toggle("active", !!s.recording);
   rec.innerHTML = (s.recording ? "■ 停止录制（录制中）" : "● 开始录制") + "<kbd>R</kbd>";
+
+  // person → episode naming
+  const personEl = document.getElementById("person");
+  if (document.activeElement !== personEl && !personDirty.person) {
+    personEl.value = s.person ?? "";
+  }
+  document.getElementById("record-name-preview").textContent =
+    s.person ? `包名: ${s.person}@${s.model_name}@<时间戳>`
+             : "未填写：使用默认 episode_ 命名";
 
   // takeover modes
   const hasModes = Array.isArray(s.modes);
