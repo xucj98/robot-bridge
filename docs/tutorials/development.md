@@ -80,6 +80,26 @@ rb_policy_manager）：
 不进机房看日志：scheduler 控制 UI（`http://<scheduler>:8088/`）的调试面板可以
 看四路服务日志（各 server 的 `get_log` 环形缓冲）。
 
+### 日志落盘
+
+tmux scrollback 和 `get_log` 环形缓冲都只活到进程/会话结束，**事后查崩溃要看
+落盘日志**。每个进程（scheduler、各 server、robot server 的 worker 子进程）
+启动时在 `<repo>/logs/<角色>/` 下开一个**属于这一次运行**的文件：
+
+```
+logs/scheduler/20260730-134700-12345.log     # <启动时间>-<pid>
+logs/scheduler/latest.log -> ...             # 指向本次运行，方便 tail -f
+logs/robot_server/…
+logs/robot_server-stream_worker/…            # worker 子进程各自一份
+```
+
+一次运行一个文件（不是按角色共用一个）：同一台机器上会有多个进程同时写
+（多实例 policy server、robot server 的 worker），共用文件轮转会丢行；而查
+"15:01 崩的那次"时，一次运行对应一个文件最省事。
+
+**目录、轮转、保留期都是定死的行为，没有对应的环境变量**（§1：没有必要不加
+参数）：单个文件超过 32MB 轮转、保留 3 份，14 天前的文件在进程启动时清理。
+
 ## 测试
 
 `tests/`（pytest 自动断言）与 `scripts/tests/`（人工验证脚本）、
