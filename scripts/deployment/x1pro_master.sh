@@ -241,3 +241,11 @@ ssh -A -T "${host}" "bash -se" <<< "${remote_script}"
 if [[ -n "${proxy}" ]]; then
   echo "Closing temporary reverse SOCKS tunnel"
 fi
+
+# The launcher (web page for non-programmers: ssh authorization, the two
+# site settings, one-click start) is autostarted on the master machine.
+# Installing it needs no network, so it runs after the tunnel is gone.
+# It refuses on a machine with a conflicting autostart entry — that stops
+# this script too, on purpose.
+echo
+bash "$(dirname "$0")/launcher.sh" "${host}"

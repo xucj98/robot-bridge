@@ -4,7 +4,8 @@
 **design**（架构与设计论证）、**bench**（实验报告，一次性快照）。
 
 维护约定：reference 与标注 as-built 的 design 文档随代码更新；bench 与历史
-设计提案头部盖日期/commit 戳，不再逐条同步，以代码为准。
+设计提案头部盖日期/commit 戳，不再逐条同步，以代码为准；**未实现提案**头部标注
+撰写日期，落地后改 as-built、放弃则降级为历史提案。
 
 ## tutorials/ — 教程
 
@@ -38,6 +39,7 @@
 | [master-takeover.md](design/master-takeover.md) | 历史提案 | 主臂接管的设计论证（通信选型、统一 buffer、时钟/延迟估计推导）；落地细节以代码为准 |
 | [policy-manager-ux.md](design/policy-manager-ux.md) | as-built | Policy Manager 交互设计：模型同步/部署 Web 页面的信息架构与核心流程（多实例选 GPU/端口、训练服务器增删）|
 | [policy-manager.md](design/policy-manager.md) | as-built | Policy Manager 实现设计：目录布局、后端描述符、训练服务器列表、同步队列、多实例生命周期与显存换算、控制面协议 |
+| [launcher.md](design/launcher.md) | as-built | 主臂机上的常驻启动器：ssh 授权、现场设置热改（写 `~/.robot_bridge_env.sh`）、经 tmux 会话启停主臂/从臂/scheduler |
 
 ## bench/ — 实验与优化报告
 

@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>机器人启动器</title>
+<style>
+  :root {
+    --bg: #14171c; --panel: #1d2229; --border: #2c333d;
+    --text: #d8dee6; --dim: #7d8794; --accent: #3b82f6;
+    --ok: #22c55e; --warn: #f59e0b; --danger: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 15px;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 16px; background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 10;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); flex-shrink: 0; }
+  .dot.on { background: var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.idle { background: #4b5563; }
+  .spacer { flex: 1; }
+  .meta { color: var(--dim); font-size: 13px; }
+  a { color: #93c5fd; text-decoration: none; font-size: 13px; }
+  a:hover { text-decoration: underline; }
+  main { padding: 16px; max-width: 900px; margin: 0 auto; }
+  section {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px 16px; margin-bottom: 14px;
+  }
+  section h2 { margin: 0 0 10px; font-size: 13px; color: var(--dim);
+               font-weight: 600; letter-spacing: .05em; }
+  .sec-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .sec-head h2 { margin: 0; }
+  button {
+    background: #262d37; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 14px; font-size: 14px; cursor: pointer;
+  }
+  button:hover { background: #303945; }
+  button:active { transform: translateY(1px); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.big { padding: 12px 26px; font-size: 17px; font-weight: 600; }
+  button.small { padding: 4px 10px; font-size: 13px; }
+  button.danger:hover { background: #4a2328; border-color: var(--danger); }
+  button:disabled { opacity: .4; cursor: default; }
+  input {
+    background: #0f1216; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-size: 14px; min-width: 260px;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+  input:focus { outline: none; border-color: var(--accent); }
+  input.bad { border-color: var(--danger); }
+  input.dirty { border-color: var(--warn); }
+  /* 系统状态条 */
+  #system { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  #system-text { font-size: 17px; font-weight: 600; }
+  #flow { margin-top: 10px; font-size: 13px; color: var(--dim); display: none; }
+  #flow .step { display: inline-block; margin-right: 12px; }
+  #flow .step.done { color: var(--ok); }
+  #flow .step.now { color: var(--text); font-weight: 600; }
+  #flow .step.failed { color: var(--danger); }
+  #flow-msg { margin-top: 6px; color: #fca5a5; white-space: pre-wrap; }
+  #banner {
+    display: none; margin-bottom: 14px; padding: 10px 14px; border-radius: 10px;
+    background: rgba(245,158,11,.1); border: 1px solid rgba(245,158,11,.4);
+    color: #fcd34d; font-size: 14px; align-items: center; gap: 12px;
+  }
+  /* 服务卡片 */
+  .svc { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+         margin-bottom: 10px; background: #191e25; }
+  .svc.err { border-color: rgba(239,68,68,.45); background: rgba(239,68,68,.06); }
+  .svc-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .svc-name { font-weight: 600; min-width: 44px; }
+  .svc-where { font-family: ui-monospace, Consolas, monospace; font-size: 13px;
+               color: var(--dim); }
+  .svc-state { font-size: 13px; }
+  .svc-state.err { color: var(--danger); }
+  .svc-msg { font-size: 13px; color: #fca5a5; margin-top: 6px; white-space: pre-wrap; }
+  .pane {
+    margin-top: 8px; background: #0d1014; border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-size: 12.5px;
+    font-family: ui-monospace, Consolas, monospace; color: #b6c2cf;
+    white-space: pre-wrap; word-break: break-all; max-height: 340px;
+    overflow: auto;
+  }
+  .pane-foot { display: flex; gap: 10px; margin-top: 6px; align-items: center; }
+  .breath { animation: breath 1.6s ease-in-out infinite; }
+  @keyframes breath { 50% { opacity: .35; } }
+  /* 设置 */
+  .field { display: flex; align-items: center; gap: 10px; margin-bottom: 10px;
+           flex-wrap: wrap; }
+  .field label { min-width: 84px; color: var(--dim); font-size: 14px; }
+  .field .hint { font-size: 13px; }
+  .hint.ok { color: var(--ok); }
+  .hint.warn { color: var(--warn); }
+  .hint.bad { color: var(--danger); }
+  details summary { cursor: pointer; color: var(--dim); font-size: 13px;
+                    padding: 4px 0; user-select: none; }
+  details pre { background: #0d1014; border: 1px solid var(--border);
+                border-radius: 8px; padding: 10px; font-size: 12px;
+                overflow: auto; color: #b6c2cf; }
+  /* 弹框 */
+  #modal {
+    display: none; position: fixed; inset: 0; background: rgba(0,0,0,.6);
+    align-items: center; justify-content: center; z-index: 50;
+  }
+  #modal > div {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 18px 20px; max-width: 460px; width: 92%;
+  }
+  #modal h3 { margin: 0 0 10px; font-size: 16px; }
+  #modal p { margin: 0 0 12px; font-size: 14px; color: var(--dim); }
+  #modal .actions { display: flex; gap: 10px; justify-content: flex-end;
+                    margin-top: 16px; }
+  #toast {
+    display: none; position: fixed; bottom: 20px; left: 50%;
+    transform: translateX(-50%); padding: 10px 18px; border-radius: 8px;
+    background: var(--danger); color: #fff; font-size: 14px; z-index: 60;
+    max-width: 80%; white-space: pre-wrap;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <span class="dot" id="conn-dot"></span>
+  <h1>机器人启动器</h1>
+  <span class="spacer"></span>
+  <a id="link-control" href="#" target="_blank">操作界面 ⧉</a>
+  <a id="link-manager" href="#" target="_blank">模型管理 ⧉</a>
+</header>
+
+<main>
+  <div id="banner">
+    <span id="banner-text"></span>
+    <span class="spacer"></span>
+    <button class="small" onclick="restartSystem()">重启系统</button>
+  </div>
+
+  <section>
+    <div id="system">
+      <span class="dot idle" id="system-dot"></span>
+      <span id="system-text">连接中…</span>
+      <span class="spacer"></span>
+      <span id="system-actions"></span>
+    </div>
+    <div id="flow"><span id="flow-steps"></span><div id="flow-msg"></div></div>
+  </section>
+
+  <section>
+    <div id="services"></div>
+    <div class="svc" id="policy-card"></div>
+  </section>
+
+  <section>
+    <div class="sec-head">
+      <h2>现场设置</h2>
+      <span class="meta" id="save-hint"></span>
+      <span class="spacer"></span>
+      <button class="small primary" onclick="saveSettings()">保存</button>
+    </div>
+    <div class="field">
+      <label>从臂机</label>
+      <input id="in-robot" placeholder="xr@172.16.12.118" spellcheck="false">
+      <span class="hint" id="hint-robot"></span>
+      <button class="small" onclick="testSsh()">测试</button>
+      <span id="ssh-actions"></span>
+    </div>
+    <div class="field">
+      <label>推理服务</label>
+      <input id="in-policy" placeholder="ws://172.16.12.22:8946" spellcheck="false">
+      <span class="hint" id="hint-policy"></span>
+      <button class="small" onclick="testPolicy()">测试</button>
+    </div>
+    <div class="meta" id="settings-error"></div>
+  </section>
+
+  <section>
+    <details>
+      <summary>▸ 高级：变量与命令 · 日志 · 会话名</summary>
+      <div class="row" style="margin:10px 0">
+        <button class="small" onclick="showLog('launcher')">启动器日志</button>
+      </div>
+      <pre id="advanced"></pre>
+    </details>
+  </section>
+</main>
+
+<div id="modal"><div>
+  <h3 id="modal-title"></h3>
+  <p id="modal-body"></p>
+  <input id="modal-input" type="password" style="width:100%" autocomplete="off">
+  <div class="actions">
+    <button onclick="closeModal()">取消</button>
+    <button class="primary" id="modal-ok">确定</button>
+  </div>
+</div></div>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+let ws = null, nextId = 1, pending = {}, state = null;
+// 用户改过但还没保存的输入框 —— 1s 轮询绝不能覆盖它们
+const dirty = {robot: false, policy: false};
+const saved = {robot: "", policy: ""};         // 服务端当前的值
+const expanded = new Set();                    // 展开了全部输出的服务
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => { document.getElementById("conn-dot").classList.add("on"); poll(); };
+  ws.onclose = () => {
+    document.getElementById("conn-dot").classList.remove("on");
+    setTimeout(connect, 1500);
+  };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    const cb = pending[msg.id];
+    if (cb) { delete pending[msg.id]; cb(msg); }
+  };
+}
+
+function call(req) {
+  return new Promise((resolve) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return resolve(null);
+    req.id = nextId++;
+    pending[req.id] = resolve;
+    ws.send(JSON.stringify(req));
+  });
+}
+
+async function cmd(req, okMsg) {
+  const resp = await call(req);
+  if (!resp) return null;
+  if (resp.status !== "ok") toast(resp.message || "操作失败");
+  else if (okMsg) toast(okMsg, true);
+  await refresh();
+  return resp;
+}
+
+function toast(msg, ok) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.style.background = ok ? "var(--ok)" : "var(--danger)";
+  el.style.display = "block";
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { el.style.display = "none"; }, 6000);
+}
+
+function fmtDur(since, now) {
+  if (since == null) return "";
+  let s = Math.max(0, Math.round(now - since));
+  if (s >= 3600) return `${Math.floor(s / 3600)}h${Math.floor(s % 3600 / 60)}m`;
+  if (s >= 60) return `${Math.floor(s / 60)}m${s % 60}s`;
+  return `${s}s`;
+}
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>]/g,
+    (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c]));
+}
+
+// -------------------------------------------------------------- 轮询
+async function poll() { await refresh(); setTimeout(poll, 1000); }
+
+async function refresh() {
+  const resp = await call({cmd: "status"});
+  if (!resp || resp.status !== "ok") return;
+  state = resp.state;
+  render();
+}
+
+// -------------------------------------------------------------- 渲染
+const STATE_TEXT = {idle: "未启动", starting: "启动中", running: "运行中",
+                    stopping: "停止中…", error: "启动失败"};
+const SYSTEM_TEXT = {idle: "系统未启动", starting: "正在启动…", running: "系统运行中",
+                     error: "启动失败", partial: "部分运行"};
+
+function render() {
+  renderHeader();
+  renderSystem();
+  renderServices();
+  renderPolicy();
+  renderSettings();
+  renderAdvanced();
+}
+
+function renderHeader() {
+  const port = state.control_port || 8088;
+  document.getElementById("link-control").href =
+    `http://${location.hostname}:${port}/`;
+  const url = state.policy && state.policy.url;
+  const host = url ? url.replace(/^ws:\/\//, "").split(":")[0] : null;
+  const link = document.getElementById("link-manager");
+  link.href = host ? `http://${host}:8100/` : "#";
+  link.style.display = host ? "" : "none";
+}
+
+function renderSystem() {
+  const sys = state.system;
+  const dot = document.getElementById("system-dot");
+  dot.className = "dot " + (sys === "running" ? "on" :
+    sys === "error" ? "" : sys === "starting" ? "warn breath" : "idle");
+  document.getElementById("system-text").textContent = SYSTEM_TEXT[sys] || sys;
+
+  const actions = document.getElementById("system-actions");
+  const busy = state.flow.running;
+  if (sys === "running") {
+    actions.innerHTML =
+      `<button class="big primary" onclick="openControl()">▶ 打开操作界面</button>
+       <button onclick="stopAll()">■ 全部停止</button>`;
+  } else {
+    actions.innerHTML =
+      `<button class="big primary" onclick="startAll()" ${busy ? "disabled" : ""}>
+         ▶ ${busy ? "启动中…" : "一键启动"}</button>` +
+      (state.services.some((s) => s.state !== "idle")
+        ? `<button onclick="stopAll()">■ 全部停止</button>` : "");
+  }
+
+  const flow = document.getElementById("flow");
+  if (state.flow.running || state.flow.failed) {
+    flow.style.display = "block";
+    document.getElementById("flow-steps").innerHTML = state.flow.steps.map((s, i) => {
+      const cls = state.flow.failed && i === state.flow.step ? "failed"
+        : i < state.flow.step ? "done" : i === state.flow.step ? "now" : "";
+      return `<span class="step ${cls}">${i + 1}. ${esc(s)}</span>`;
+    }).join("");
+    document.getElementById("flow-msg").textContent = state.flow.message || "";
+  } else {
+    flow.style.display = "none";
+  }
+
+  const banner = document.getElementById("banner");
+  banner.style.display = state.pending_restart ? "flex" : "none";
+  document.getElementById("banner-text").textContent =
+    "设置已保存。正在运行的服务还在用旧设置，重启后生效。";
+}
+
+function renderServices() {
+  document.getElementById("services").innerHTML =
+    state.services.map(renderService).join("");
+}
+
+function renderService(s) {
+  const err = s.state === "error";
+  const dotCls = s.state === "running" ? "on"
+    : s.state === "error" ? "" : s.state === "idle" ? "idle" : "warn breath";
+  const where = s.location === "local" ? "本机" : esc(s.location || "?");
+  const port = s.state === "running" ? ` :${s.port}` : "";
+  const dur = s.state === "running" || s.state === "starting"
+    ? `${STATE_TEXT[s.state]} ${fmtDur(s.since, state.now_mono)}` : "";
+
+  let buttons = "";
+  if (s.state === "idle") {
+    buttons = `<button class="small" onclick="svc('start_service','${s.name}')">启动</button>`;
+  } else if (s.state === "error") {
+    buttons = `<button class="small" onclick="svc('start_service','${s.name}')">重试</button>
+               <button class="small" onclick="svc('kill_session','${s.name}')">关闭</button>`;
+  } else {
+    buttons = `<button class="small" onclick="svc('stop_service','${s.name}')">停止</button>
+               <button class="small" onclick="svc('restart_service','${s.name}')">重启</button>`;
+  }
+  buttons += `<button class="small" onclick="showLog('${s.name}')">日志</button>`;
+
+  let pane = "";
+  if (err && s.pane_tail && s.pane_tail.length) {
+    const all = expanded.has(s.name);
+    const lines = all ? s.pane_tail : s.pane_tail.slice(-40);
+    pane = `<div class="pane" id="pane-${s.name}">${esc(lines.join("\n"))}</div>
+      <div class="pane-foot">
+        <button class="small" onclick="toggleExpand('${s.name}')">
+          ${all ? "只看最后 40 行" : `展开全部 ${s.pane_tail.length} 行`}</button>
+        <button class="small" onclick="copyPane('${s.name}')">复制</button>
+        <span class="meta">这是 tmux 会话 ${esc(s.session)} 里的原始输出</span>
+      </div>`;
+  }
+
+  return `<div class="svc ${err ? "err" : ""}">
+    <div class="svc-head">
+      <span class="dot ${dotCls}"></span>
+      <span class="svc-name">${esc(s.label)}</span>
+      <span class="svc-where">${where}${port}</span>
+      <span class="svc-state ${err ? "err" : ""}">${err ? STATE_TEXT.error : dur || STATE_TEXT[s.state]}</span>
+      <span class="spacer"></span>${buttons}
+    </div>
+    ${s.message ? `<div class="svc-msg">${esc(s.message)}</div>` : ""}
+    ${pane}
+  </div>`;
+}
+
+function renderPolicy() {
+  const p = state.policy || {};
+  const dotCls = p.reachable ? "on" : "idle";
+  const model = p.model ? `<div class="svc-msg" style="color:#b6c2cf">${esc(p.model)}</div>` : "";
+  document.getElementById("policy-card").innerHTML = `
+    <div class="svc-head">
+      <span class="dot ${dotCls}"></span>
+      <span class="svc-name">推理</span>
+      <span class="svc-where">${esc(p.url || "未设置")}</span>
+      <span class="svc-state">${p.reachable ? "可用" : esc(p.message || "不可用")}</span>
+      <span class="spacer"></span>
+      <span class="meta">由「模型管理」启动</span>
+    </div>${model}`;
+}
+
+function renderSettings() {
+  const s = state.settings || {};
+  setInput("in-robot", "robot", s.RB_ROBOT_SSH);
+  setInput("in-policy", "policy", s.RB_POLICY_URL);
+
+  const ssh = (state.ssh || {}).robot;
+  const hint = document.getElementById("hint-robot");
+  const actions = document.getElementById("ssh-actions");
+  actions.innerHTML = "";
+  if (dirty.robot) { hint.textContent = "● 未保存"; hint.className = "hint warn"; }
+  else if (!ssh) { hint.textContent = ""; hint.className = "hint"; }
+  else if (ssh.status === "ok") { hint.textContent = "● 已授权 · 可连通"; hint.className = "hint ok"; }
+  else if (ssh.status === "auth_required") {
+    hint.textContent = "⚠ 需要授权"; hint.className = "hint warn";
+    actions.innerHTML = `<button class="small primary" onclick="askPassword()">授权</button>`;
+  } else if (ssh.status === "host_key_changed") {
+    hint.textContent = "⚠ 这个 IP 换过机器"; hint.className = "hint warn";
+    actions.innerHTML = `<button class="small" onclick="cmd({cmd:'forget_host_key',name:'robot'})">清除旧记录并重试</button>`;
+  } else { hint.textContent = "✕ " + (ssh.message || "连不上"); hint.className = "hint bad"; }
+
+  const p = state.policy || {};
+  const ph = document.getElementById("hint-policy");
+  if (dirty.policy) { ph.textContent = "● 未保存"; ph.className = "hint warn"; }
+  else {
+    ph.textContent = p.url ? (p.reachable ? "● 可用" : "✕ 不可用") : "";
+    ph.className = "hint " + (p.reachable ? "ok" : "bad");
+  }
+  document.getElementById("save-hint").textContent =
+    (dirty.robot || dirty.policy) ? "有未保存的修改" : "";
+
+  const errEl = document.getElementById("settings-error");
+  const notManaged = Object.entries(s)
+    .filter(([k, v]) => v && v.editable === false)
+    .map(([k, v]) => v.reason);
+  errEl.textContent = state.settings_error || notManaged.join("；");
+}
+
+function setInput(id, key, entry) {
+  const el = document.getElementById(id);
+  saved[key] = (entry && entry.value) || "";
+  el.disabled = !!(entry && entry.editable === false);
+  el.classList.toggle("dirty", dirty[key]);
+  // 正在输入、或改过还没保存 —— 轮询不许覆盖
+  if (document.activeElement === el || dirty[key]) return;
+  el.value = saved[key];
+}
+
+function renderAdvanced() {
+  const s = state.settings || {};
+  const lines = [];
+  for (const [k, v] of Object.entries(s)) {
+    if (k === "readonly" || k === "path") continue;
+    lines.push(`${k}=${v.value == null ? "(未设置)" : v.value}` +
+      (v.editable === false ? "   ← 手工配置，启动器不接管" : ""));
+  }
+  for (const [k, v] of Object.entries(s.readonly || {})) lines.push(`${k}=${v}   (只读)`);
+  lines.push("");
+  lines.push(`设置文件：${s.path || "?"}`);
+  lines.push("会话：" + state.services.map((x) => `${x.label}=${x.session}`).join("  "));
+  lines.push("启动器日志：logs/launcher/latest.log");
+  lines.push("服务日志：各机器上的 logs/robot_server/latest.log、logs/scheduler/latest.log");
+  lines.push("        worker 子进程：logs/robot_server-stream_worker/、-exec_worker/");
+  lines.push("手工启动（开发者兜底）：bash scripts/launch/x1pro_takeover.sh");
+  document.getElementById("advanced").textContent = lines.join("\n");
+}
+
+// -------------------------------------------------------------- 动作
+function openControl() {
+  window.open(document.getElementById("link-control").href, "_blank");
+}
+function startAll() { cmd({cmd: "start_all"}); }
+function stopAll() {
+  if (!confirm("停止全部服务？操作界面会断开。")) return;
+  cmd({cmd: "stop_all"}, "已全部停止");
+}
+function restartSystem() {
+  if (!confirm("重启全部服务使新设置生效？采集会中断。")) return;
+  (async () => {
+    await cmd({cmd: "stop_all"});
+    await cmd({cmd: "start_all"});
+  })();
+}
+function svc(action, name) {
+  if (action === "stop_service" && !confirm("停止这个服务？连着它的调度会断开。")) return;
+  cmd({cmd: action, name});
+}
+function toggleExpand(name) {
+  expanded.has(name) ? expanded.delete(name) : expanded.add(name);
+  render();
+}
+async function copyPane(name) {
+  const el = document.getElementById("pane-" + name);
+  try { await navigator.clipboard.writeText(el.textContent); toast("已复制", true); }
+  catch (e) { toast("复制失败，请手动选择"); }
+}
+
+async function saveSettings() {
+  const values = {
+    robot_ssh: document.getElementById("in-robot").value.trim(),
+    policy_url: document.getElementById("in-policy").value.trim(),
+  };
+  const resp = await cmd({cmd: "save_settings", values}, "设置已保存");
+  // 保存失败时保留输入（还是脏的），别把用户刚打的东西冲掉
+  if (resp && resp.status === "ok") {
+    dirty.robot = dirty.policy = false;
+    testSsh();
+  }
+}
+function testSsh() {
+  cmd({cmd: "test_ssh", name: "robot",
+       target: document.getElementById("in-robot").value.trim() || undefined});
+}
+function testPolicy() {
+  cmd({cmd: "test_policy",
+       url: document.getElementById("in-policy").value.trim() || undefined});
+}
+
+function askPassword() {
+  const target = document.getElementById("in-robot").value.trim();
+  showModal("给从臂机授权", `输入 ${target} 的登录密码。密码只用来把启动器的密钥装到那台机器上，不会被保存。`,
+    async (password) => {
+      if (!password) return toast("要填密码");
+      closeModal();
+      toast("正在授权…", true);
+      await cmd({cmd: "authorize_ssh", name: "robot", target, password}, "授权成功");
+    });
+}
+
+function showModal(title, body, onOk) {
+  document.getElementById("modal-title").textContent = title;
+  document.getElementById("modal-body").textContent = body;
+  const input = document.getElementById("modal-input");
+  input.value = "";
+  document.getElementById("modal").style.display = "flex";
+  input.focus();
+  const ok = document.getElementById("modal-ok");
+  ok.onclick = () => onOk(input.value);
+  input.onkeydown = (e) => { if (e.key === "Enter") onOk(input.value); };
+}
+function closeModal() {
+  document.getElementById("modal").style.display = "none";
+  document.getElementById("modal-input").value = "";
+}
+
+async function showLog(target) {
+  const resp = await call({cmd: "get_log", target, lines: 200});
+  if (!resp || resp.status !== "ok") return toast((resp && resp.message) || "取日志失败");
+  const w = window.open("", "_blank");
+  w.document.title = `${target} 日志`;
+  w.document.body.style.cssText =
+    "background:#0d1014;color:#b6c2cf;font:12.5px ui-monospace,Consolas,monospace;" +
+    "white-space:pre-wrap;padding:12px;margin:0";
+  w.document.body.textContent = (resp.lines || []).join("\n") || "(空)";
+}
+
+// 改过就标脏，直到保存成功为止轮询都不覆盖（点一下别处不该丢掉输入）
+for (const [id, key] of [["in-robot", "robot"], ["in-policy", "policy"]]) {
+  const el = document.getElementById(id);
+  el.addEventListener("input", () => {
+    dirty[key] = el.value.trim() !== saved[key];
+    el.classList.toggle("dirty", dirty[key]);
+  });
+  el.addEventListener("keydown", (e) => { if (e.key === "Enter") saveSettings(); });
+}
+document.getElementById("modal").addEventListener("click", (e) => {
+  if (e.target.id === "modal") closeModal();
+});
+
+connect();
+</script>
+</body>
+</html>

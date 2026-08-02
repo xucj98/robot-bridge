@@ -1,0 +1,25 @@
+# systemd user unit for the launcher (autostart on boot).
+#
+# Installed by scripts/deployment/launcher.sh — don't copy it by hand,
+# that script also handles linger, the residual-state check and the
+# post-install verification.
+#
+# `bash -l` reloads ~/.profile so RB_* vars are picked up on every
+# (re)start.  Unlike rb-policy-manager, stopping or restarting this unit
+# does NOT stop the services it launched: master/robot/scheduler live in
+# their own tmux sessions, outside this unit's control group.
+# See docs/design/launcher.md.
+
+[Unit]
+Description=robot-bridge launcher
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/robot-bridge
+ExecStart=/bin/bash -lc 'exec "${RB_PY:-$HOME/Projects/sdk_robot/.venv/bin/python}" scripts/run_launcher.py --config configs/launcher.yaml'
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

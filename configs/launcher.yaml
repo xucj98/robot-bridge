@@ -1,0 +1,10 @@
+# Launcher —— 只有一个任务参数。
+#
+# 机器拓扑（从臂机地址、推理服务地址）不在这里：它们是 ~/.robot_bridge_env.sh
+# 里的机器级设置，由页面读写（设计见 docs/design/launcher.md §2）。
+#
+# 其余常量都定死，与 policy manager 一致：停止阶梯 5s/5s、端口探活间隔 1s、
+# tmux 会话查询间隔 5s、pane 尾部 200 行。
+
+# 起一个 server 多久没就绪就判失败（端口开始监听即就绪）
+ready_timeout_s: 30
