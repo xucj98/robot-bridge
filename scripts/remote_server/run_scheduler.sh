@@ -16,6 +16,9 @@
 #
 # Env vars (locally, for SSH):
 #   RB_SCHEDULER_SSH  — SSH target (required, e.g. xr@192.168.31.118)
+#   RB_SSH_OPTS       — extra ssh options, space separated (the launcher
+#                       passes -i/IdentitiesOnly so its own key is used)
+#   RB_TMUX_DETACHED  — see _tmux_run.sh (launcher uses it; unset = as before)
 #
 # Usage:
 #   bash run_scheduler.sh [config_path]
@@ -31,5 +34,13 @@ CONFIG=${1:-configs/scheduler/openpi_takeover.yaml}
 # keyboard shortcuts work inside the tmux pane as before.
 # The control web UI is enabled here (interactive deployment entry
 # point); port from the target machine's RB_CONTROL_PORT, default 8088.
-exec ssh -t "$RB_SCHEDULER_SSH" \
-    "bash -lc 'cd \${RB_REPO:-\$HOME/Projects/robot-bridge} && exec bash scripts/remote_server/_tmux_run.sh rb_scheduler \${RB_PY:-\$HOME/Projects/sdk_robot/.venv/bin/python} scripts/run_scheduler.py --config $CONFIG --policy-url $RB_POLICY_URL --robot-url $RB_ROBOT_URL --master-url $RB_MASTER_URL --control-port \${RB_CONTROL_PORT:-8088}'"
+# Only ask for a tty when we have one: the launcher is a daemon, and the
+# tmux session brings its own pty.
+tty_opt=()
+[ -t 0 ] && tty_opt=(-t)
+
+# RB_TMUX_DETACHED has to be spelled into the remote command — ssh does
+# not forward environment variables.
+# shellcheck disable=SC2086  # RB_SSH_OPTS is a list of options on purpose
+exec ssh "${tty_opt[@]}" ${RB_SSH_OPTS:-} "$RB_SCHEDULER_SSH" \
+    "bash -lc 'cd \${RB_REPO:-\$HOME/Projects/robot-bridge} && export RB_TMUX_DETACHED=${RB_TMUX_DETACHED:-}; exec bash scripts/remote_server/_tmux_run.sh rb_scheduler \${RB_PY:-\$HOME/Projects/sdk_robot/.venv/bin/python} scripts/run_scheduler.py --config $CONFIG --policy-url $RB_POLICY_URL --robot-url $RB_ROBOT_URL --master-url $RB_MASTER_URL --control-port \${RB_CONTROL_PORT:-8088}'"
