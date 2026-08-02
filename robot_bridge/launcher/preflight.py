@@ -167,8 +167,29 @@ def check_sessions() -> Report:
 
 
 def check_port(port: int) -> Report:
+    """端口被占 —— 但**被启动器自己占着是正常升级路径**，不是残留。
+
+    这个脚本既装新机器也升级老机器，所以"上一次自己装的东西"一律只报告：
+    unit 已存在、linger 已开、rb_* 会话在跑，都是这个道理。端口同理——
+    拦住一台正在正常运行的机器去升级它自己，是没道理的。
+    """
     report = Report()
-    if _port_listening(port):
+    pids = _listening_pids(port)
+    if not pids:
+        return report
+
+    main_pid = _unit_main_pid()
+    if main_pid and main_pid in pids:
+        report.add("note", f"启动器正在运行（:{port}，pid {main_pid}），这次会重启它")
+        return report
+
+    ours = [pid for pid in pids if _is_launcher_process(pid)]
+    if ours:
+        report.add("blocker",
+                   f"端口 {port} 被一个不受 systemd 管的启动器占着"
+                   f"（pid {'、'.join(str(p) for p in ours)}）",
+                   fix="多半是有人手工跑了 run_launcher.py：先停掉它再来")
+    else:
         report.add("blocker", f"端口 {port} 已被别的进程监听，启动器起不来",
                    fix=f"腾出这个端口，或用 --port 换一个（ss -ltnp | grep {port}）")
     return report
@@ -263,14 +284,52 @@ def _linger_enabled() -> bool:
     return "Linger=yes" in proc.stdout
 
 
-def _port_listening(port: int) -> bool:
+def _listening_pids(port: int) -> List[int]:
+    """在 ``port`` 上监听的进程 pid（``ss -ltnp`` 只对自己的进程给 pid，够用）。
+
+    端口被占但拿不到 pid（别的用户的进程）时返回 ``[-1]``——占着就是占着，
+    调用方按"别人的进程"处理。
+    """
     try:
-        proc = subprocess.run(["ss", "-ltn"], capture_output=True, text=True,
+        proc = subprocess.run(["ss", "-ltnp"], capture_output=True, text=True,
                               timeout=10)
     except (OSError, subprocess.SubprocessError):
+        return []
+    return parse_listening_pids(proc.stdout, port)
+
+
+def parse_listening_pids(ss_output: str, port: int) -> List[int]:
+    pids: List[int] = []
+    for line in ss_output.splitlines()[1:]:
+        if not re.search(rf"[:.]{port}\s", line):
+            continue
+        found = re.findall(r"pid=(\d+)", line)
+        if found:
+            pids.extend(int(p) for p in found)
+        else:
+            pids.append(-1)
+    return pids
+
+
+def _unit_main_pid() -> Optional[int]:
+    try:
+        proc = subprocess.run(
+            ["systemctl", "--user", "show", UNIT_NAME, "--property=MainPID",
+             "--value"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = (proc.stdout or "").strip()
+    return int(value) if value.isdigit() and value != "0" else None
+
+
+def _is_launcher_process(pid: int) -> bool:
+    if pid < 0:
         return False
-    return any(re.search(rf"[:.]{port}\s", line) for line in
-               proc.stdout.splitlines()[1:])
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
+    except OSError:
+        return False
+    return ENTRY in cmdline
 
 
 def main() -> int:

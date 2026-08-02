@@ -31,7 +31,9 @@ def no_host_probing(monkeypatch):
     """体检默认不去碰真机器上的 tmux / crontab / ss / loginctl。"""
     monkeypatch.setattr(pf, "_tmux_sessions", lambda: set())
     monkeypatch.setattr(pf, "_crontab_lines", lambda: iter(()))
-    monkeypatch.setattr(pf, "_port_listening", lambda port: False)
+    monkeypatch.setattr(pf, "_listening_pids", lambda port: [])
+    monkeypatch.setattr(pf, "_unit_main_pid", lambda: None)
+    monkeypatch.setattr(pf, "_is_launcher_process", lambda pid: False)
     monkeypatch.setattr(pf, "_linger_enabled", lambda: False)
 
 
@@ -155,12 +157,46 @@ def test_crontab_reboot(home, monkeypatch):
 # ----------------------------------------------------------------------
 # 端口与会话
 # ----------------------------------------------------------------------
-def test_port_taken(home, monkeypatch):
-    monkeypatch.setattr(pf, "_port_listening", lambda port: port == 8200)
+def test_port_taken_by_a_foreign_process(home, monkeypatch):
+    monkeypatch.setattr(pf, "_listening_pids",
+                        lambda port: [4321] if port == 8200 else [])
     code, text = pf.run(home, 8200)
     assert code == pf.CONFLICT and "8200" in text
     # 换端口就过了（不是写死 8200）
     assert pf.run(home, 8201)[0] == pf.OK
+
+
+def test_port_taken_by_our_own_running_launcher_is_the_upgrade_path(home,
+                                                                    monkeypatch):
+    """回归：这个脚本也负责升级老机器，端口被启动器自己占着是常态，不能拦。"""
+    monkeypatch.setattr(pf, "_listening_pids",
+                        lambda port: [163827] if port == 8200 else [])
+    monkeypatch.setattr(pf, "_unit_main_pid", lambda: 163827)
+    code, text = pf.run(home, 8200)
+    assert code == pf.OK
+    assert "这次会重启它" in text
+
+
+def test_port_taken_by_a_hand_started_launcher_is_blocked(home, monkeypatch):
+    """手工跑的 run_launcher.py 占着端口 —— systemd 那份会 bind 失败，要拦。"""
+    monkeypatch.setattr(pf, "_listening_pids",
+                        lambda port: [999] if port == 8200 else [])
+    monkeypatch.setattr(pf, "_unit_main_pid", lambda: None)
+    monkeypatch.setattr(pf, "_is_launcher_process", lambda pid: pid == 999)
+    code, text = pf.run(home, 8200)
+    assert code == pf.CONFLICT
+    assert "手工跑了" in text
+
+
+def test_parse_listening_pids():
+    out = ("State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process\n"
+           "LISTEN 0      128          0.0.0.0:8200       0.0.0.0:*     "
+           'users:(("python",pid=163827,fd=8))\n'
+           "LISTEN 0      128          0.0.0.0:22         0.0.0.0:*     \n"
+           "LISTEN 0      4096         0.0.0.0:9948       0.0.0.0:*     \n")
+    assert pf.parse_listening_pids(out, 8200) == [163827]
+    assert pf.parse_listening_pids(out, 9948) == [-1]   # 占着但看不到 pid
+    assert pf.parse_listening_pids(out, 8201) == []
 
 
 def test_running_sessions_are_reported_not_blocked(home, monkeypatch):

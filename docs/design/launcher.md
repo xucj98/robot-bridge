@@ -450,6 +450,11 @@ WantedBy=default.target
 `launcher/preflight.py`（纯函数 + `__main__`，用
 `"$RB_PY" -m robot_bridge.launcher.preflight` 在目标机上跑），可喂 fixture 测试。
 
+**判据只有一条：拦"别人的东西"，自己上一次装的一律当正常升级。** 这个脚本既装
+新机器也升级老机器（代码升级就是重跑它），所以 unit 已存在、linger 已开、
+`rb_*` 会话在跑、**8200 被启动器自己占着**，全都只报告不拦——拦住一台正常运行的
+机器去升级它自己是没道理的（真机上就这么拦过一次）。
+
 | 残留物 | 怎么查 | 怎么处理 |
 |--------|--------|---------|
 | 上次装的 unit | `~/.config/systemd/user/rb-launcher.service` | 覆盖 + restart（正常路径） |
@@ -457,7 +462,9 @@ WantedBy=default.target
 | 正在跑的 `rb_*` 会话 | `tmux ls` | 只报告——重装不影响，启动器起来后接管 |
 | 改了名字的自启 unit | 扫 `~/.config/systemd/user/*.service` 与 `/etc/systemd/system/*.service` 里 `ExecStart` 含 `run_launcher.py` 的（排除正规那一个） | 拒绝（exit 11）：两个自启抢同一端口，第二个 bind 失败 |
 | 其他自启旁路 | `~/.config/autostart/*.desktop`、`crontab -l` 的 `@reboot`、`/etc/rc.local`、`~/.bashrc`/`~/.profile` 里含 `run_launcher.py` 的行 | 同上 |
-| 端口被别的进程监听 | `ss -ltn`，按本次生效端口查 | 拒绝（exit 11） |
+| 端口被启动器自己占着 | `ss -ltnp` 的 pid == unit 的 `MainPID` | 只报告——正常升级路径 |
+| 端口被手工起的启动器占着 | pid 的 cmdline 含 `run_launcher.py`，但不是 unit 的 | 拒绝（exit 11）：systemd 那份会 bind 失败 |
+| 端口被别的进程监听 | `ss -ltnp`，按本次生效端口查 | 拒绝（exit 11） |
 
 退出码：0 干净 / 1 前置缺失 / 11 有冲突自启或端口被占。
 
