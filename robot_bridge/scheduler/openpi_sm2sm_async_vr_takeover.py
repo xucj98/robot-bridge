@@ -152,24 +152,15 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler, VrArmMapper
         self._prev_buttons[RECORD_BUTTON] = pressed
 
     def _set_pending(self, mode: str):
-        # Deferred transition (照主从臂版 openpi_takeover.py:144-155): 只设
-        # _pending_mode + _step_event.set(), 不立即切. run 主循环在 iteration
-        # boundary 顶部检查 pending → _transition_to; _chunk_invalidated 在
-        # build_act_request 里因 pending != "autonomous" drop 正在算的 chunk.
-        # 这跟 autonomous 分支用继承的 _loop_step (含 chunk invalidate) 配套:
-        # 切走时 chunk 干净 drop, 不会发到新模式. 代价: ~一轮推理 (<100ms)
-        # 延迟, 但换来安全 (chunk 不错乱) + autonomous 流畅 (_loop_step 的
-        # wait_condition 重叠推理/执行).
-        if mode not in BUTTON_MODES.values():
-            return
-        if self._pending_mode == mode or (self._pending_mode is None and self._mode == mode):
-            return
-        self._pending_mode = mode
-        logger.info("Pending mode switch: %s → %s (takes effect at next iteration)",
-                    self._mode, mode)
-        # Release a chunk waiting at the single-step gate so it gets dropped
-        # and the loop reaches the transition point.
-        self._step_event.set()
+        if self._pending_mode != mode:
+            self._pending_mode = mode
+            logger.info("Pending mode: %s → %s (next iteration)", self._mode, mode)
+            # Immediate transition: don't wait for the next iteration boundary.
+            # This lets the operator cut off a long autonomous_step (policy
+            # inference can take 50-100ms) the instant a button is pressed.
+            if self._pending_mode != self._mode:
+                self._transition_to(self._pending_mode)
+                self._pending_mode = None
 
     # ------------------------------------------------------------------
     # Mode transitions
@@ -185,23 +176,10 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler, VrArmMapper
             self._drain_action_queue()
             t_drain_end = time.time()
             logger.info("[latency] _drain_action_queue took %.4fs", t_drain_end - t_drain_start)
-            # 清 vr_teleop 的 hold/滤波/prev 状态, 避免 hold 到旧 _hold_pos
-            # (跟当前位姿差远) 跳变抖动. 清后 vr_teleop hold 用 cur_pos (实际当前),
-            # 重新握 grip 激活时捕获新 ref, 干净切换.
-            for s in _ARM_SIDES:
-                self._hold_pos[s] = None
-                self._hold_rot[s] = None
-                self._prev_target_pos[s] = None
-                self._prev_target_rot[s] = None
-                self._one_euro_pos[s] = None
-                self._one_euro_rot[s] = None
-                self._active[s] = False
         self._mode = mode
         if mode == "autonomous":
-            # 轻量启动 (照主从臂版 _enter_autonomous): _auto_starting +
-            # _step_event.set() 立即触发 (go signal, no pause), 保留 phase
-            # — 不调 init_state() (全量重置 policy_hz/action_horizon/等, 慢且丢运行时状态)
-            self._enter_autonomous()
+            self.init_state()  # reset async state (_first_iter=True, etc.)
+            self._single_step = False  # VR takeover: no single-step pause
         t_end = time.time()
         logger.info("[latency] _transition_to done at %.6f (total %.4fs)", t_end, t_end - t_start)
         logger.info("Mode: %s → %s", old, mode)
@@ -334,6 +312,39 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler, VrArmMapper
         except Exception:
             logger.exception("execute failed in teleop")
 
+    def _autonomous_step(self) -> bool:
+        """One async policy iteration (mirrors the parent loop body)."""
+        # Skip if policy server is not connected (lazy connect not yet
+        # established).  Avoids a 30s blocking timeout on every iteration
+        # when no policy server is available — the operator can still
+        # press B/Y to switch modes immediately.
+        if self._policy_client._ws is None:
+            logger.warning("Policy server not connected, autonomous step skipped")
+            time.sleep(0.01)
+            return False
+        obs_req = self.build_obs_request()
+        resp = self._robot_client.call(obs_req)
+        if resp.get("status") != "ok":
+            logger.error("get_obs failed: %s", resp)
+            time.sleep(0.1)
+            return False
+        robot_obs = resp["obs"]
+
+        policy_obs = self.build_policy_obs(robot_obs)
+        policy_result = self._policy_client.call({"cmd": "infer", **policy_obs})
+        if policy_result.get("status") != "ok":
+            logger.error("Policy inference failed: %s", policy_result.get("message", policy_result))
+            time.sleep(0.1)
+            return False
+
+        act_req = self.build_act_request(policy_result, robot_obs)
+        resp = self._robot_client.call(act_req)
+        if resp.get("status") != "ok":
+            logger.error("execute failed: %s", resp)
+            time.sleep(0.1)
+            return False
+        return True
+
     # ------------------------------------------------------------------
     # Main loop (overrides parent)
     # ------------------------------------------------------------------
@@ -358,28 +369,19 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler, VrArmMapper
                 if vr_live:
                     self._check_buttons(vr)
 
-                # 2. Process pending mode transition at iteration boundary
-                # (照主从臂 openpi_takeover.py:351-355: snapshot pending to
-                # minimize the window for losing a concurrent button press).
-                # 活跃前提: _set_pending 改 deferred (只设 pending + _step_event.set).
-                pending = self._pending_mode
-                if pending is not None:
+                # 2. Process pending mode transition (iteration boundary)
+                if self._pending_mode is not None and self._pending_mode != self._mode:
+                    self._transition_to(self._pending_mode)
                     self._pending_mode = None
-                    if pending != self._mode:
-                        self._transition_to(pending)
 
                 # 3. Branch by mode
                 if self._mode == "autonomous":
-                    # 照主从臂 openpi_takeover.py:365: 用继承的 _loop_step
-                    # (base.py:477) — 自动 retry/skip/stop + cmd:infer +
-                    # wait_condition 重叠推理/执行 + _chunk_invalidated drop +
-                    # _step_event.wait single-step gate. 删掉手搓 _autonomous_step.
-                    if not self._loop_step():
-                        break
-                    iteration += 1
-                    if self._debug_iterations > 0 and iteration >= self._debug_iterations:
-                        logger.info("Reached %d iterations, stopping.", iteration)
-                        break
+                    ok = self._autonomous_step()
+                    if ok:
+                        iteration += 1
+                        if self._debug_iterations > 0 and iteration >= self._debug_iterations:
+                            logger.info("Reached %d iterations, stopping.", iteration)
+                            break
                 elif self._mode == "vr_teleop":
                     if vr_live:
                         self._vr_teleop_step(vr)
@@ -403,25 +405,12 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler, VrArmMapper
             self._vr.close()
             self._robot_client.close()
             self._policy_client.close()
-            self._udp.close()
             logger.info("Scheduler stopped.")
-
-    def _shutdown(self):
-        """Override parent's _shutdown — VR takeover has no physical master,
-        so skip all master_client calls that would try to connect to the
-        placeholder ws://localhost:0 and hang for 30s."""
-        if self._keyboard is not None:
-            self._keyboard.stop()
-        self._vr.close()
-        self._robot_client.close()
-        self._policy_client.close()
-        self._udp.close()
-        logger.info("VR takeover scheduler stopped (master skipped).")
 
 
 def main():
     p = argparse.ArgumentParser(description="VR takeover scheduler (autonomous ↔ VR-teleop)")
-    p.add_argument("--policy-url", default="ws://172.16.12.22:8946", help="Policy server URL")
+    p.add_argument("--policy-url", default="ws://192.168.31.51:8946", help="Policy server URL")
     p.add_argument("--robot-url", default="ws://localhost:9946", help="Slave robot server URL")
     p.add_argument("--vr-url", default="ws://localhost:9100", help="VR server URL")
     p.add_argument("--scale", type=float, default=1.0, help="PICO->robot position scale")
