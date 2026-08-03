@@ -1,0 +1,29 @@
+# UMI (XRZero-G0) pick_and_place scheduler config.
+#
+# Trained checkpoint: pi05_umi_pick_place (config cwy-dev).
+#   - state: 12D rot6d relative to demo_start (no master/history/phase)
+#   - action: (H,14) relative pos+rotvec+gripper (UmiOutputs slices 32->14)
+#   - scheduler composes T_target = T_current @ Δ and feeds controller.
+#
+# Usage:
+#   python scripts/run_scheduler.py \
+#     --config configs/scheduler/umi.yaml \
+#     --policy-url ws://<policy-server>:8000 \
+#     --robot-url ws://<robot-server>:9000
+#
+# Keyboard: r=record  s=single-step(Enter=next)  h=homing(re-anchor)  [/]=latency
+
+scheduler: umi
+params:
+  # latency_step: pipeline latency in policy steps (0 = synchronous).
+  #   Adjustable at runtime with [ / ].
+  latency_step: 4
+  # move_steps: predicted steps executed per inference (open-loop chunk).
+  #   Set to 1 for receding-horizon (re-infer every step, slower but tighter).
+  move_steps: 10
+  control_hz: 100.0
+  prompt: "pick and place"
+  image_format:
+    encoding: jpeg
+    quality: 90
+  # debug_iterations: 0  # set >0 to stop after N iterations

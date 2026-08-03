@@ -69,6 +69,13 @@ def main():
             master_url=args.master_url,
             **params,
         )
+    elif scheduler_name == "umi":
+        from robot_bridge.scheduler.umi import UmiScheduler
+        scheduler = UmiScheduler(
+            policy_url=args.policy_url,
+            robot_url=args.robot_url,
+            **params,
+        )
     else:
         print(f"Unknown scheduler: {scheduler_name}", file=sys.stderr)
         sys.exit(1)
