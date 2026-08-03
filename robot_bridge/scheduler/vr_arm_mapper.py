@@ -214,9 +214,9 @@ class VrArmMapper:
         self._flip_x = False
         self._flip_y = False
         self._flip_z = False
-        self._flip_roll = False
+        self._flip_roll = True    # J4 reversed
         self._flip_pitch = False
-        self._flip_yaw = False
+        self._flip_yaw = True     # J6 reversed
         self._dbg = 0
         self._vr_lost = False
 
