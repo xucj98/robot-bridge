@@ -208,6 +208,15 @@ class VrArmMapper:
         self._prev_target_omega = {s: np.zeros(3, dtype=float) for s in _ARM_SIDES}
         self._hold_pos = {s: None for s in _ARM_SIDES}
         self._hold_rot = {s: None for s in _ARM_SIDES}
+        # Per-axis direction flips (keyboard 1-6).
+        # 1=X(left/right) 2=Y(fwd/back) 3=Z(up/down)
+        # 4=roll 5=pitch 6=yaw
+        self._flip_x = False
+        self._flip_y = False
+        self._flip_z = False
+        self._flip_roll = False
+        self._flip_pitch = False
+        self._flip_yaw = False
         self._dbg = 0
         self._vr_lost = False
 
@@ -267,6 +276,21 @@ class VrArmMapper:
             for s in _ARM_SIDES:
                 self._recenter_requested[s] = True
         logger.warning("Z flip (up/down) -> %s", "ON" if self._flip_z else "off")
+
+    def _toggle_flip_roll(self):
+        with self._lock:
+            self._flip_roll = not getattr(self, '_flip_roll', False)
+        logger.warning("Roll flip -> %s", "ON" if self._flip_roll else "off")
+
+    def _toggle_flip_pitch(self):
+        with self._lock:
+            self._flip_pitch = not getattr(self, '_flip_pitch', False)
+        logger.warning("Pitch flip -> %s", "ON" if self._flip_pitch else "off")
+
+    def _toggle_flip_yaw(self):
+        with self._lock:
+            self._flip_yaw = not getattr(self, '_flip_yaw', False)
+        logger.warning("Yaw flip -> %s", "ON" if self._flip_yaw else "off")
 
     def _toggle_flip(self):
         """Flip X+Y together (shortcut for 180° rotation around Z)."""
@@ -329,6 +353,14 @@ class VrArmMapper:
             ctrl_pos, ctrl_rot = self._vr_controller_world(vr, side)
             delta_pos = (ctrl_pos - self._ref_ctrl_pos[side]) * self._scale
             delta_rotvec = _controller_local_rotvec(self._ref_ctrl_rot[side], ctrl_rot)
+
+            # Per-axis rotation flips (keyboard 4=roll 5=pitch 6=yaw).
+            if getattr(self, '_flip_roll', False):
+                delta_rotvec[0] = -delta_rotvec[0]
+            if getattr(self, '_flip_pitch', False):
+                delta_rotvec[1] = -delta_rotvec[1]
+            if getattr(self, '_flip_yaw', False):
+                delta_rotvec[2] = -delta_rotvec[2]
 
             delta_pos = _apply_deadzone(delta_pos, POS_DEAD_ZONE)
 

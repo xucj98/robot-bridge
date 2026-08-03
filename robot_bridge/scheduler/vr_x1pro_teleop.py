@@ -273,10 +273,13 @@ class VrX1ProTeleop(VrArmMapper):
         self._keyboard.register("r", self._toggle_recording)
         self._keyboard.register("h", self._homing)
         self._keyboard.register("c", self._request_recenter)
-        self._keyboard.register("f", self._toggle_flip)       # flip X+Y (180°)
-        self._keyboard.register("x", self._toggle_flip_x)   # flip left/right
-        self._keyboard.register("y", self._toggle_flip_y)   # flip forward/back
-        self._keyboard.register("z", self._toggle_flip_z)   # flip up/down
+        self._keyboard.register("1", self._toggle_flip_x)      # flip left/right
+        self._keyboard.register("2", self._toggle_flip_y)      # flip forward/back
+        self._keyboard.register("3", self._toggle_flip_z)      # flip up/down
+        self._keyboard.register("4", self._toggle_flip_roll)   # flip roll
+        self._keyboard.register("5", self._toggle_flip_pitch)  # flip pitch
+        self._keyboard.register("6", self._toggle_flip_yaw)    # flip yaw
+        self._keyboard.register("f", self._toggle_flip)        # flip X+Y (180°)
         self._keyboard.start()
         logger.info("Keyboard: r=toggle recording  h=homing  c=recenter  f=flip X/Y direction")
 
