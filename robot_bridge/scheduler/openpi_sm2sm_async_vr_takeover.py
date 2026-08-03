@@ -403,7 +403,20 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler, VrArmMapper
             self._vr.close()
             self._robot_client.close()
             self._policy_client.close()
+            self._udp.close()
             logger.info("Scheduler stopped.")
+
+    def _shutdown(self):
+        """Override parent's _shutdown — VR takeover has no physical master,
+        so skip all master_client calls that would try to connect to the
+        placeholder ws://localhost:0 and hang for 30s."""
+        if self._keyboard is not None:
+            self._keyboard.stop()
+        self._vr.close()
+        self._robot_client.close()
+        self._policy_client.close()
+        self._udp.close()
+        logger.info("VR takeover scheduler stopped (master skipped).")
 
 
 def main():
