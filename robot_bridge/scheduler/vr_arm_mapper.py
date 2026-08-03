@@ -8,6 +8,7 @@ and limiting are maintained in one place.
 
 import logging
 import math
+import threading
 from typing import Any, Dict, Tuple
 
 import numpy as np
@@ -232,11 +233,21 @@ class VrArmMapper:
         pos_w = R_HEADSET_TO_WORLD.apply(pos)
         rot_w = R_HEADSET_TO_WORLD * rot * R_HEADSET_TO_WORLD.inv()
         if getattr(self, '_flip_xy', False):
-            # 平移前后+左右反, J4/J6 旋转反, 上下对 → 翻 X/Y (平移+旋转),
-            # Z 不翻 (上下/某旋转轴对). diag(-1,-1,1) = Rz(180).
             pos_w = self._FLIP_XY.apply(pos_w)
             rot_w = self._FLIP_XY * rot_w * self._FLIP_XY.inv()
         return pos_w, rot_w
+
+    def _request_recenter(self):
+        with self._lock:
+            for s in _ARM_SIDES:
+                self._recenter_requested[s] = True
+
+    def _toggle_flip(self):
+        with self._lock:
+            self._flip_xy = not self._flip_xy
+            for s in _ARM_SIDES:
+                self._recenter_requested[s] = True
+        logger.warning("Direction X/Y flip -> %s", "ON" if self._flip_xy else "off")
 
     def _update_arm(self, vr: Dict[str, Any], slave_row: np.ndarray, side: str) -> np.ndarray:
         offset = 0 if side == "left" else 7
