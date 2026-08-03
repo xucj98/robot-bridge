@@ -160,17 +160,11 @@ class UmiScheduler(SchedulerBase):
         cli_overrides=frozenset(),
         **kwargs,
     ):
-        # NOTE: this scheduler targets the older SchedulerBase on the
-        # deployment host (no control_hz/initial_phase/single_step kwargs).
-        super().__init__(
-            policy_url=policy_url,
-            robot_url=robot_url,
-            debug_iterations=debug_iterations,
-            control_port=control_port,
-            cli_overrides=cli_overrides,
-        )
         if latency_step < 0:
             raise ValueError(f"Invalid latency_step: {latency_step}")
+        # Defaults MUST be set BEFORE super().__init__(): the 147 SchedulerBase
+        # calls self.init_state() at the end of __init__, and init_state reads
+        # these attributes.
         self._latency_step = latency_step
         self._move_steps = move_steps
         self._control_hz = float(control_hz)
@@ -178,7 +172,6 @@ class UmiScheduler(SchedulerBase):
         self._single_step = single_step
         self._step_event = threading.Event()
 
-        # filled in init_state
         self._policy_hz: float = 10.0
         self._action_horizon: int = 10
         self._interpolate_factor: int = 10
@@ -188,6 +181,16 @@ class UmiScheduler(SchedulerBase):
         self._auto_starting = True
         self._iter_latency = self._latency_step
         self._image_format = image_format
+
+        # NOTE: this scheduler targets the older SchedulerBase on the
+        # deployment host (no control_hz/initial_phase/single_step kwargs).
+        super().__init__(
+            policy_url=policy_url,
+            robot_url=robot_url,
+            debug_iterations=debug_iterations,
+            control_port=control_port,
+            cli_overrides=cli_overrides,
+        )
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -244,8 +247,9 @@ class UmiScheduler(SchedulerBase):
         the controller for just the latest pose+gripper.
         """
         return {
-            "image_ts": {"face_view": [0.0], "left_wrist_view": [0.0], "right_wrist_view": [0.0]},
+            "cmd": "get_obs",
             "slave_state_ts": [0.0],   # single latest sample
+            "image_ts": [0.0],         # single latest frame per camera
         }
 
     def _slave_row_to_fields(self, row: np.ndarray) -> Dict[str, np.ndarray]:

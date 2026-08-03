@@ -214,9 +214,10 @@ class VrArmMapper:
         self._flip_x = False
         self._flip_y = False
         self._flip_z = False
-        self._flip_roll = True    # J4 reversed
-        self._flip_pitch = False
-        self._flip_yaw = True     # J6 reversed
+        self._flip_roll = True   # J4 reversed
+        self._flip_pitch = True  # J5 reversed
+        self._flip_yaw = False   # J6
+        self._lock = threading.Lock()
         self._dbg = 0
         self._vr_lost = False
 
@@ -242,13 +243,16 @@ class VrArmMapper:
         pos_w = R_HEADSET_TO_WORLD.apply(pos)
         rot_w = R_HEADSET_TO_WORLD * rot * R_HEADSET_TO_WORLD.inv()
         # Independent axis flips: x=left/right, y=forward/back, z=up/down
+        # Can't use Rot.from_matrix for flips — single-axis flip is a
+        # reflection (det<0), not a rotation.  Apply directly to position
+        # (negate) and rotation matrix (conjugate: flip @ R @ flip).
         fx = -1.0 if getattr(self, '_flip_x', False) else 1.0
         fy = -1.0 if getattr(self, '_flip_y', False) else 1.0
         fz = -1.0 if getattr(self, '_flip_z', False) else 1.0
         if fx != 1.0 or fy != 1.0 or fz != 1.0:
-            flip = Rot.from_matrix(np.diag([fx, fy, fz]))
-            pos_w = flip.apply(pos_w)
-            rot_w = flip * rot_w * flip.inv()
+            flip = np.diag([fx, fy, fz])
+            pos_w = pos_w * np.array([fx, fy, fz])
+            rot_w = Rot.from_matrix(flip @ rot_w.as_matrix() @ flip)
         return pos_w, rot_w
 
     def _request_recenter(self):
