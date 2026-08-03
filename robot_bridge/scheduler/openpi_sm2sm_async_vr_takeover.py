@@ -214,6 +214,8 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler, VrArmMapper
             self._ref_end_rot[s] = None
             self._ref_ctrl_pos[s] = None
             self._ref_ctrl_rot[s] = None
+            self._hold_pos[s] = None
+            self._hold_rot[s] = None
 
     # ------------------------------------------------------------------
     # Recording (override SchedulerBase to add [REC] confirmation logs)
@@ -356,6 +358,11 @@ class OpenPiSm2SmAsyncVrTakeoverScheduler(OpenPiSm2SmAsyncScheduler, VrArmMapper
         # Keyboard listener for homing (mode switching is via PICO buttons).
         self._keyboard = KeyboardListener()
         self._keyboard.register("h", self._homing)
+        self._keyboard.register("c", self._request_recenter)
+        self._keyboard.register("f", self._toggle_flip)       # flip X+Y (180°)
+        self._keyboard.register("x", self._toggle_flip_x)   # flip left/right
+        self._keyboard.register("y", self._toggle_flip_y)   # flip forward/back
+        self._keyboard.register("z", self._toggle_flip_z)   # flip up/down
         self._keyboard.start()
 
         try:
@@ -446,6 +453,7 @@ def main():
     print("  A button = autonomous   B button = vr_teleop")
     print("  Y button = idle         X button = toggle record")
     print("  (in vr_teleop: hold GRIP=arm follow, TRIGGER=gripper)")
+    print("  keyboard c= recenter  x=flip L/R  y=flip F/B  z=flip U/D  f=flip X+Y")
     print("  Ctrl+C = quit")
     print("=" * 60)
 

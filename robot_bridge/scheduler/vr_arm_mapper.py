@@ -232,9 +232,14 @@ class VrArmMapper:
         rot = Rot.from_quat(pose[3:7])
         pos_w = R_HEADSET_TO_WORLD.apply(pos)
         rot_w = R_HEADSET_TO_WORLD * rot * R_HEADSET_TO_WORLD.inv()
-        if getattr(self, '_flip_xy', False):
-            pos_w = self._FLIP_XY.apply(pos_w)
-            rot_w = self._FLIP_XY * rot_w * self._FLIP_XY.inv()
+        # Independent axis flips: x=left/right, y=forward/back, z=up/down
+        fx = -1.0 if getattr(self, '_flip_x', False) else 1.0
+        fy = -1.0 if getattr(self, '_flip_y', False) else 1.0
+        fz = -1.0 if getattr(self, '_flip_z', False) else 1.0
+        if fx != 1.0 or fy != 1.0 or fz != 1.0:
+            flip = Rot.from_matrix(np.diag([fx, fy, fz]))
+            pos_w = flip.apply(pos_w)
+            rot_w = flip * rot_w * flip.inv()
         return pos_w, rot_w
 
     def _request_recenter(self):
@@ -242,12 +247,35 @@ class VrArmMapper:
             for s in _ARM_SIDES:
                 self._recenter_requested[s] = True
 
-    def _toggle_flip(self):
+    def _toggle_flip_x(self):
         with self._lock:
-            self._flip_xy = not self._flip_xy
+            self._flip_x = not getattr(self, '_flip_x', False)
             for s in _ARM_SIDES:
                 self._recenter_requested[s] = True
-        logger.warning("Direction X/Y flip -> %s", "ON" if self._flip_xy else "off")
+        logger.warning("X flip (left/right) -> %s", "ON" if self._flip_x else "off")
+
+    def _toggle_flip_y(self):
+        with self._lock:
+            self._flip_y = not getattr(self, '_flip_y', False)
+            for s in _ARM_SIDES:
+                self._recenter_requested[s] = True
+        logger.warning("Y flip (forward/back) -> %s", "ON" if self._flip_y else "off")
+
+    def _toggle_flip_z(self):
+        with self._lock:
+            self._flip_z = not getattr(self, '_flip_z', False)
+            for s in _ARM_SIDES:
+                self._recenter_requested[s] = True
+        logger.warning("Z flip (up/down) -> %s", "ON" if self._flip_z else "off")
+
+    def _toggle_flip(self):
+        """Flip X+Y together (shortcut for 180° rotation around Z)."""
+        with self._lock:
+            self._flip_x = not getattr(self, '_flip_x', False)
+            self._flip_y = not getattr(self, '_flip_y', False)
+            for s in _ARM_SIDES:
+                self._recenter_requested[s] = True
+        logger.warning("X+Y flip -> x=%s y=%s", self._flip_x, self._flip_y)
 
     def _update_arm(self, vr: Dict[str, Any], slave_row: np.ndarray, side: str) -> np.ndarray:
         offset = 0 if side == "left" else 7

@@ -273,7 +273,10 @@ class VrX1ProTeleop(VrArmMapper):
         self._keyboard.register("r", self._toggle_recording)
         self._keyboard.register("h", self._homing)
         self._keyboard.register("c", self._request_recenter)
-        self._keyboard.register("f", self._toggle_flip)
+        self._keyboard.register("f", self._toggle_flip)       # flip X+Y (180°)
+        self._keyboard.register("x", self._toggle_flip_x)   # flip left/right
+        self._keyboard.register("y", self._toggle_flip_y)   # flip forward/back
+        self._keyboard.register("z", self._toggle_flip_z)   # flip up/down
         self._keyboard.start()
         logger.info("Keyboard: r=toggle recording  h=homing  c=recenter  f=flip X/Y direction")
 
@@ -497,7 +500,10 @@ def main():
     print("  AXIS click (hold L/R) -> pause (release to resume)")
     print("  X button              -> toggle recording (or keyboard r)")
     print("  keyboard c            -> recenter (absorb headset drift)")
-    print("  keyboard f            -> flip X/Y direction (if forward/left reversed)")
+    print("  keyboard x            -> flip left/right")
+    print("  keyboard y            -> flip forward/back")
+    print("  keyboard z            -> flip up/down")
+    print("  keyboard f            -> flip X+Y together (shortcut)")
     print("  Ctrl+C                -> stop")
     print("=" * 60)
 

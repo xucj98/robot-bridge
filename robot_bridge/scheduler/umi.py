@@ -146,40 +146,44 @@ class UmiScheduler(SchedulerBase):
 
     def __init__(
         self,
-        policy_backend,
-        robot_client,
+        policy_url: str,
+        robot_url: str,
         *,
         latency_step: int = 4,
         move_steps: int = 10,
         control_hz: float = 100.0,
         prompt: str = "pick and place",
-        initial_phase: float = 0.0,
         image_format: Optional[Dict[str, Any]] = None,
         single_step: bool = False,
+        debug_iterations: int = 0,
+        control_port: Optional[int] = None,
+        cli_overrides=frozenset(),
         **kwargs,
     ):
+        # NOTE: this scheduler targets the older SchedulerBase on the
+        # deployment host (no control_hz/initial_phase/single_step kwargs).
         super().__init__(
-            policy_backend,
-            robot_client,
-            control_hz=control_hz,
-            initial_phase=initial_phase,
-            image_format=image_format,
-            single_step=single_step,
-            **kwargs,
+            policy_url=policy_url,
+            robot_url=robot_url,
+            debug_iterations=debug_iterations,
+            control_port=control_port,
+            cli_overrides=cli_overrides,
         )
         if latency_step < 0:
             raise ValueError(f"Invalid latency_step: {latency_step}")
         self._latency_step = latency_step
         self._move_steps = move_steps
+        self._control_hz = float(control_hz)
         self._prompt_config = prompt
         self._single_step = single_step
         self._step_event = threading.Event()
 
+        # filled in init_state
         self._policy_hz: float = 10.0
         self._action_horizon: int = 10
         self._interpolate_factor: int = 10
         self._prompt: str = prompt
-        self._demo_start_left: Optional[np.ndarray] = None   # [pos3, rotvec3] (6,)
+        self._demo_start_left: Optional[np.ndarray] = None
         self._demo_start_right: Optional[np.ndarray] = None
         self._auto_starting = True
         self._iter_latency = self._latency_step
@@ -189,10 +193,13 @@ class UmiScheduler(SchedulerBase):
     # Lifecycle
     # ------------------------------------------------------------------
     def init_state(self):
-        self._policy_hz = float(self.resolve_param("policy_hz", self._policy_hz))
+        # policy_hz / action_horizon come from checkpoint metadata;
+        # resolve_image_format exists on this SchedulerBase version.
+        self._policy_hz = float(self._policy_meta.get("policy_hz", self._policy_hz))
         self._action_horizon = int(self._policy_meta.get("action_horizon", self._action_horizon))
         self._interpolate_factor = max(1, int(round(self._control_hz / self._policy_hz)))
-        self._image_format = self.resolve_image_format(self._image_format)
+        if hasattr(self, "resolve_image_format"):
+            self._image_format = self.resolve_image_format(self._image_format)
         self._prompt = self._prompt_config or (self._policy_meta.get("prompts") or [""])[0]
         logger.info(
             "UmiScheduler: latency_step=%d move_steps=%d horizon=%d "
