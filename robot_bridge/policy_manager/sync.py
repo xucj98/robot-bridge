@@ -4,10 +4,15 @@ Job state machine: ``queued → running → done | failed | cancelled``.
 Concurrency is a semaphore (default 2; the source caps each connection
 at ~10MB/s so two in flight saturate what the train server allows).
 
-The sidecar is written only after rsync (step + run-level scatter
-files) fully succeeded — any interruption leaves no sidecar, so a
-partially transferred step can never masquerade as complete.  Retrying
-a job resumes via ``rsync --partial``.
+Only the ``<step>/`` directory is pulled — the deployment unit and
+nothing else.  Files sitting next to it on the train server (wandb_id.txt,
+*.log, and 12G ``<run>.tar`` leftovers) are not mirrored: nothing here
+reads them, and pulling them once doubled a transfer.
+
+The sidecar is written only after rsync fully succeeded — any
+interruption leaves no sidecar, so a partially transferred step can
+never masquerade as complete.  Retrying a job resumes via
+``rsync --partial``.
 """
 
 import logging
@@ -173,11 +178,18 @@ class SyncManager:
             return
         transferred = int(m.group(1).replace(",", ""))
         percent = int(m.group(2))
-        job.rate_bps = float(m.group(3)) * _RATE_UNIT[m.group(4)]
         if job.size:
             job.progress = min(transferred / job.size, 1.0)
         else:
             job.progress = percent / 100.0
+        # Every time a file finishes, rsync repeats the line with an
+        # "(xfr#N, to-chk=…)" suffix — and on *that* line the time column
+        # holds the elapsed time, not an ETA (and the rate is the running
+        # average).  Reading it as an ETA is what made a finished sync
+        # claim "ETA 20m34s".  Only in-flight lines carry a real ETA.
+        if "xfr#" in line:
+            return
+        job.rate_bps = float(m.group(3)) * _RATE_UNIT[m.group(4)]
         h, mm, ss = m.group(5), m.group(6), m.group(7)
         parts = [int(h), int(mm)] + ([int(ss)] if ss else [])
         job.eta_s = float(sum(v * 60 ** (len(parts) - 1 - i) for i, v in enumerate(parts)))
@@ -200,18 +212,12 @@ class SyncManager:
                     argv += [f"--bwlimit={self._bwlimit_kbps}"]
                 rc = self._rsync(job, argv + [self._src(source, job.path) + "/",
                                               str(dst) + "/"], parse_progress=True)
-                if rc == 0:
-                    # run-level scatter files (wandb_id.txt, *.log — KB scale)
-                    run_rel = job.path.rsplit("/", 1)[0]
-                    rc = self._rsync(job, ["rsync", "-a", "--exclude=*/",
-                                           self._src(source, run_rel) + "/",
-                                           str(dst.parent) + "/"], parse_progress=False)
                 if job.id in self._cancelled:
                     job.state = "cancelled"
                 elif rc == 0:
                     store.write_sidecar(dst, source=f"{source.alias}:{source.root}",
                                         nbytes=job.size)
-                    job.progress, job.state = 1.0, "done"
+                    job.progress, job.eta_s, job.state = 1.0, 0.0, "done"
                 else:
                     job.state = "failed"
             except Exception as e:

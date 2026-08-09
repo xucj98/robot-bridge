@@ -26,13 +26,16 @@ def train_root(tmp_path):
     g1/run_a/20000   committed, with metadata
     g1/run_b/10000   committed, legacy (no metadata dir)
     g2/run_c/5000    NOT committed (mid-training)
-    plus run-level scatter files and a legacy .tar to be ignored.
+    plus run-level scatter files and legacy .tar files to be ignored —
+    both by the scanner and by the sync (run_a carries a .tar next to
+    its step dirs, which is what real train servers look like).
     """
     root = tmp_path / "train"
     run_a = root / "g1" / "run_a"
     make_step(run_a, "10000")
     make_step(run_a, "20000")
     (run_a / "wandb_id.txt").write_text("wb-123")
+    (run_a / "run_a.tar").write_bytes(b"tar" * 1024)
     make_step(root / "g1" / "run_b", "10000", legacy=True)
     (root / "g1" / "run_b.tar").parent.mkdir(parents=True, exist_ok=True)
     (root / "g1" / "run_b.tar").write_bytes(b"tar")

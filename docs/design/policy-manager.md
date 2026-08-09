@@ -50,13 +50,13 @@ Policy Manager 是运行在 **policy 机**（当前 jx-4090-2）上的独立常�
 /mnt/public3/xcj/openpi/checkpoints/          ← 训练服务器上的 root
   <group>/                                     e.g. table_clean_sm2sm
     <run_name>/                                e.g. table_clean_sop_..._bs96_steps40k
-      wandb_id.txt, *.log                      run 级散件
-      <step>/                                  e.g. 30000 —— 部署单元
+      wandb_id.txt, *.log                      run 级散件，不同步
+      <step>/                                  e.g. 30000 —— 部署单元，同步的唯一对象
         params/ …                              orbax 权重（占体积大头，~12G）
         assets/ …                              norm_stats
         metadata/train_config.yaml …           新 checkpoint 才有；旧的为 legacy
         _CHECKPOINT_METADATA                   orbax 提交标记 = 训练侧写完
-      <run_name>.tar                           历史手工产物，扫描时忽略
+      <run_name>.tar                           历史手工产物，扫描与同步都忽略
 ```
 
 ### policy 机本地镜像
@@ -215,9 +215,11 @@ rsync -a --partial --info=progress2 --no-inc-recursive \
 - `--info=progress2 --no-inc-recursive`：全量进度（总 %、速率），看护线程
   解析 stdout 更新 job 进度，经 status 推给页面；
 - `--partial`：中断保留已传部分，重试即续传；
-- rsync 退出 0 后：顺带用一条 `rsync -a --exclude='*/'` 同步 run 级散件
-  （wandb_id.txt 等 maxdepth 1 普通文件，KB 级），随后**写 sidecar**——
-  sidecar 是完整性的唯一判据，任何路径中断都不会产生"看似完整"的模型；
+- **只拉 `<step>/`**：run 级散件（wandb_id.txt、*.log）和 `<run>.tar` 一概
+  不镜像——没有任何代码读它们，而 tar 是 12G 级的：真机上撞过一次，step 传完
+  后又默默拉了 12G 的 tar，同步耗时翻倍且进度条停在 100%；
+- rsync 退出 0 后**写 sidecar**——sidecar 是完整性的唯一判据，任何路径
+  中断都不会产生"看似完整"的模型；
 - 取消 = terminate rsync 进程，job 进 cancelled，本地留 partial（无 sidecar，
   显示不完整）。
 

@@ -29,7 +29,7 @@ def wait_state(job, states, timeout=30.0):
         time.sleep(0.05)
 
 
-def test_sync_success_writes_sidecar_and_scatter(spec, source):
+def test_sync_pulls_step_only_and_writes_sidecar(spec, source):
     sm = SyncManager(max_concurrent=2)
     job = sm.submit(spec, source, "g1/run_a/10000", size=8192)
     wait_state(job, ("done", "failed"))
@@ -40,8 +40,10 @@ def test_sync_success_writes_sidecar_and_scatter(spec, source):
     dst = store.step_dir("local", "g1/run_a/10000")
     assert (dst / "params" / "weights.bin").read_bytes() == b"x" * 4096
     assert (dst / "metadata" / "train_config.yaml").exists()
-    # run-level scatter files came along
-    assert (dst.parent / "wandb_id.txt").read_text() == "wb-123"
+    # nothing outside <step>/ comes along — the run dir holds the step
+    # dir and its sidecar, not the train server's scatter files
+    assert not (dst.parent / "wandb_id.txt").exists()
+    assert {p.name for p in dst.parent.iterdir()} == {"10000", "10000.rb_sync.json"}
     # sidecar written only after full success
     meta = store.read_sidecar(dst)
     assert meta is not None and meta["bytes"] == 8192
@@ -106,7 +108,7 @@ def test_resync_complete_model_is_idempotent(spec, source):
 def test_progress_parsing():
     job = SyncJob(id=1, backend="b", host="h", path="p", size=1000_000_000)
     sm = SyncManager()
-    sm._update_progress(job, "    123,456,789  45%   10.23MB/s    0:01:23 (xfr#5, to-chk=3/10)")
+    sm._update_progress(job, "    123,456,789  45%   10.23MB/s    0:01:23")
     assert job.progress == pytest.approx(0.123456789)
     assert job.rate_bps == pytest.approx(10.23e6)
     assert job.eta_s == 83.0
@@ -115,3 +117,16 @@ def test_progress_parsing():
     sm._update_progress(job2, "  1,000  45%  512.00kB/s  1:02:03")
     assert job2.progress == 0.45
     assert job2.eta_s == 3723.0
+
+
+def test_file_done_line_updates_progress_but_not_eta():
+    """rsync repeats the line with "(xfr#…)" whenever a file finishes,
+    and there the time column is *elapsed*, not remaining."""
+    job = SyncJob(id=1, backend="b", host="h", path="p", size=1000_000_000)
+    sm = SyncManager()
+    sm._update_progress(job, "    100,000,000  10%   10.00MB/s    0:00:09")
+    assert job.eta_s == 9.0
+    sm._update_progress(job, "  1,000,000,000 100%    9.28MB/s    0:20:34 (xfr#5, to-chk=0/10)")
+    assert job.progress == 1.0            # progress still tracked
+    assert job.eta_s == 9.0               # 20m34s was elapsed — not an ETA
+    assert job.rate_bps == pytest.approx(10.00e6)
