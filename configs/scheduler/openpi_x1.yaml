@@ -1,0 +1,23 @@
+scheduler: openpi
+params:
+  # 与 configs/scheduler/openpi.yaml 相同，唯一区别是 control_hz=60：
+  # x1 (turtle2) 的执行频率跟随原生 socket2ros 流水线（60Hz 执行，
+  # policy 20Hz → 插值因子 3），必须与 configs/robot_controllers/x1.yaml
+  # 的 control_hz 一致。
+  #
+  # state_history_size / state_future_size / state_step / policy_hz
+  # come from the policy server metadata; set here only to override.
+  # x1 部署实测 obs+infer 往返有毛刺（policy GPU 共载多个模型时可到
+  # 0.5s+）；latency_step=4（0.2s 预算）会每个 chunk 排空、机器人一顿
+  # 一顿。8 = 0.4s 预算；仍见 "action queue drained" 就用 ] 继续加
+  # （上限 = action_horizon - move_steps）。
+  latency_step: 4
+  move_steps: 15
+  control_hz: 60.0
+  initial_phase: 0.0
+  # image size 不要写死：按训练 LeRobot 分辨率逐相机拉伸，由 checkpoint
+  # metadata 的 image_resolutions 提供。
+  image_format:
+    encoding: jpeg
+    quality: 90
+  debug_iterations: 0
