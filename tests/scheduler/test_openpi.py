@@ -255,3 +255,152 @@ def test_phase_e2e(dataset_dir, tmp_path):
     scheduler._on_digit(3)  # back to phase input
     assert scheduler._phase == 3.0
     assert scheduler._prompt == TRAINING_PROMPTS[1]
+
+
+# ----------------------------------------------------------------------
+# Mode-aware action slicing (project_from_sm2sm)
+# ----------------------------------------------------------------------
+
+class FakeProjectedM2MBackend(PolicyBackend):
+    """Projected m2m checkpoint: input stays the sm2sm form, but the
+    server returns the master half already sliced — (horizon, 14).
+    master pred = current master + 0.001*(j+1)."""
+
+    def __init__(self):
+        self.received = []
+
+    def get_metadata(self):
+        return {
+            "mode": "m2m",
+            "project_from_sm2sm": True,
+            "state_history_size": H, "state_future_size": F, "state_step": STEP,
+            "slave_state_dim": 14, "action_dim": 14,
+            "action_horizon": HORIZON, "model_action_dim": 32,
+            "policy_hz": SOURCE_FPS,
+        }
+
+    def infer(self, obs):
+        state = np.asarray(obs["state"], dtype=np.float32)
+        self.received.append(state.copy())
+        cur = state[H]
+        actions = np.zeros((HORIZON, 14), dtype=np.float32)
+        for j in range(HORIZON):
+            actions[j] = cur[14:28] + 0.001 * (j + 1)
+        return {"actions": actions}
+
+
+class FakeNativeS2MBackend(FakeProjectedM2MBackend):
+    """Legacy native s2m checkpoint (no projection)."""
+
+    def get_metadata(self):
+        meta = super().get_metadata()
+        meta["mode"] = "s2m"
+        del meta["project_from_sm2sm"]
+        return meta
+
+
+class FakeLyingSm2SmBackend(FakeProjectedM2MBackend):
+    """Metadata declares sm2sm/28 but the server returns (horizon, 14)."""
+
+    def get_metadata(self):
+        meta = super().get_metadata()
+        meta["mode"] = "sm2sm"
+        meta["action_dim"] = 28
+        del meta["project_from_sm2sm"]
+        return meta
+
+
+def _serve(port, controller, backend):
+    robot_server = create_robot_server(controller, host="127.0.0.1", port=port)
+    policy_server = create_policy_server(backend, host="127.0.0.1", port=port + 1)
+    for srv in (robot_server, policy_server):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    time.sleep(0.5)
+    return robot_server, policy_server
+
+
+def test_projected_m2m_e2e(dataset_dir, tmp_path):
+    """Projected *2m: the scheduler executes the (horizon, 14) return
+    directly; the state it sends keeps the full sm2sm form."""
+    port = 18780
+    controller = X2RobotOfflineController({
+        "dataset_dir": str(dataset_dir),
+        "output_dir": str(tmp_path),
+    })
+    backend = FakeProjectedM2MBackend()
+    robot_server, policy_server = _serve(port, controller, backend)
+
+    cfg_client = WebSocketClient(url=f"ws://127.0.0.1:{port}")
+    assert cfg_client.call({"cmd": "configure", "master_source": "last_infer"})["status"] == "ok"
+    cfg_client.close()
+
+    try:
+        scheduler = OpenPiScheduler(
+            policy_url=f"ws://127.0.0.1:{port + 1}",
+            robot_url=f"ws://127.0.0.1:{port}",
+            latency_step=LATENCY,
+            move_steps=MOVE,
+            control_hz=SOURCE_FPS,
+        )
+        assert scheduler._action_cols == (0, 14)
+        scheduler._single_step = False
+        scheduler.run()
+    finally:
+        robot_server.shutdown()
+        policy_server.shutdown()
+
+    states = backend.received
+    # Input contract unchanged: full sm2sm form, master half populated.
+    assert states[0].shape == (H + 1 + F, 32)
+    # The executed master chain advances by the predicted deltas —
+    # proof the (horizon, 14) return was sliced as [0, 14).
+    cur0_master = states[0][H, 14]
+    np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 15, atol=1e-4)
+
+
+def test_native_single_half_mode_rejected(dataset_dir, tmp_path):
+    """A native (non-projected) s2m checkpoint must be refused at
+    startup — the scheduler's sm2sm state form is not its layout."""
+    port = 18790
+    controller = X2RobotOfflineController({
+        "dataset_dir": str(dataset_dir),
+        "output_dir": str(tmp_path),
+    })
+    robot_server, policy_server = _serve(port, controller, FakeNativeS2MBackend())
+    try:
+        with pytest.raises(ValueError, match="project_from_sm2sm"):
+            OpenPiScheduler(
+                policy_url=f"ws://127.0.0.1:{port + 1}",
+                robot_url=f"ws://127.0.0.1:{port}",
+                latency_step=LATENCY,
+                move_steps=MOVE,
+                control_hz=SOURCE_FPS,
+            )
+    finally:
+        robot_server.shutdown()
+        policy_server.shutdown()
+
+
+def test_wire_action_width_mismatch_raises(dataset_dir, tmp_path):
+    """Returned action width must match the metadata action_dim; a
+    mismatch raises instead of silently slicing garbage."""
+    port = 18800
+    controller = X2RobotOfflineController({
+        "dataset_dir": str(dataset_dir),
+        "output_dir": str(tmp_path),
+    })
+    robot_server, policy_server = _serve(port, controller, FakeLyingSm2SmBackend())
+    try:
+        scheduler = OpenPiScheduler(
+            policy_url=f"ws://127.0.0.1:{port + 1}",
+            robot_url=f"ws://127.0.0.1:{port}",
+            latency_step=LATENCY,
+            move_steps=MOVE,
+            control_hz=SOURCE_FPS,
+        )
+        scheduler._single_step = False
+        with pytest.raises(ValueError, match="width 14"):
+            scheduler.run_iteration()
+    finally:
+        robot_server.shutdown()
+        policy_server.shutdown()

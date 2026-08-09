@@ -1,4 +1,9 @@
-"""Real-robot scheduler for openpi checkpoints (sm2sm / smp2smp).
+"""Real-robot scheduler for openpi checkpoints (sm2sm / smp2smp,
+plus their project_from_sm2sm variants — including projected ``*2m`` /
+``*2s`` outputs, whose already-sliced returns execute directly; see
+``_resolve_action_columns``).  Native single-half modes (s2s, s2m,
+m2m, sm2m) are rejected at startup — this scheduler only builds the
+sm2sm state form.
 
 Phase and prompt are optional capabilities activated by checkpoint
 metadata (``key_state`` / ``prompts``); plain sm2sm models run with
@@ -186,6 +191,12 @@ class OpenPiScheduler(SchedulerBase):
             self._master_end = 2 * self._slave_dim
             self._phase_labels = {}
 
+        # Which columns of the returned actions execute, resolved from
+        # the checkpoint's mode; wire_action_dim is the width the
+        # server must return (data-space action dim from metadata).
+        self._wire_action_dim = self._policy_meta.get("action_dim")
+        self._action_cols = self._resolve_action_columns()
+
         # Phase state: a single scalar (the training pipeline writes
         # one phase per sample window), plus a lock and an override
         # epoch for invalidating chunks inferred from a stale phase.
@@ -210,14 +221,69 @@ class OpenPiScheduler(SchedulerBase):
 
         self._auto_starting = True
         self._iter_latency = self._latency_step
+        self._iter_future = min(self._iter_latency, self._state_future_size)
+        self._anchor_probe = False
         logger.info(
-            "latency_step=%d seq_len=%d interpolate_factor=%d has_phase=%s horizon=%d",
+            "latency_step=%d seq_len=%d interpolate_factor=%d has_phase=%s "
+            "horizon=%d mode=%s action_cols=[%d,%d)",
             self._latency_step, self._state_seq_len, self._interpolate_factor,
             self._has_phase, self._action_horizon,
+            self._policy_meta.get("mode"), *self._action_cols,
         )
         if self._single_step:
             logger.info("Starting PAUSED (single-step) — press Enter / UI 下一步 to "
                         "execute, s to switch to continuous execution")
+
+    def _resolve_action_columns(self):
+        """Column range of the executable commands in the returned actions.
+
+        The wire contract depends on the checkpoint's mode family:
+
+        - ``sm2sm`` / ``smp2smp`` (native or projected — projection is
+          an identity for them): the server returns the full data-space
+          action row; the master half ``[slave_dim, master_end)``
+          executes.
+        - ``project_from_sm2sm`` with a single-half output (``*2m``,
+          ``*2s``): the server returns the output half already sliced
+          (``(horizon, slave_dim)``), so the commands are
+          ``[0, slave_dim)``.  The *input* stays the sm2sm form this
+          scheduler already builds — the projection happens server-side
+          after normalization.
+        - native (non-projected) single-half modes (s2s, s2m, m2m,
+          sm2m): those models were trained on a different state layout
+          than the sm2sm form this scheduler sends — refuse at startup
+          instead of silently feeding a wrong state.
+
+        No mode metadata (mock backend / legacy checkpoints) keeps the
+        historical sm2sm behaviour.
+        """
+        mode = self._policy_meta.get("mode")
+        projected = bool(self._policy_meta.get("project_from_sm2sm", False))
+        sm_cols = (self._slave_dim, self._master_end)
+        if mode is None:
+            return sm_cols
+        _, sep, output_part = str(mode).partition("2")
+        if not sep or not output_part:
+            raise ValueError(f"Unrecognized policy mode {mode!r}")
+        if output_part in ("sm", "smp"):
+            return sm_cols
+        if not projected:
+            raise ValueError(
+                f"Checkpoint mode {mode!r} without project_from_sm2sm is not "
+                "supported: this scheduler always sends sm2sm-form states "
+                f"(slave + master + mask), not the layout a native {mode} "
+                "model was trained on.  Retrain with project_from_sm2sm=True "
+                "or deploy an sm2sm/smp2smp checkpoint."
+            )
+        if output_part in ("m", "s"):
+            if self._has_phase:
+                raise ValueError(
+                    f"Projected mode {mode!r} with key_state (phase) is not "
+                    f"supported: the server returns only the {output_part!r} "
+                    "half, which carries no phase column."
+                )
+            return (0, self._slave_dim)
+        raise ValueError(f"Unrecognized policy mode {mode!r}")
 
     # ------------------------------------------------------------------
     # Keyboard interaction
@@ -303,6 +369,21 @@ class OpenPiScheduler(SchedulerBase):
         else:
             logger.info("latency_step unchanged (%d, bounds [0, %d])", new, max_latency)
 
+    def _adjust_move_steps(self, delta: int):
+        """Change how many predicted steps execute per inference.
+
+        Shares the horizon with latency_step (latency + move ≤
+        action_horizon, mirroring ``_adjust_latency``).  Larger chunks
+        ride out network jitter better but run open-loop longer.
+        """
+        max_move = max(1, self._action_horizon - self._latency_step)
+        new = min(max(self._move_steps + delta, 1), max_move)
+        if new != self._move_steps:
+            self._move_steps = new
+            logger.info("move_steps → %d (takes effect next iteration)", new)
+        else:
+            logger.info("move_steps unchanged (%d, bounds [1, %d])", new, max_move)
+
     def _on_key_s(self):
         self._single_step = not self._single_step
         if self._single_step:
@@ -375,6 +456,7 @@ class OpenPiScheduler(SchedulerBase):
         status = super().get_status()
         status.update({
             "latency_step": self._latency_step,
+            "move_steps": self._move_steps,
             "single_step": self._single_step,
             "prompt": self._prompt,
             "prompts": self._prompts,
@@ -391,6 +473,7 @@ class OpenPiScheduler(SchedulerBase):
         actions = super().control_actions()
         actions.update({
             "adjust_latency": lambda args: self._adjust_latency(int(args["delta"])),
+            "adjust_move_steps": lambda args: self._adjust_move_steps(int(args["delta"])),
             "toggle_single_step": lambda args: self._on_key_s(),
             "step": lambda args: self._step_event.set(),
             "homing": lambda args: self._homing(),
@@ -438,9 +521,25 @@ class OpenPiScheduler(SchedulerBase):
         # slave, mask=1) instead of relying on robot-side fallbacks.
         if not self._auto_starting:
             req["master_state_ts"] = history_ts + future_ts
+            # Anchor probe: the interpolation anchor in build_act_request
+            # must be the command-chain tail — the pose where the new
+            # chunk attaches (x2robot_infer_seq anchored at its local
+            # ``master_queue[-1]``; here the queue lives on the robot).
+            # When the model's future window does not reach the tail
+            # (iter_future < iter_latency), fetch one extra master frame
+            # at the tail offset; the robot's clamping lookup returns
+            # the exact queue tail.  build_policy_obs strips it from the
+            # model state.
+            self._anchor_probe = self._iter_future < self._iter_latency
+            if self._anchor_probe:
+                req["master_state_ts"] = (
+                    req["master_state_ts"] + [self._iter_latency / self._policy_hz]
+                )
             req["wait_condition"] = {
                 "action_queue_remaining": self._iter_latency * self._interpolate_factor,
             }
+        else:
+            self._anchor_probe = False
 
         if self._image_format is not None:
             req["image_format"] = self._image_format
@@ -467,6 +566,10 @@ class OpenPiScheduler(SchedulerBase):
 
         if "master_state" in robot_obs:
             master_seq = np.asarray(robot_obs["master_state"], dtype=np.float32)
+            if self._anchor_probe:
+                # Last frame is the anchor probe (queue tail) for
+                # build_act_request — not part of the model state.
+                master_seq = master_seq[:-1]
             master_pad = self._state_seq_len - len(master_seq)
             if master_pad > 0:
                 master_seq = np.concatenate(
@@ -529,12 +632,33 @@ class OpenPiScheduler(SchedulerBase):
         """
         actions = np.asarray(policy_result["actions"], dtype=np.float32)
 
+        # The returned width must match the checkpoint's declared
+        # data-space action dim — a mismatch means the mode/projection
+        # resolution above is out of sync with what the server actually
+        # does, and any slice of it would execute garbage.
+        if self._wire_action_dim is not None and actions.shape[-1] != self._wire_action_dim:
+            raise ValueError(
+                f"Policy returned actions of width {actions.shape[-1]}, but "
+                f"checkpoint metadata declares action_dim="
+                f"{self._wire_action_dim} (mode={self._policy_meta.get('mode')!r})."
+            )
+        lo, hi = self._action_cols
+        if actions.shape[-1] < hi:
+            raise ValueError(
+                f"Policy returned actions of width {actions.shape[-1]}, too "
+                f"narrow for the executable columns [{lo}, {hi})."
+            )
+
         start = self._iter_latency
         end = start + self._move_steps
-        master_actions = actions[start:end, self._slave_dim : self._master_end]
+        master_actions = actions[start:end, lo:hi]
 
-        # Prepend last known master state as interpolation anchor
-        # (queue tail when future frames were fetched).  On the first
+        # Interpolation anchor: the command-chain tail — the pose where
+        # this chunk attaches (x2robot_infer_seq's ``master_queue[-1]``).
+        # The last fetched master frame is exactly that: either the
+        # anchor probe (iter_future < iter_latency, see
+        # build_obs_request) or the last future frame (which reaches
+        # the tail when iter_future == iter_latency).  On the first
         # autonomous iteration there is no master — the robot rests at
         # the measured slave pose, so anchor there.
         if "master_state" in robot_obs:

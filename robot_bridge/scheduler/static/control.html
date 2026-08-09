@@ -149,6 +149,11 @@
       <span class="val" id="latency-val">-</span>
       <button onclick="action('adjust_latency', {delta: 1})">＋<kbd>]</kbd></button>
       <span style="width:20px"></span>
+      <span class="kv">move_steps</span>
+      <button onclick="action('adjust_move_steps', {delta: -1})">−</button>
+      <span class="val" id="move-steps-val">-</span>
+      <button onclick="action('adjust_move_steps', {delta: 1})">＋</button>
+      <span style="width:20px"></span>
       <button id="single-step-btn" onclick="action('toggle_single_step')">单步模式<kbd>S</kbd></button>
       <button id="step-btn" onclick="action('step')" disabled>下一步 ▶<kbd>Enter</kbd></button>
     </div>
@@ -420,6 +425,8 @@ function render() {
   setShown("sec-exec", hasExec);
   if (hasExec) {
     document.getElementById("latency-val").textContent = s.latency_step;
+    if ("move_steps" in s)
+      document.getElementById("move-steps-val").textContent = s.move_steps;
     const ss = document.getElementById("single-step-btn");
     ss.classList.toggle("active", !!s.single_step);
     ss.innerHTML = (s.single_step ? "单步模式（开）" : "单步模式") + "<kbd>S</kbd>";

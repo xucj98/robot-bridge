@@ -94,10 +94,18 @@ class OpenPiBackend(PolicyBackend):
 
         Returns (fields absent when unknown):
             mode: x2robot policy mode ("s2s", "sm2sm", ...).
+            project_from_sm2sm: True when the checkpoint projects the
+                full sm2sm data into `mode` server-side (client keeps
+                sending sm2sm-form states; returned actions are already
+                sliced to the mode's output half).  Absent/False for
+                native-mode checkpoints.
             state_history_size / state_future_size / state_step:
                 state sequence layout.
             slave_state_dim: dimension of the slave part of the state.
-            action_dim: data action dim (e.g. 29 = 28 + phase).
+            action_dim: data-space action dim — the width of the
+                actions the server returns over the wire (28 = sm2sm,
+                29 = 28 + phase, 14 = a single s/m half).  NOT the
+                model's padded width (that is model_action_dim).
             action_horizon: model prediction horizon (policy steps).
             policy_hz: training dataset frame rate (policy step rate).
             image_resolutions: ``{view_name: [H, W]}`` — the per-camera
@@ -116,8 +124,14 @@ class OpenPiBackend(PolicyBackend):
         """
         meta: Dict[str, Any] = {"policy_dir": self._policy_dir}
         data_cfg = self._train_config.data
-        for field in ("mode", "state_history_size", "state_future_size",
-                      "state_step", "slave_state_dim", "action_dim"):
+        # project_from_sm2sm: the checkpoint was trained on the full
+        # sm2sm dataset with a server-side projection into `mode`
+        # (state is projected after normalization, actions are
+        # returned already sliced to the output half).  Legacy configs
+        # predate the field — absent means a native-mode checkpoint.
+        for field in ("mode", "project_from_sm2sm", "state_history_size",
+                      "state_future_size", "state_step", "slave_state_dim",
+                      "action_dim"):
             value = getattr(data_cfg, field, None)
             if value is not None:
                 meta[field] = value
