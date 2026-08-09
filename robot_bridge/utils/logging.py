@@ -60,7 +60,9 @@ def _default_role() -> str:
     Worker processes (``mp.Process``) inherit the parent's ``argv`` —
     the process name disambiguates them (``robot_server-stream_worker``).
     """
-    role = Path(sys.argv[0] or "python").stem.removeprefix("run_") or "python"
+    stem = Path(sys.argv[0] or "python").stem
+    # str.removeprefix needs 3.9+; the x1 container venv is 3.8.
+    role = (stem[len("run_"):] if stem.startswith("run_") else stem) or "python"
     proc_name = multiprocessing.current_process().name
     if proc_name != "MainProcess":
         role = f"{role}-{proc_name}"

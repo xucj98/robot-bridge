@@ -20,6 +20,11 @@ and only applied if the env var is set.  CLI overrides use the
     --overrides params.debug_iterations=3 params.tags="[a, b]"
 """
 
+# The x1 robot server runs on the Python 3.8 pinned by ROS Noetic
+# inside the robot's container; keep this module's signatures
+# import-safe there.
+from __future__ import annotations
+
 import os
 
 import yaml
