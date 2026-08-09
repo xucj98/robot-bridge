@@ -70,14 +70,21 @@ metadata 内容取决于 backend；openpi backend 从 checkpoint 的 `metadata/`
 
 ```python
 {
-    "mode": "sm2sm",                  # x2robot policy mode
+    "mode": "sm2sm",                  # x2robot policy mode（s2s/s2m/m2m/sm2m/sm2sm/smp2smp）
+    "project_from_sm2sm": True,       # 投影 checkpoint：训练于完整 sm2sm 数据集，
+                                      # 服务端 normalize 后投影到 mode。客户端照发
+                                      # sm2sm 形态的 state；返回的 actions 已切到
+                                      # mode 的输出半区。老 checkpoint 无此字段 =
+                                      # 原生模式（scheduler 对原生单半区模式启动即拒绝）
     "state_history_size": 3,          # state 序列布局
     "state_future_size": 3,
     "state_step": 1,
     "slave_state_dim": 14,
-    "action_dim": 29,                 # 数据 action 维度（含 phase 时 = 28 + 1）
+    "action_dim": 29,                 # 数据空间 action 宽度 = infer 返回的线上宽度
+                                      # （sm2sm=28、含 phase=29、投影 *2m/*2s=14）。
+                                      # 不是模型 padding 宽度（那是 model_action_dim）
     "action_horizon": 30,             # 模型预测步数
-    "model_action_dim": 32,           # 模型 state/action 宽度
+    "model_action_dim": 32,           # 模型 state/action 宽度（客户端发的 state 宽度）
     "policy_hz": 15.0,                # 训练数据集帧率
     "image_resolutions": {            # 各相机训练 LeRobot 分辨率 [H, W]，
         "face_view": [240, 320],      # 转换时为非等比拉伸，scheduler 需在

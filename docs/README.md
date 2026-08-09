@@ -16,12 +16,13 @@
 | [policy-server.md](tutorials/policy-server.md) | Policy server 部署（openpi 环境 + robot-bridge 安装、离线验证） |
 | [policy-manager.md](tutorials/policy-manager.md) | Policy manager 部署与使用（训练服务器增删、模型同步、多实例部署、开机自启、故障排查） |
 | [x1pro.md](tutorials/x1pro.md) | X1Pro 机器人侧部署细节（自动部署脚本、代理、手动步骤） |
+| [x1.md](tutorials/x1.md) | X1 (turtle2) 机器人侧部署（nics-x1 单机实录，暂无一键部署脚本）：容器内 ROS1 直控、Python 3.8 约束、diversity 挂载布局、WiFi 延迟注意 |
 
 ## reference/ — 接口参考
 
 | 文档 | 内容 |
 |------|------|
-| [robot-server-api.md](reference/robot-server-api.md) | robot server 全部命令与字段；X1 Pro / Master / Offline controller 差异 |
+| [robot-server-api.md](reference/robot-server-api.md) | robot server 全部命令与字段；X1 Pro / X1 / Master / Offline controller 差异 |
 | [policy-server-api.md](reference/policy-server-api.md) | policy server 命令、checkpoint metadata 字段；Mock / Move / OpenPI backend |
 | [scheduler-control-ui.md](reference/scheduler-control-ui.md) | 操作 Web UI 与 control 协议、动作表、快捷键、远端 tmux 会话 |
 | [policy-manager-api.md](reference/policy-manager-api.md) | Policy manager 的 WS 命令面、status 结构、端口冲突错误、本地目录与 sidecar、训练服务器列表的权威规则 |

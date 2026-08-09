@@ -366,6 +366,31 @@ params:
 
 > X1 Pro 的具体代码设计和验证结果见 [x1pro-server.md](../design/x1pro-server.md)。
 
+### X1 (turtle2)
+
+跑在机器人 docker 容器内、经 ROS1 话题直控（部署细节见
+[x1.md](../tutorials/x1.md)）。对 scheduler 的接口与 X1 Pro 相同——`get_obs` /
+`execute` / `is_idle` / `clear_actions` / `homing` 语义、`slave_state` /
+`master_state` / 三路相机的格式与上表一致。差异：
+
+```yaml
+controller: x1                      # configs/robot_controllers/x1.yaml
+params:
+  control_hz: 60.0                  # 同原生 socket2ros 流水线（policy 20Hz → 插值因子 3）
+  gripper_min: 0.0                  # 夹爪发布值裁剪范围（原生栈最大张开 4.0）
+  gripper_max: 4.0
+```
+
+- 单进程多线程（无 SDK gRPC 流抢 GIL 的问题）；exec 线程按时间戳采样
+  插值后发布 PosCmd，与 x1pro exec worker 同策略。
+- **`/running_mode` 安全门**：参数 ≠ 1 时 exec 线程暂停发布（原生栈用它
+  切遥操作/推理），避免与车上遥操作互相打架。
+- `configure` 同样拒绝运行时改 `control_hz`。
+- **不支持**：录制（`start_recording` 返回 error）、UDP 遥操作
+  （`on_udp` 未实现，server 不开 UDP 监听）、`set_mode`。
+- 启动前置：机器人须已在主系统 UI 切到从模式，否则等不到
+  `/follow*_pos_back` 数据，10s 后报错退出。
+
 ### X1 Pro Master（主臂）
 
 主臂设备上的 server（`configs/robot_controllers/x1pro_master.yaml`），供 takeover

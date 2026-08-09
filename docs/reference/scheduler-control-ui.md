@@ -99,6 +99,7 @@ policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理�
 | `press_digit` | `{"digit": 0-9}` | openpi scheduler（按 digit_mode 设 phase 或选 prompt） |
 | `toggle_digit_mode` | — | openpi scheduler（phase+prompt 模型） |
 | `adjust_latency` | `{"delta": ±1}` | openpi scheduler |
+| `adjust_move_steps` | `{"delta": ±1}` | openpi scheduler（与 latency 共享 horizon 约束：latency + move ≤ action_horizon） |
 | `toggle_single_step` / `step` | — | openpi scheduler |
 | `set_gripper_map` | `{"scale": a, "offset": b}` | openpi_takeover（teleop 夹爪映射 `slave = a × master + b`，master 上报原始 0-1 行程，映射在 relay 转发时应用；默认 a=4.5, b=0） |
 
