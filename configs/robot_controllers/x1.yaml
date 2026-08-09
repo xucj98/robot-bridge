@@ -1,0 +1,8 @@
+controller: x1
+params:
+  # 与原生 socket2ros_async 流水线一致：60Hz 执行，policy 20Hz → 插值因子 3。
+  # scheduler 配置里的 control_hz 必须与此一致（openpi_x1.yaml）。
+  control_hz: 60.0
+  # 夹爪发布值裁剪范围；原生栈最大张开为 4.0。
+  gripper_min: 0.0
+  gripper_max: 4.0

@@ -47,6 +47,7 @@ class DualServer:
 
 
 _CONTROLLERS = {
+    "x1": "robot_bridge.robot.controllers.x1:X1Controller",
     "x1pro": "robot_bridge.robot.controllers.x1pro:X1ProController",
     "x1pro_master": "robot_bridge.robot.controllers.x1pro_master:X1ProMasterController",
     "x2robot_offline": "robot_bridge.robot.controllers.x2robot_offline:X2RobotOfflineController",
