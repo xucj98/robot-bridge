@@ -87,7 +87,7 @@ class RobotControllerBase:
     def is_idle(self) -> bool
 ```
 
-当前实现（`robot/server.py` `_CONTROLLERS`）: `x1pro`（真实机器人）、`x1pro_master`（主臂）、`x2robot_offline`（数据集回放）、`mock`（本地测试）。
+当前实现（`robot/server.py` `_CONTROLLERS`）: `x1`（turtle2，容器内 ROS1 直控）、`x1pro`（真实机器人）、`x1pro_master`（主臂）、`x2robot_offline`（数据集回放）、`mock`（本地测试）。
 
 **启动**:
 ```bash
@@ -203,7 +203,7 @@ Takeover 调度器（`openpi_takeover`）连接第三个服务 `--master-url`（
 
 每步的失败/分支通过返回值驱动外层循环：`"ok"`（正常，计数）、`"skip"`（子类丢弃本 chunk）、`"retry"`（可重试失败，退避 0.1s）、`"stop"`（数据源耗尽，如离线数据集播完）。
 
-**异步流水线（主要模式）**：`execute(blocking=False)` 立即返回；下一次 `get_obs` 带 `wait_condition={"action_queue_remaining": latency_step × factor}`，一次原子调用完成"等到合适时机 + 观测"，避免轮询抖动。推理 + 网络延迟由 `latency_step` 覆盖：观测时队列里还剩 latency_step 个策略步在执行，新 chunk 的前 latency_step 个预测被跳过（它们对应"推理期间已在执行"的时段）。
+**异步流水线（主要模式）**：`execute(blocking=False)` 立即返回；下一次 `get_obs` 带 `wait_condition={"action_queue_remaining": latency_step × factor}`，一次原子调用完成"等到合适时机 + 观测"，避免轮询抖动。推理 + 网络延迟由 `latency_step` 覆盖：观测时队列里（**按观测时基 t0 度量**，见 [robot-server-api](../reference/robot-server-api.md) 的 wait_condition 说明——墙钟度量会被最慢传感流的滞后静默放大有效 latency）还剩 latency_step 个策略步在执行，新 chunk 的前 latency_step 个预测被跳过（它们对应"推理期间已在执行"的时段）。注意墙钟裕量因此是 `latency_step/policy_hz − 观测时基滞后`。
 
 **同步模式是特例**：`latency_step = 0`（或 `execute(blocking=True)`）——队列排空才观测，无流水线重叠，未来 master 状态全部填充（inpainting）。
 

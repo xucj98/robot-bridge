@@ -294,9 +294,6 @@ class X1ProController(RobotControllerBase):
                 obs_lag_ms: diagnostic — age of the observation
                     (now - latest_ts) in milliseconds.
         """
-        if wait_condition is not None:
-            self._wait(wait_condition)
-
         # t=0 = latest timestamp that ALL *needed* buffers have reached.
         def _collect_needed():
             names = ["pose_l", "pose_r"]
@@ -309,6 +306,9 @@ class X1ProController(RobotControllerBase):
                             self._image_right.latest_ts()]
                 names += ["image_face", "image_left", "image_right"]
             return names, ts_list
+
+        if wait_condition is not None:
+            self._wait(wait_condition, _collect_needed)
 
         # Wait for buffers to be populated (stream worker may still be starting)
         deadline = time.time() + 10.0
@@ -498,19 +498,37 @@ class X1ProController(RobotControllerBase):
         if cmd in ("execute", "state"):
             self.push_action(msg["ts"], np.array(msg["action"], dtype=np.float32))
 
-    def _wait(self, condition: Dict[str, Any]):
-        """Block until *condition* is satisfied.
+    def _wait(self, condition: Dict[str, Any], collect_needed):
+        """Block until *condition* holds — measured on the obs time base.
 
-        Supported conditions:
-            {"action_queue_remaining": N} — wait until the number of
-            actions with ts > now is <= N.
+        ``{"action_queue_remaining": N}`` waits until at most N queued
+        command steps lie after t=0 (the slowest needed stream's head,
+        the same base the subsequent query uses).  Deliberately NOT
+        wall clock: the obs base lags wall time by the slowest stream,
+        so a wall-clock count would return an observation that still
+        has N + lag steps ahead of its own t=0 — silently inflating
+        the effective pipeline latency and time-shifting every executed
+        chunk by the lag.
+
+        ``count_after(base)`` counts executed-but-after-base grid
+        points too — correct: the condition is about the command
+        timeline relative to t=0 (queue_end - t0 <= N steps), not
+        about what is still pending in wall time.
         """
         if "action_queue_remaining" in condition:
             threshold = int(condition["action_queue_remaining"])
+            deadline = time.time() + 30.0
             while not self._stop_event.is_set():
-                remaining = self._action_queue.count_after(time.time())
-                if remaining <= threshold:
-                    return
+                _, needed_ts = collect_needed()
+                if all(t is not None for t in needed_ts):
+                    base = min(needed_ts)
+                    if self._action_queue.count_after(base) <= threshold:
+                        return
+                if time.time() > deadline:
+                    raise ValueError(
+                        "wait_condition not satisfied within 30s — is a "
+                        "sensor stream stalled? (obs base stopped advancing)"
+                    )
                 time.sleep(0.002)
 
     # ------------------------------------------------------------------

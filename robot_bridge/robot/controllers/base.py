@@ -89,8 +89,14 @@ Observation (timestamped query)::
     is satisfied before querying and returning observations.  Currently
     supported conditions:
 
-        ``{"action_queue_remaining": N}`` — wait until the number of
-        actions remaining in the execution queue (with ts > now) is ≤ N.
+        ``{"action_queue_remaining": N}`` — wait until at most N queued
+        command steps lie after the observation time base (t=0, the
+        slowest needed stream's head).  Measured on the obs base, NOT
+        wall clock: the base lags wall time by the slowest stream's
+        latency, so a wall-clock count would return an observation
+        that still has N + lag steps ahead of its own t=0 — silently
+        inflating the effective pipeline latency and time-shifting
+        every executed chunk by the lag.
 
     This lets the scheduler issue a single atomic request that both
     waits for the right execution moment and returns the observation,
@@ -262,8 +268,9 @@ class RobotControllerBase:
                 See module docstring for supported options.
                 If None, images are returned as raw ndarray.
             wait_condition: if given, block until the condition is
-                satisfied before querying.  See module docstring for
-                supported conditions.  If None, returns immediately.
+                satisfied before querying.  ``action_queue_remaining``
+                is measured on the observation time base (see module
+                docstring).  If None, returns immediately.
 
         Returns:
             Observation dict — only contains fields for which the

@@ -307,9 +307,6 @@ class X1Controller(RobotControllerBase):
                 image_format: Optional[Dict[str, Any]] = None,
                 wait_condition: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Query observations by timestamp.  See RobotControllerBase."""
-        if wait_condition is not None:
-            self._wait(wait_condition)
-
         # t=0 = latest timestamp that ALL *needed* buffers have reached.
         def _collect_needed():
             names = ["pose_l", "pose_r"]
@@ -319,6 +316,9 @@ class X1Controller(RobotControllerBase):
                     names.append(name)
                     ts_list.append(buf.latest_ts())
             return names, ts_list
+
+        if wait_condition is not None:
+            self._wait(wait_condition, _collect_needed)
 
         deadline = time.time() + 10.0
         buffer_names, needed_ts = _collect_needed()
@@ -431,12 +431,37 @@ class X1Controller(RobotControllerBase):
         logger.info("clear_actions: dropped %d queued actions", dropped)
         return dropped
 
-    def _wait(self, condition: Dict[str, Any]):
+    def _wait(self, condition: Dict[str, Any], collect_needed):
+        """Block until *condition* holds — measured on the obs time base.
+
+        ``{"action_queue_remaining": N}`` waits until at most N queued
+        command steps lie after t=0 (the slowest needed stream's head,
+        the same base the subsequent query uses).  Deliberately NOT
+        wall clock: the obs base lags wall time by the slowest stream
+        (~100ms of face-camera latency on x1), so a wall-clock count
+        would return an observation that still has N + lag steps ahead
+        of its own t=0 — silently inflating the effective pipeline
+        latency and time-shifting every executed chunk by the lag.
+
+        ``count_after(base)`` counts executed-but-after-base grid
+        points too — correct: the condition is about the command
+        timeline relative to t=0 (queue_end - t0 <= N steps), not
+        about what is still pending in wall time.
+        """
         if "action_queue_remaining" in condition:
             threshold = int(condition["action_queue_remaining"])
+            deadline = time.time() + 30.0
             while not self._stop.is_set():
-                if self._action_queue.count_after(time.time()) <= threshold:
-                    return
+                _, needed_ts = collect_needed()
+                if all(t is not None for t in needed_ts):
+                    base = min(needed_ts)
+                    if self._action_queue.count_after(base) <= threshold:
+                        return
+                if time.time() > deadline:
+                    raise ValueError(
+                        "wait_condition not satisfied within 30s — is a "
+                        "sensor stream stalled? (obs base stopped advancing)"
+                    )
                 time.sleep(0.002)
 
     def homing(self):
