@@ -532,14 +532,19 @@ class OpenPiScheduler(SchedulerBase):
             # ``master_queue[-1]``; here the queue lives on the robot).
             # When the model's future window does not reach the tail
             # (iter_future < iter_latency), fetch one extra master frame
-            # at the tail offset; the robot's clamping lookup returns
-            # the exact queue tail.  build_policy_obs strips it from the
-            # model state.
+            # for it; build_policy_obs strips it from the model state.
+            #
+            # The offset is a beyond-the-queue sentinel, NOT the
+            # computed ``latency/policy_hz``: master offsets are
+            # relative to the obs time base, which the slowest camera
+            # drags behind wall clock (~100ms on x1), so a computed
+            # offset lands short of the tail by exactly that lag.  Any
+            # offset past the queue end clamps to the tail in the
+            # robot's nearest-lookup — which is precisely the frame the
+            # anchor wants, with no dependence on camera latency.
             self._anchor_probe = self._iter_future < self._iter_latency
             if self._anchor_probe:
-                req["master_state_ts"] = (
-                    req["master_state_ts"] + [self._iter_latency / self._policy_hz]
-                )
+                req["master_state_ts"] = req["master_state_ts"] + [60.0]
             req["wait_condition"] = {
                 "action_queue_remaining": self._iter_latency * self._interpolate_factor,
             }
