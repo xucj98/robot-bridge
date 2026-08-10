@@ -299,6 +299,17 @@ class FakeNativeS2MBackend(FakeProjectedM2MBackend):
         return meta
 
 
+class FakeNativeSm2MBackend(FakeProjectedM2MBackend):
+    """Legacy native sm2m checkpoint (e.g. throw_sm2m): input is the
+    sm2sm form, output is the master half alone — no projection."""
+
+    def get_metadata(self):
+        meta = super().get_metadata()
+        meta["mode"] = "sm2m"
+        del meta["project_from_sm2sm"]
+        return meta
+
+
 class FakeLyingSm2SmBackend(FakeProjectedM2MBackend):
     """Metadata declares sm2sm/28 but the server returns (horizon, 14)."""
 
@@ -354,6 +365,42 @@ def test_projected_m2m_e2e(dataset_dir, tmp_path):
     assert states[0].shape == (H + 1 + F, 32)
     # The executed master chain advances by the predicted deltas —
     # proof the (horizon, 14) return was sliced as [0, 14).
+    cur0_master = states[0][H, 14]
+    np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 15, atol=1e-4)
+
+
+def test_native_sm2m_e2e(dataset_dir, tmp_path):
+    """Native sm2m is input-compatible (trained on the sm2sm form) —
+    accepted, with the master-half-alone output sliced as [0, 14)."""
+    port = 18810
+    controller = X2RobotOfflineController({
+        "dataset_dir": str(dataset_dir),
+        "output_dir": str(tmp_path),
+    })
+    backend = FakeNativeSm2MBackend()
+    robot_server, policy_server = _serve(port, controller, backend)
+
+    cfg_client = WebSocketClient(url=f"ws://127.0.0.1:{port}")
+    assert cfg_client.call({"cmd": "configure", "master_source": "last_infer"})["status"] == "ok"
+    cfg_client.close()
+
+    try:
+        scheduler = OpenPiScheduler(
+            policy_url=f"ws://127.0.0.1:{port + 1}",
+            robot_url=f"ws://127.0.0.1:{port}",
+            latency_step=LATENCY,
+            move_steps=MOVE,
+            control_hz=SOURCE_FPS,
+        )
+        assert scheduler._action_cols == (0, 14)
+        scheduler._single_step = False
+        scheduler.run()
+    finally:
+        robot_server.shutdown()
+        policy_server.shutdown()
+
+    states = backend.received
+    assert states[0].shape == (H + 1 + F, 32)
     cur0_master = states[0][H, 14]
     np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 15, atol=1e-4)
 

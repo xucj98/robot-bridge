@@ -1,9 +1,11 @@
-"""Real-robot scheduler for openpi checkpoints (sm2sm / smp2smp,
-plus their project_from_sm2sm variants — including projected ``*2m`` /
-``*2s`` outputs, whose already-sliced returns execute directly; see
-``_resolve_action_columns``).  Native single-half modes (s2s, s2m,
-m2m, sm2m) are rejected at startup — this scheduler only builds the
-sm2sm state form.
+"""Real-robot scheduler for openpi checkpoints whose *input* is the
+sm2sm state form: sm2sm / smp2smp / native sm2m, and every
+project_from_sm2sm variant (the server projects the state after
+normalization, so any projected input half works).  Single-half
+*outputs* (``*2m`` / ``*2s``) arrive already sliced and execute
+directly; see ``_resolve_action_columns``.  Native modes whose input
+is a single half (s2s, s2m, m2m) are rejected at startup — this
+scheduler only builds the sm2sm state form.
 
 Phase and prompt are optional capabilities activated by checkpoint
 metadata (``key_state`` / ``prompts``); plain sm2sm models run with
@@ -237,22 +239,24 @@ class OpenPiScheduler(SchedulerBase):
     def _resolve_action_columns(self):
         """Column range of the executable commands in the returned actions.
 
-        The wire contract depends on the checkpoint's mode family:
+        Input and output compatibility are separate questions:
 
-        - ``sm2sm`` / ``smp2smp`` (native or projected — projection is
-          an identity for them): the server returns the full data-space
-          action row; the master half ``[slave_dim, master_end)``
-          executes.
-        - ``project_from_sm2sm`` with a single-half output (``*2m``,
-          ``*2s``): the server returns the output half already sliced
-          (``(horizon, slave_dim)``), so the commands are
-          ``[0, slave_dim)``.  The *input* stays the sm2sm form this
-          scheduler already builds — the projection happens server-side
-          after normalization.
-        - native (non-projected) single-half modes (s2s, s2m, m2m,
-          sm2m): those models were trained on a different state layout
-          than the sm2sm form this scheduler sends — refuse at startup
-          instead of silently feeding a wrong state.
+        **Input** — this scheduler always sends the sm2sm state form
+        (slave + master + mask).  That is compatible when the
+        checkpoint is ``project_from_sm2sm`` (any input half: the
+        server projects after normalization) OR its native input part
+        is ``sm``/``smp`` (sm2sm, smp2smp, and native sm2m were all
+        trained on exactly this form).  Native ``s2*``/``m2*`` models
+        were trained on a single half in ``[:slave_dim]`` — refuse at
+        startup instead of silently feeding a wrong state.
+
+        **Output** — where the commands sit in the returned row:
+
+        - output ``sm``/``smp``: full data-space action row; the master
+          half ``[slave_dim, master_end)`` executes.
+        - output ``m``/``s`` (projected *2m/*2s, or native sm2m): the
+          server returns that half alone (``(horizon, slave_dim)``,
+          via ``ArxOutputs``), so the commands are ``[0, slave_dim)``.
 
         No mode metadata (mock backend / legacy checkpoints) keeps the
         historical sm2sm behaviour.
@@ -262,25 +266,26 @@ class OpenPiScheduler(SchedulerBase):
         sm_cols = (self._slave_dim, self._master_end)
         if mode is None:
             return sm_cols
-        _, sep, output_part = str(mode).partition("2")
+        input_part, sep, output_part = str(mode).partition("2")
         if not sep or not output_part:
             raise ValueError(f"Unrecognized policy mode {mode!r}")
-        if output_part in ("sm", "smp"):
-            return sm_cols
-        if not projected:
+        if not projected and input_part not in ("sm", "smp"):
             raise ValueError(
                 f"Checkpoint mode {mode!r} without project_from_sm2sm is not "
                 "supported: this scheduler always sends sm2sm-form states "
-                f"(slave + master + mask), not the layout a native {mode} "
-                "model was trained on.  Retrain with project_from_sm2sm=True "
-                "or deploy an sm2sm/smp2smp checkpoint."
+                f"(slave + master + mask), but a native {mode} model was "
+                f"trained on the {input_part!r} half alone.  Retrain with "
+                "project_from_sm2sm=True or deploy a checkpoint whose input "
+                "part is sm/smp."
             )
+        if output_part in ("sm", "smp"):
+            return sm_cols
         if output_part in ("m", "s"):
             if self._has_phase:
                 raise ValueError(
-                    f"Projected mode {mode!r} with key_state (phase) is not "
-                    f"supported: the server returns only the {output_part!r} "
-                    "half, which carries no phase column."
+                    f"Mode {mode!r} with key_state (phase) is not supported: "
+                    f"the server returns only the {output_part!r} half, "
+                    "which carries no phase column."
                 )
             return (0, self._slave_dim)
         raise ValueError(f"Unrecognized policy mode {mode!r}")

@@ -75,7 +75,9 @@ metadata 内容取决于 backend；openpi backend 从 checkpoint 的 `metadata/`
                                       # 服务端 normalize 后投影到 mode。客户端照发
                                       # sm2sm 形态的 state；返回的 actions 已切到
                                       # mode 的输出半区。老 checkpoint 无此字段 =
-                                      # 原生模式（scheduler 对原生单半区模式启动即拒绝）
+                                      # 原生模式（scheduler 只接受输入部为 sm/smp
+                                      # 的原生模式——sm2sm/smp2smp/sm2m；原生
+                                      # s2s/s2m/m2m 启动即拒绝）
     "state_history_size": 3,          # state 序列布局
     "state_future_size": 3,
     "state_step": 1,
