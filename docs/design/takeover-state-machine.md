@@ -51,6 +51,9 @@
   master 列全部行 = 当前帧 slave，mask 全 1（对齐 ArxInputs 的
   `random_drop_master`），不依赖 robot 侧的空队列回退行为；
 - 插值锚点用实测 slave 当前位姿（机器人此刻停在哪就从哪起步）。
+- 首个 chunk 从 `action[0]` 开始执行；稳态才跳过 `latency_step` 个预测。
+  fresh auto 推理期间没有旧 chunk 在执行，若仍从 `action[latency_step]`
+  起步，会在一个 policy 周期内从实测位姿直追未来目标。
 
 **任务重置**（homing）= start auto 之外额外做：phase→initial、清锁、epoch
 自增（废弃在飞 chunk）、robot 清动作历史、保持暂停（Enter 放行）。

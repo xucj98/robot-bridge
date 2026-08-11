@@ -215,7 +215,10 @@ def test_enter_autonomous_keeps_phase_lock(stack):
     scheduler._iter_latency = LATENCY
     scheduler._iter_context_epoch = scheduler._context_epoch
     policy_result = {"actions": np.full((20, 29), 9.0, dtype=np.float32)}
-    robot_obs = {"master_state": np.zeros((H + 1 + 3, 14), dtype=np.float32)}
+    robot_obs = {
+        "slave_state": np.zeros((H + 1, 14), dtype=np.float32),
+        "master_state": np.zeros((H + 1 + 3, 14), dtype=np.float32),
+    }
     assert scheduler.build_act_request(policy_result, robot_obs) is not None
     assert scheduler._phase == 4.0
 
@@ -229,7 +232,10 @@ def test_mid_inference_phase_override_drops_chunk(stack):
     scheduler._iter_context_epoch = scheduler._context_epoch  # obs snapshot
 
     policy_result = {"actions": np.full((20, 29), 2.0, dtype=np.float32)}
-    robot_obs = {"master_state": np.zeros((H + 1 + 3, 14), dtype=np.float32)}
+    robot_obs = {
+        "slave_state": np.zeros((H + 1, 14), dtype=np.float32),
+        "master_state": np.zeros((H + 1 + 3, 14), dtype=np.float32),
+    }
 
     # no override: chunk executes, phase advances to the prediction
     req = scheduler.build_act_request(policy_result, robot_obs)

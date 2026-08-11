@@ -18,10 +18,12 @@ robot's queue.  ``latency_step`` is the single timing parameter:
     latency_step = 0: synchronous behaviour — the queue drains fully
         before each observation, no future action is known (future
         master/phase padded + mask=1), no predicted steps skipped.
-    latency_step > 0: inference overlaps execution.  The pending
-        min(latency_step, state_future_size) actions serve as known
-        future master frames; the first latency_step predictions are
-        skipped (they "execute during inference").
+    latency_step > 0: inference overlaps execution.  In steady state,
+        the pending min(latency_step, state_future_size) actions serve
+        as known future master frames and the first latency_step new
+        predictions are skipped (they "execute during inference").
+        A fresh autonomous start has no pending chunk, so it executes
+        from action 0 instead.
 
 Phase ownership: the master history is a physical quantity and stays
 in the robot's action queue (queried via ``master_state_ts``); the
@@ -222,6 +224,7 @@ class OpenPiScheduler(SchedulerBase):
                 logger.info("Prompt %d%s %s", i, marker, prompt)
 
         self._auto_starting = True
+        self._iter_auto_starting = True
         self._iter_latency = self._latency_step
         self._iter_future = min(self._iter_latency, self._state_future_size)
         self._anchor_probe = False
@@ -462,6 +465,7 @@ class OpenPiScheduler(SchedulerBase):
         status.update({
             "latency_step": self._latency_step,
             "move_steps": self._move_steps,
+            "auto_starting": self._auto_starting,
             "single_step": self._single_step,
             "prompt": self._prompt,
             "prompts": self._prompts,
@@ -505,8 +509,11 @@ class OpenPiScheduler(SchedulerBase):
             self._do_homing()
 
         # Snapshot latency for this iteration — the keyboard may change
-        # it between calls; obs/act of one iteration must agree.
+        # it between calls; obs/act of one iteration must agree.  Fresh
+        # autonomous start is snapshotted for the same reason: state,
+        # interpolation anchor, and action slice must make one decision.
         self._iter_latency = self._latency_step
+        self._iter_auto_starting = self._auto_starting
         self._iter_future = min(self._iter_latency, self._state_future_size)
 
         dt = self._state_step / self._policy_hz
@@ -524,7 +531,7 @@ class OpenPiScheduler(SchedulerBase):
         # policy actions, so no master is requested at all — the state
         # is built in training's drop-master form (master := current
         # slave, mask=1) instead of relying on robot-side fallbacks.
-        if not self._auto_starting:
+        if not self._iter_auto_starting:
             req["master_state_ts"] = history_ts + future_ts
             # Anchor probe: the interpolation anchor in build_act_request
             # must be the command-chain tail — the pose where the new
@@ -574,7 +581,11 @@ class OpenPiScheduler(SchedulerBase):
         state = np.zeros((self._state_seq_len, self._state_width), dtype=np.float32)
         state[:, : self._slave_dim] = slave_seq
 
-        if "master_state" in robot_obs:
+        if not self._iter_auto_starting:
+            if "master_state" not in robot_obs:
+                raise ValueError(
+                    "master_state missing during steady autonomous execution"
+                )
             master_seq = np.asarray(robot_obs["master_state"], dtype=np.float32)
             if self._anchor_probe:
                 # Last frame is the anchor probe (queue tail) for
@@ -591,10 +602,19 @@ class OpenPiScheduler(SchedulerBase):
                 state[self._state_seq_len - master_pad :, -1] = 1.0
         else:
             # Training-style drop-master: every row's master is the
-            # current slave pose, all rows masked.
+            # current slave pose.  The mask bit mirrors the training
+            # augmentation: only checkpoints trained with
+            # random_drop_master > 0 ever saw mask=1 — for one trained
+            # without it (e.g. an s2m with dm=0) a set mask is an
+            # out-of-distribution input that produces garbage first
+            # chunks (measured at rest: 0.29m instantaneous jump with
+            # mask=1 vs 0.003m with mask=0).  Metadata absent (legacy
+            # checkpoints / mock) keeps the historical mask=1.
             current_slave = slave_seq[self._state_history_size]
             state[:, self._slave_dim : self._master_end] = current_slave
-            state[:, -1] = 1.0
+            dm = self._policy_meta.get("random_drop_master")
+            if dm is None or dm > 0:
+                state[:, -1] = 1.0
 
         # Snapshot the context epoch together with the inputs — if a
         # manual phase/prompt change lands while this chunk is being
@@ -659,7 +679,11 @@ class OpenPiScheduler(SchedulerBase):
                 f"narrow for the executable columns [{lo}, {hi})."
             )
 
-        start = self._iter_latency
+        # Latency skipping is only valid while an older chunk executes
+        # during inference.  Fresh auto (startup, post-homing, or a
+        # takeover→auto transition) has no older chunk and holds still,
+        # so its first executable prediction is action 0.
+        start = 0 if self._iter_auto_starting else self._iter_latency
         end = start + self._move_steps
         master_actions = actions[start:end, lo:hi]
 
@@ -671,10 +695,34 @@ class OpenPiScheduler(SchedulerBase):
         # the tail when iter_future == iter_latency).  On the first
         # autonomous iteration there is no master — the robot rests at
         # the measured slave pose, so anchor there.
-        if "master_state" in robot_obs:
+        if not self._iter_auto_starting:
+            if "master_state" not in robot_obs:
+                raise ValueError(
+                    "master_state missing during steady autonomous execution"
+                )
             anchor = np.asarray(robot_obs["master_state"], dtype=np.float32)[-1]
         else:
             anchor = np.asarray(robot_obs["slave_state"], dtype=np.float32)[-1]
+
+        if self._iter_auto_starting:
+            action0 = actions[0, lo:hi]
+            latency_index = min(self._iter_latency, len(actions) - 1)
+            latency_action = actions[latency_index, lo:hi]
+
+            def _position_delta(target):
+                return (
+                    float(np.linalg.norm(target[:3] - anchor[:3])),
+                    float(np.linalg.norm(target[7:10] - anchor[7:10])),
+                )
+
+            a0_left, a0_right = _position_delta(action0)
+            al_left, al_right = _position_delta(latency_action)
+            logger.info(
+                "Fresh autonomous boundary: drop-master state, anchor=measured_slave, "
+                "start=action[0]; position delta action[0]=(L %.3fm, R %.3fm), "
+                "action[%d]=(L %.3fm, R %.3fm)",
+                a0_left, a0_right, latency_index, al_left, al_right,
+            )
         interp_input = np.concatenate([[anchor], master_actions])
 
         if self._interpolate_factor > 1:

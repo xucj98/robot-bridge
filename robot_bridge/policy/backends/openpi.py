@@ -129,9 +129,16 @@ class OpenPiBackend(PolicyBackend):
         # (state is projected after normalization, actions are
         # returned already sliced to the output half).  Legacy configs
         # predate the field — absent means a native-mode checkpoint.
+        # random_drop_*: training-time augmentation rates.  The
+        # scheduler needs random_drop_master to decide whether the
+        # first-iteration drop-master form may set the mask bit — a
+        # checkpoint trained with rate 0 never saw mask=1, and feeding
+        # it one produces out-of-distribution garbage (measured on a
+        # dm=0 s2m: 0.29m instantaneous jump from rest).
         for field in ("mode", "project_from_sm2sm", "state_history_size",
                       "state_future_size", "state_step", "slave_state_dim",
-                      "action_dim"):
+                      "action_dim", "random_drop_master",
+                      "random_drop_future", "random_drop_history"):
             value = getattr(data_cfg, field, None)
             if value is not None:
                 meta[field] = value

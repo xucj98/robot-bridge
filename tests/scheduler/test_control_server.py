@@ -24,7 +24,13 @@ from robot_bridge.scheduler.control import ControlServer
 from robot_bridge.scheduler.openpi import OpenPiScheduler
 from robot_bridge.utils.logging import configure_logging, get_recent_logs
 
-from tests.scheduler.test_openpi import FakePhaseBackend, dataset_dir  # noqa: F401
+from tests.scheduler.test_openpi import (  # noqa: F401
+    FakePhaseBackend,
+    H,
+    HORIZON,
+    MOVE,
+    dataset_dir,
+)
 
 PORT = 18800
 
@@ -159,6 +165,28 @@ def test_control_status_and_actions(control_stack):
         assert scheduler._auto_starting is True
         assert scheduler._phase == 0.0          # back to initial_phase
         assert scheduler._phase_locked is False  # task reset clears the lock
+
+        # Post-homing is one atomic fresh-auto iteration: it requests no
+        # master/queue-tail probe, ignores even an accidentally supplied
+        # stale master, anchors at measured slave, and starts at action 0.
+        obs_req = scheduler.build_obs_request()
+        assert "master_state_ts" not in obs_req
+        assert "wait_condition" not in obs_req
+
+        scheduler._iter_context_epoch = scheduler._context_epoch
+        scheduler._single_step = False
+        actions = np.zeros((HORIZON, 29), dtype=np.float32)
+        for i in range(HORIZON):
+            actions[i, 14:28] = (i + 1) * 0.001
+        act_req = scheduler.build_act_request(
+            {"actions": actions},
+            {
+                "slave_state": np.zeros((H + 1, 14), dtype=np.float32),
+                "master_state": np.full((1, 14), 100.0, dtype=np.float32),
+            },
+        )
+        np.testing.assert_allclose(act_req["actions"]["arms"][0], 0.001)
+        assert len(act_req["actions"]["arms"]) == MOVE
     finally:
         c.close()
 

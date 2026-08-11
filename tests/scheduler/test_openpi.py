@@ -165,7 +165,7 @@ def test_no_phase_e2e(dataset_dir, tmp_path):
     for st in states:
         assert (st[:, 28] == 0.0).all()
     cur0_master = states[0][H, 14]
-    np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 15, atol=1e-4)
+    np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 11, atol=1e-4)
 
 
 def test_phase_e2e(dataset_dir, tmp_path):
@@ -218,16 +218,16 @@ def test_phase_e2e(dataset_dir, tmp_path):
     np.testing.assert_allclose(states[0][:, 14], states[0][H, 0], atol=1e-6)
     assert (states[0][:, 31] == 1.0).all()
 
-    # iter0 predictions: phase_j = 0.1*(j+1); the scalar phase advances
-    # to the step executing at the next obs (chunk index end-latency-1
-    # = 14 → 0.1*15 = 1.5), filled into every row of the window.
-    np.testing.assert_allclose(states[1][:, 28], 1.5, atol=1e-5)
+    # Fresh auto has no old chunk executing during inference, so iter0
+    # executes actions[0:15] (not actions[latency:latency+15]).  At the
+    # next obs 11 steps have executed and 4 remain, hence phase=1.1.
+    np.testing.assert_allclose(states[1][:, 28], 1.1, atol=1e-5)
 
     # master window: controller executed 11 steps (queue drained to 4),
-    # current master = 11th executed = cur0 + 0.001*15; future from queue.
+    # current master = 11th executed = cur0 + 0.001*11; future from queue.
     cur0_master = states[0][H, 14]
-    np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 15, atol=1e-4)
-    np.testing.assert_allclose(states[1][H + 3, 14], cur0_master + 0.001 * 18, atol=1e-4)
+    np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 11, atol=1e-4)
+    np.testing.assert_allclose(states[1][H + 3, 14], cur0_master + 0.001 * 14, atol=1e-4)
     # future fully served from queue (min(4,3)=3) → no mask
     assert (states[1][:, 31] == 0.0).all()
 
@@ -366,7 +366,7 @@ def test_projected_m2m_e2e(dataset_dir, tmp_path):
     # The executed master chain advances by the predicted deltas —
     # proof the (horizon, 14) return was sliced as [0, 14).
     cur0_master = states[0][H, 14]
-    np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 15, atol=1e-4)
+    np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 11, atol=1e-4)
 
 
 def test_native_sm2m_e2e(dataset_dir, tmp_path):
@@ -402,7 +402,7 @@ def test_native_sm2m_e2e(dataset_dir, tmp_path):
     states = backend.received
     assert states[0].shape == (H + 1 + F, 32)
     cur0_master = states[0][H, 14]
-    np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 15, atol=1e-4)
+    np.testing.assert_allclose(states[1][H, 14], cur0_master + 0.001 * 11, atol=1e-4)
 
 
 def test_native_single_half_mode_rejected(dataset_dir, tmp_path):
@@ -451,3 +451,52 @@ def test_wire_action_width_mismatch_raises(dataset_dir, tmp_path):
     finally:
         robot_server.shutdown()
         policy_server.shutdown()
+
+
+class FakeS2MNoDropBackend(FakeProjectedM2MBackend):
+    """Projected s2m trained WITHOUT drop-master (random_drop_master=0):
+    the first autonomous iteration must not set the mask bit — the
+    model never saw mask=1 in training."""
+
+    def get_metadata(self):
+        meta = super().get_metadata()
+        meta["mode"] = "s2m"
+        meta["random_drop_master"] = 0.0
+        return meta
+
+
+def test_no_drop_master_training_keeps_mask_zero(dataset_dir, tmp_path):
+    port = 18810
+    controller = X2RobotOfflineController({
+        "dataset_dir": str(dataset_dir),
+        "output_dir": str(tmp_path),
+    })
+    backend = FakeS2MNoDropBackend()
+    robot_server, policy_server = _serve(port, controller, backend)
+
+    cfg_client = WebSocketClient(url=f"ws://127.0.0.1:{port}")
+    assert cfg_client.call({"cmd": "configure", "master_source": "last_infer"})["status"] == "ok"
+    cfg_client.close()
+
+    try:
+        scheduler = OpenPiScheduler(
+            policy_url=f"ws://127.0.0.1:{port + 1}",
+            robot_url=f"ws://127.0.0.1:{port}",
+            latency_step=LATENCY,
+            move_steps=MOVE,
+            control_hz=SOURCE_FPS,
+        )
+        scheduler._single_step = False
+        scheduler.run()
+    finally:
+        robot_server.shutdown()
+        policy_server.shutdown()
+
+    states = backend.received
+    # First autonomous iteration: drop-master VALUE form (master :=
+    # current slave) but the mask column stays 0 — dm=0 training never
+    # saw mask=1.
+    np.testing.assert_allclose(states[0][:, 14], states[0][H, 0], atol=1e-6)
+    assert (states[0][:, 31] == 0.0).all()
+    # Later iterations unchanged (mask 0, real master).
+    assert (states[1][:, 31] == 0.0).all()
