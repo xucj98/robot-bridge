@@ -8,3 +8,4 @@ params:
 env_map:
   params.dataset_dir: RB_X2ROBOT_OFFLINE_DATASET_DIR
   params.num_episodes: RB_X2ROBOT_OFFLINE_NUM_EPISODES
+  params.output_dir: RB_X2ROBOT_OFFLINE_OUTPUT_DIR

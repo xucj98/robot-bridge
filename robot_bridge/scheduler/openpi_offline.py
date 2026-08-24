@@ -1,7 +1,9 @@
-"""Offline scheduler for openpi smp2smp mode (slave+master+phase).
+"""Offline scheduler for OpenPI sm2sm policies.
 
 Designed to run against the ``x2robot_offline`` dataset controller for
-offline evaluation of phase-augmented (key-state) sm2sm checkpoints.
+offline evaluation of plain, phase-augmented, and shared-memory sm2sm
+checkpoints. Recurrent memory is owned here: the policy server only maps
+each inference dictionary to an output dictionary and remains stateless.
 All training-time parameters (state layout, policy_hz, phase spec)
 come from the policy server's checkpoint metadata; at startup the
 scheduler pushes ``control_hz`` (= policy_hz, no interpolation) and
@@ -53,7 +55,7 @@ logger = logging.getLogger(__name__)
 
 
 class OpenPiOfflineScheduler(SchedulerBase):
-    """Offline evaluation scheduler for phase-augmented sm2sm checkpoints.
+    """Offline evaluation scheduler for sm2sm checkpoints.
 
     Config params:
         latency_step: simulated pipeline latency in policy steps
@@ -138,6 +140,31 @@ class OpenPiOfflineScheduler(SchedulerBase):
             self._phase_col = None
             self._master_end = 2 * self._slave_dim
 
+        self._memory_spec = self._policy_meta.get("memory")
+        self._has_memory = self._memory_spec is not None
+        self._memory_representation = None
+        self._memory_ids = None
+        self._dense_memory = None
+        self._memory_slice = None
+        if self._has_memory:
+            self._memory_representation = str(self._memory_spec.get("representation") or "")
+            field = self._memory_spec.get("field") or {}
+            labels = list(field.get("labels") or [])
+            initial_label = field.get("initial_value")
+            initial_id = labels.index(initial_label) if initial_label in labels else 0
+            if self._memory_representation == "full_state":
+                dense_layout = self._memory_spec.get("dense_layout") or {}
+                start, stop = dense_layout.get("memory_dim", [self._master_end, self._master_end])
+                self._memory_slice = slice(int(start), int(stop))
+                width = self._memory_slice.stop - self._memory_slice.start
+                self._dense_memory = np.zeros(width, dtype=np.float32)
+                if initial_id > 0 and initial_id <= width:
+                    self._dense_memory[initial_id - 1] = 1.0
+            elif "state_token" in self._memory_representation:
+                self._memory_ids = np.asarray([initial_id], dtype=np.int32)
+            else:
+                raise ValueError(f"Unsupported shared-memory representation: {self._memory_representation!r}")
+
         # At observation time the next latency_step actions are already
         # committed (pending in the queue), so that many future frames
         # are known.  The source only decides their values (GT vs
@@ -153,13 +180,14 @@ class OpenPiOfflineScheduler(SchedulerBase):
         self._auto_starting = True
         logger.info(
             "latency_step=%d master_source=%s phase_source=%s seq_len=%d "
-            "future_known=%d has_phase=%s",
+            "future_known=%d has_phase=%s memory=%s",
             self._latency_step, self._master_source, self._phase_source,
             self._state_seq_len, self._master_future_count, self._has_phase,
+            self._memory_representation,
         )
 
     def _configure_robot(self):
-        """Push control_hz + key_state + context sources to the robot server."""
+        """Push control rate, evaluation metadata, and context sources."""
         req = {
             "cmd": "configure",
             "control_hz": self._policy_hz,
@@ -169,6 +197,9 @@ class OpenPiOfflineScheduler(SchedulerBase):
         key_state = self._policy_meta.get("key_state")
         if key_state is not None:
             req["key_state"] = key_state
+        memory = self._policy_meta.get("memory")
+        if memory is not None:
+            req["memory"] = memory
         resp = self._robot_client.call(req)
         if resp.get("status") != "ok":
             raise RuntimeError(f"Robot configure failed: {resp}")
@@ -230,6 +261,8 @@ class OpenPiOfflineScheduler(SchedulerBase):
             # Single scalar filled into every row, matching training.
             phase = float(np.asarray(robot_obs["phase"]).reshape(-1)[0])
             state[:, self._phase_col] = phase
+        if self._memory_representation == "full_state":
+            state[:, self._memory_slice] = self._dense_memory
 
         # Mask padded (inpainting) master frames
         if master_pad > 0:
@@ -240,7 +273,7 @@ class OpenPiOfflineScheduler(SchedulerBase):
             from robot_bridge.utils.image import decode_jpeg
             images = {name: decode_jpeg(data) for name, data in images.items()}
 
-        return {
+        policy_obs = {
             "images": {
                 "left_wrist_view": np.asarray(images["left_wrist_view"][-1], dtype=np.uint8),
                 "face_view": np.asarray(images["face_view"][-1], dtype=np.uint8),
@@ -249,6 +282,9 @@ class OpenPiOfflineScheduler(SchedulerBase):
             "prompt": robot_obs.get("prompt") or self._default_prompt,
             "state": state,
         }
+        if self._memory_ids is not None:
+            policy_obs["key_state_input_ids"] = self._memory_ids.copy()
+        return policy_obs
 
     def build_act_request(self, policy_result: Dict[str, Any], robot_obs: Dict[str, Any]) -> Dict[str, Any]:
         """Extract master (+phase) predictions; no interpolation.
@@ -257,6 +293,25 @@ class OpenPiOfflineScheduler(SchedulerBase):
         during inference"); with latency_step = 0 nothing is skipped.
         """
         actions = np.asarray(policy_result["actions"], dtype=np.float32)
+
+        # Memory is a query-level recurrent value owned exclusively by the
+        # scheduler. Full-state predicts it in the continuous action block;
+        # serial-soft returns it as an extra infer-dictionary field.
+        if self._memory_representation == "full_state":
+            if actions.shape[1] < self._memory_slice.stop:
+                raise ValueError(
+                    f"Full-state actions width {actions.shape[1]} does not contain {self._memory_slice}"
+                )
+            self._dense_memory = np.array(actions[0, self._memory_slice], dtype=np.float32, copy=True)
+        elif self._memory_ids is not None:
+            if "key_state_prediction" not in policy_result:
+                raise ValueError("Serial-memory policy response is missing key_state_prediction")
+            predicted = np.asarray(policy_result["key_state_prediction"], dtype=np.int32)
+            if predicted.shape != self._memory_ids.shape:
+                raise ValueError(
+                    f"key_state_prediction shape {predicted.shape} does not match memory {self._memory_ids.shape}"
+                )
+            self._memory_ids = predicted.copy()
 
         start = self._latency_step
         end = start + self._move_steps

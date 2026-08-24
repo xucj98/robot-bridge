@@ -150,6 +150,50 @@ class FakePlainSm2SmBackend(FakePhaseBackend):
         return {"actions": result["actions"][:, :28]}
 
 
+SHARED_MEMORY_BASE = {
+    "schema_version": 1,
+    "encoding": "shared_memory",
+    "field": {
+        "name": "drawer_target",
+        "initial_value": "observe",
+        "labels": ["observe", "item_1", "item_2", "item_3"],
+    },
+    "dense_layout": {"robot_dim": 28, "memory_dim": [28, 31], "availability_mask_dim": 31},
+}
+
+
+class FakeFullMemoryBackend(FakePlainSm2SmBackend):
+    def get_metadata(self):
+        meta = super().get_metadata()
+        meta["action_dim"] = 31
+        meta["memory"] = {**SHARED_MEMORY_BASE, "representation": "full_state"}
+        return meta
+
+    def infer(self, obs):
+        result = super().infer(obs)
+        actions = np.zeros((HORIZON, 31), dtype=np.float32)
+        actions[:, :28] = result["actions"]
+        actions[:, 28] = 1.0
+        return {"actions": actions}
+
+
+class FakeSerialMemoryBackend(FakePlainSm2SmBackend):
+    def __init__(self):
+        super().__init__()
+        self.received_memory = []
+
+    def get_metadata(self):
+        meta = super().get_metadata()
+        meta["memory"] = {**SHARED_MEMORY_BASE, "representation": "state_token_serial_soft"}
+        return meta
+
+    def infer(self, obs):
+        memory = np.asarray(obs["key_state_input_ids"], dtype=np.int32)
+        self.received_memory.append(memory.copy())
+        result = super().infer(obs)
+        return {**result, "key_state_prediction": np.asarray([1], dtype=np.int32)}
+
+
 _PORT = [18700]
 
 
@@ -307,3 +351,27 @@ def test_latency4_last_infer(dataset_dir, tmp_path):
     np.testing.assert_allclose(st[H, 14], cur0 + 0.001 * 15, atol=1e-4)
     np.testing.assert_allclose(st[H + 1, 14], cur0 + 0.001 * 16, atol=1e-4)
     np.testing.assert_allclose(st[H + 3, 14], cur0 + 0.001 * 18, atol=1e-4)
+
+
+def test_full_shared_memory_is_scheduler_owned(dataset_dir, tmp_path):
+    backend, _ = _run_case(
+        dataset_dir, tmp_path, "dataset", "dataset",
+        backend_cls=FakeFullMemoryBackend,
+    )
+    assert len(backend.received) > 1
+    np.testing.assert_array_equal(backend.received[0][:, 28:31], 0.0)
+    np.testing.assert_array_equal(
+        backend.received[1][:, 28:31],
+        np.broadcast_to(np.asarray([1.0, 0.0, 0.0]), (H + 1 + F, 3)),
+    )
+
+
+def test_serial_shared_memory_uses_infer_dictionary(dataset_dir, tmp_path):
+    backend, _ = _run_case(
+        dataset_dir, tmp_path, "dataset", "dataset",
+        backend_cls=FakeSerialMemoryBackend,
+    )
+    assert len(backend.received_memory) > 1
+    np.testing.assert_array_equal(backend.received_memory[0], [0])
+    for memory in backend.received_memory[1:]:
+        np.testing.assert_array_equal(memory, [1])

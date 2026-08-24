@@ -84,10 +84,12 @@ class OpenPiBackend(PolicyBackend):
 
     def infer(self, obs: Dict[str, Any]) -> Dict[str, Any]:
         result = self._policy.infer(obs)
-        return {
-            "actions": np.asarray(result["actions"], dtype=np.float32),
-            "policy_timing": result.get("policy_timing", {}),
-        }
+        # Keep the infer dictionary extensible. In particular, serial-memory
+        # policies return key_state_prediction/logits for the scheduler to own
+        # and feed back on its next request. The backend remains stateless.
+        output = dict(result)
+        output["actions"] = np.asarray(result["actions"], dtype=np.float32)
+        return output
 
     def get_metadata(self) -> Dict[str, Any]:
         """Expose training-time parameters for scheduler auto-configuration.
@@ -116,6 +118,9 @@ class OpenPiBackend(PolicyBackend):
             key_state: phase/key-state spec from the training dataset
                 (phase_dim_index, ordered_key_frame_specs,
                 annotation_relative_path, phase_labels, ...).
+            memory: shared-memory schema and representation. This is
+                descriptive metadata only; recurrent values remain owned
+                by the scheduler and travel in the ordinary infer dict.
             prompts: distinct training prompts in first-appearance
                 order (absent for promptless checkpoints).
             policy_dir: the loaded checkpoint directory — a fact
@@ -124,6 +129,7 @@ class OpenPiBackend(PolicyBackend):
         """
         meta: Dict[str, Any] = {"policy_dir": self._policy_dir}
         data_cfg = self._train_config.data
+        policy_metadata = self._policy.metadata or {}
         # project_from_sm2sm: the checkpoint was trained on the full
         # sm2sm dataset with a server-side projection into `mode`
         # (state is projected after normalization, actions are
@@ -142,6 +148,10 @@ class OpenPiBackend(PolicyBackend):
             value = getattr(data_cfg, field, None)
             if value is not None:
                 meta[field] = value
+        x2robot_meta = policy_metadata.get("x2robot") or {}
+        for field in ("mode", "state_history_size", "state_future_size", "state_step", "slave_state_dim"):
+            if field not in meta and x2robot_meta.get(field) is not None:
+                meta[field] = x2robot_meta[field]
         action_horizon = getattr(self._train_config.model, "action_horizon", None)
         if action_horizon is not None:
             meta["action_horizon"] = action_horizon
@@ -173,9 +183,43 @@ class OpenPiBackend(PolicyBackend):
                         prompts.append(prompt)
                 if prompts:
                     meta["prompts"] = prompts
-                # Drop the bulky per-episode list — schedulers/controllers
-                # resolve episodes from raw annotations instead.
-                meta["key_state"] = {k: v for k, v in key_state.items() if k != "episodes"}
+                if key_state.get("encoding") == "shared_memory":
+                    episodes = key_state.get("episodes") or []
+                    memory = {k: v for k, v in key_state.items() if k != "episodes"}
+                    memory["representation"] = policy_metadata.get(
+                        "representation", getattr(data_cfg, "representation", None)
+                    )
+                    memory["schema"] = policy_metadata.get("memory_schema") or []
+                    memory["episode_names"] = [
+                        episode["source_episode"]
+                        for episode in episodes
+                        if episode.get("source_episode")
+                    ]
+                    meta["memory"] = memory
+                    robot_dim = int(memory.get("dense_layout", {}).get("robot_dim", 28))
+                    memory_dim_range = memory.get("dense_layout", {}).get("memory_dim", [robot_dim, robot_dim])
+                    representation = str(memory.get("representation") or "")
+                    meta["action_dim"] = (
+                        int(memory_dim_range[1]) if representation == "full_state" else robot_dim
+                    )
+                else:
+                    # Drop the bulky per-episode list — phase-aware controllers
+                    # resolve episodes from raw annotations instead.
+                    meta["key_state"] = {k: v for k, v in key_state.items() if k != "episodes"}
+
+        if meta.get("memory") is not None and not meta.get("prompts"):
+            # RMBench checkpoints snapshot the conversion config beside the
+            # portable train/dataset metadata. Use its task prompt when the
+            # LeRobot dataset metadata does not carry per-episode prompts.
+            from pathlib import Path
+            import yaml
+
+            snapshot = Path(self._policy_dir) / "metadata" / "rmbench_data_meta" / "key_state_config.yaml"
+            if snapshot.is_file():
+                payload = yaml.safe_load(snapshot.read_text(encoding="utf-8")) or {}
+                prompt = (payload.get("dataset") or {}).get("task_prompt")
+                if prompt:
+                    meta["prompts"] = [str(prompt)]
         if self._policy_hz_override is not None:
             override = float(self._policy_hz_override)
             if "policy_hz" not in meta:

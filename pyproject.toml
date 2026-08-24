@@ -8,7 +8,10 @@ dependencies = [
     "scipy",
     "opencv-python",
     "matplotlib",
-    "gradio",
+    # Gradio 6 requires huggingface-hub 1.x, while the transformers
+    # version used by OpenPI requires huggingface-hub < 1.0.
+    "gradio<6",
+    "huggingface-hub<1.0",
     "plotly",
     "socksio",
     "mcap",

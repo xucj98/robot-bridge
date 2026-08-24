@@ -235,6 +235,7 @@ class X2RobotOfflineController(RobotControllerBase):
 
         # Configure-pushed settings (defaults until configure arrives)
         self._key_state: Optional[Dict[str, Any]] = config.get("key_state")
+        self._memory: Optional[Dict[str, Any]] = config.get("memory")
         self._master_source = config.get("master_source", "dataset")
         self._phase_source = config.get("phase_source", "dataset")
 
@@ -289,6 +290,12 @@ class X2RobotOfflineController(RobotControllerBase):
                 k: self._key_state.get(k)
                 for k in ("annotation_relative_path", "phase_labels")
             }
+        if request.get("memory") is not None:
+            self._memory = request["memory"]
+            applied["memory"] = {
+                "representation": self._memory.get("representation"),
+                "episodes": len(self._memory.get("episode_names") or []),
+            }
         for key in ("master_source", "phase_source"):
             if request.get(key) is not None:
                 value = request[key]
@@ -323,9 +330,12 @@ class X2RobotOfflineController(RobotControllerBase):
         episodes = []
         skipped_missing = 0
         skipped_invalid = 0
+        allowed_memory_episodes = set((self._memory or {}).get("episode_names") or [])
         self._episode_boundaries: Dict[str, tuple] = {}
         for p in sorted(glob.glob(os.path.join(self._dataset_dir, "*"))):
             if not os.path.isdir(p):
+                continue
+            if allowed_memory_episodes and os.path.basename(p) not in allowed_memory_episodes:
                 continue
             if not glob.glob(os.path.join(p, "*.mp4")):
                 continue
@@ -348,6 +358,11 @@ class X2RobotOfflineController(RobotControllerBase):
             logger.info(
                 "Skipped %d episodes without phase annotation and %d with invalid annotations",
                 skipped_missing, skipped_invalid,
+            )
+        if allowed_memory_episodes:
+            logger.info(
+                "Shared-memory checkpoint selected %d/%d recorded episodes",
+                len(episodes), len(allowed_memory_episodes),
             )
         return episodes
 
