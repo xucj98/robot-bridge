@@ -80,11 +80,14 @@ REMOTE_SCAN_SCRIPT = (
     # "|| exit": a bare "&&" would only short-circuit the first find and
     # the rest would silently scan the caller's cwd
     "cd {root} || exit 9; "
-    "find . -mindepth 3 -maxdepth 3 -type d -regex '.*/[0-9]+' -printf '%P\\t%T@\\n'; "
+    # Training groups may be symlinks into another checkpoint volume.
+    # GNU find does not descend directory symlinks by default, so use -L
+    # consistently for steps and their commit/metadata markers.
+    "find -L . -mindepth 3 -maxdepth 3 -type d -regex '.*/[0-9]+' -printf '%P\\t%T@\\n'; "
     "echo ---; "
-    "find . -mindepth 4 -maxdepth 4 -name _CHECKPOINT_METADATA -printf '%P\\n'; "
+    "find -L . -mindepth 4 -maxdepth 4 -name _CHECKPOINT_METADATA -printf '%P\\n'; "
     "echo ---; "
-    "find . -mindepth 4 -maxdepth 4 -type d -name metadata -printf '%P\\n'"
+    "find -L . -mindepth 4 -maxdepth 4 -type d -name metadata -printf '%P\\n'"
 )
 
 

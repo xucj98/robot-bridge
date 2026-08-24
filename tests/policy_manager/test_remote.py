@@ -25,6 +25,22 @@ def test_scan(train_root):
     assert all(m.mtime > 0 for m in models.values())
 
 
+def test_scan_follows_symlinked_group(tmp_path):
+    root = tmp_path / "train"
+    target = tmp_path / "external" / "linked_run" / "30000"
+    (target / "metadata").mkdir(parents=True)
+    (target / "_CHECKPOINT_METADATA").write_text("")
+    root.mkdir()
+    (root / "linked_group").symlink_to(target.parent.parent, target_is_directory=True)
+
+    source = TrainSource(alias="local", ssh_host=None, root=str(root))
+    models = {m.path: m for m in remote.scan(source)}
+
+    assert set(models) == {"linked_group/linked_run/30000"}
+    model = models["linked_group/linked_run/30000"]
+    assert model.committed and not model.legacy
+
+
 def test_scan_bad_root_raises():
     source = TrainSource(alias="local", ssh_host=None, root="/nonexistent/dir")
     with pytest.raises(RuntimeError):
