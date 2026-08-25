@@ -62,6 +62,7 @@ remote_socks_port="17897"
 robot_bridge_repo="git@github.com:xucj98/robot-bridge.git"
 sdk_robot_repo="git@github.com:X-Square-Robot/sdk_robot.git"
 sdk_wheel_url="https://github.com/X-Square-Robot/sdk_robot/releases/download/v1.0.9/x2robot-1.0.9-py3-none-any.whl"
+pip_index_url="https://pypi.tuna.tsinghua.edu.cn/simple"
 master_port="9948"
 sdk_url="x2://127.0.0.1:50051"
 sudo_password="123"
@@ -184,12 +185,13 @@ python3 -m venv .venv --prompt sdk_robot
 echo "Installing sdk_robot wheel"
 wheel_path="/tmp/x2robot-1.0.9-py3-none-any.whl"
 curl -L ${curl_proxy_args} -o "\$wheel_path" "${sdk_wheel_url}"
-".venv/bin/python" -m pip install --upgrade pip
-".venv/bin/python" -m pip install "\$wheel_path"
+".venv/bin/python" -m pip install -i "${pip_index_url}" --upgrade pip
+".venv/bin/python" -m pip install -i "${pip_index_url}" "\$wheel_path"
 
 echo "Installing robot-bridge into sdk_robot virtualenv"
 cd "\$HOME/Projects/robot-bridge"
-"\$HOME/Projects/sdk_robot/.venv/bin/python" -m pip install -e .
+"\$HOME/Projects/sdk_robot/.venv/bin/python" -m pip install \
+  -i "${pip_index_url}" -e .
 
 touch "\$HOME/.robot_bridge_env.sh"
 grep -qxF 'source ~/.robot_bridge_env.sh' "\$HOME/.bashrc" 2>/dev/null || echo 'source ~/.robot_bridge_env.sh' >> "\$HOME/.bashrc"
