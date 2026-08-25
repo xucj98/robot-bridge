@@ -134,6 +134,7 @@
   <span class="dot" id="conn-dot"></span>
   <h1>机器人启动器</h1>
   <span class="spacer"></span>
+  <button class="small" onclick="refreshStatus()">刷新状态</button>
   <a id="link-control" href="#" target="_blank">操作界面 ⧉</a>
   <a id="link-manager" href="#" target="_blank">模型管理 ⧉</a>
 </header>
@@ -267,7 +268,7 @@ function esc(s) {
     (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c]));
 }
 
-// -------------------------------------------------------------- 轮询
+// 页面每秒读取 Launcher 内存里的快照，以显示启动进度；这不会探活业务服务。
 async function poll() { await refresh(); setTimeout(poll, 1000); }
 
 async function refresh() {
@@ -433,6 +434,7 @@ function renderSettings() {
   const p = state.policy || {};
   const ph = document.getElementById("hint-policy");
   if (dirty.policy) { ph.textContent = "● 未保存"; ph.className = "hint warn"; }
+  else if (p.checked_at == null) { ph.textContent = "○ 未检查"; ph.className = "hint"; }
   else {
     ph.textContent = p.url ? (p.reachable ? "● 可用" : "✕ 不可用") : "";
     ph.className = "hint " + (p.reachable ? "ok" : "bad");
@@ -481,6 +483,7 @@ function openControl() {
   window.open(document.getElementById("link-control").href, "_blank");
 }
 function startAll() { cmd({cmd: "start_all"}); }
+function refreshStatus() { cmd({cmd: "refresh_status"}, "状态已刷新"); }
 function stopAll() {
   if (!confirm("停止全部服务？操作界面会断开。")) return;
   cmd({cmd: "stop_all"}, "已全部停止");

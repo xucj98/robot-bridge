@@ -92,7 +92,7 @@ def launcher(home, monitor):
         monitor=monitor,
         policy_metadata=lambda url: {"reachable": True, "metadata": {"policy_dir": "/ckpt/39999"},
                                      "model": "/ckpt/39999", "message": ""},
-        url_open=lambda url: True, clock=clock, sleep=clock.sleep)
+        clock=clock, sleep=clock.sleep)
 
 
 def ok(response):
@@ -103,27 +103,23 @@ def ok(response):
 # ----------------------------------------------------------------------
 # 分发与 status
 # ----------------------------------------------------------------------
-def test_targets_split_ssh_target_from_probe_host(home, monitor):
-    """ssh 目标可以是别名，探活地址必须来自 RB_ROBOT_URL（真机踩过）。"""
+def test_targets_accept_an_ssh_alias(home, monitor):
+    """被动状态查询直接使用 ssh 别名，不需要另造 socket 探活地址。"""
     settings_mod.env_file(home).write_text(
         ENV.replace("export RB_ROBOT_SSH=xr@172.16.12.118",
                     "export RB_ROBOT_SSH=jx-x1pro-369"), encoding="utf-8")
     launcher = server_mod.Launcher(repo_root=home, home=home, monitor=monitor,
-                                   policy_metadata=lambda url: {},
-                                   url_open=lambda url: False)
+                                   policy_metadata=lambda url: {})
     targets = launcher._targets()
     assert targets["robot"].ssh == "jx-x1pro-369"
-    assert targets["robot"].host == "172.16.12.118"
     assert targets["master"].ssh.endswith("@127.0.0.1")
-    assert targets["master"].host == "127.0.0.1"
 
 
 def test_targets_is_none_when_the_robot_machine_is_unset(tmp_path, monitor):
     settings_mod.env_file(tmp_path).write_text("export RB_PY=/usr/bin/python3\n",
                                                encoding="utf-8")
     launcher = server_mod.Launcher(repo_root=tmp_path, home=tmp_path,
-                                   monitor=monitor, policy_metadata=lambda url: {},
-                                   url_open=lambda url: False)
+                                   monitor=monitor, policy_metadata=lambda url: {})
     targets = launcher._targets()
     assert targets["robot"] is None and targets["scheduler"] is not None
 
@@ -148,8 +144,7 @@ def test_status_shape(launcher):
 
 def test_status_survives_a_missing_env_file(tmp_path, monitor):
     launcher = server_mod.Launcher(repo_root=tmp_path, home=tmp_path,
-                                   monitor=monitor, url_open=lambda url: False,
-                                   policy_metadata=lambda url: {})
+                                   monitor=monitor, policy_metadata=lambda url: {})
     launcher.poll()
     state = ok(launcher.handle({"cmd": "status"}))["state"]
     assert "x1pro_master.sh" in state["settings_error"]
@@ -216,7 +211,7 @@ def test_start_all_stops_when_policy_is_down(home, monitor):
     launcher = server_mod.Launcher(
         repo_root=home, home=home, monitor=monitor,
         policy_metadata=lambda url: {"reachable": False, "message": "拒绝连接"},
-        url_open=lambda url: False, clock=clock, sleep=clock.sleep)
+        clock=clock, sleep=clock.sleep)
     flow = run_flow(launcher)
     assert flow["failed"] and flow["step"] == 1
     assert "模型管理" in flow["message"]
@@ -377,11 +372,27 @@ def test_test_policy_returns_the_model_name(launcher):
 def test_policy_unreachable_message(home, monitor):
     launcher = server_mod.Launcher(
         repo_root=home, home=home, monitor=monitor,
-        policy_metadata=lambda url: {"reachable": False, "message": "拒绝连接"},
-        url_open=lambda url: False)
+        policy_metadata=lambda url: {"reachable": False, "message": "拒绝连接"})
     launcher.poll()
+    ok(launcher.handle({"cmd": "test_policy"}))
     policy = launcher.handle({"cmd": "status"})["state"]["policy"]
-    assert not policy["reachable"] and "模型管理" in policy["message"]
+    assert not policy["reachable"] and "拒绝连接" in policy["message"]
+
+
+def test_start_takes_one_snapshot_without_creating_a_poller(launcher, monitor):
+    launcher.start()
+    assert monitor.calls == [("poll", True)]
+    assert not hasattr(launcher, "_poller")
+
+
+def test_status_is_cached_and_refresh_is_explicit(launcher, monitor):
+    launcher.start()
+    monitor.calls.clear()
+    launcher.handle({"cmd": "status"})
+    launcher.handle({"cmd": "status"})
+    assert monitor.calls == []
+    ok(launcher.handle({"cmd": "refresh_status"}))
+    assert monitor.calls == [("poll", True)]
 
 
 # ----------------------------------------------------------------------

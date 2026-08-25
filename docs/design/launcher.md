@@ -1,6 +1,6 @@
 # Launcher（启动器）设计与实现方案
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-08-02（已在 jx-x1pro-m-H1 上部署
+> 与代码同步维护的 as-built 文档；最后核对：2026-08-25（已在 jx-x1pro-m-H1 上部署
 > 验证，代码在 `robot_bridge/launcher/`）。参考实现见
 > [policy-manager.md](policy-manager.md)，规范见 [conventions.md](conventions.md)。
 > 待办：按 policy manager 的方式拆成交互设计 + 实现设计 + `reference/launcher-api.md`
@@ -25,7 +25,8 @@
 
 边界：
 
-- **不管 policy server**（policy manager 的职责），只探活并显示当前模型 + 跳转链接；
+- **不管 policy server**（policy manager 的职责），只在[测试]和一键启动时检查一次、
+  显示当前模型并提供跳转链接；
 - **不碰任务语义**（phase/prompt/录制/接管在 scheduler 控制台 `:8088`）；
 - **不做代码同步**（`push_code.sh` 仍是开发者的事）；
 - **主臂 server 与 scheduler 固定在启动器本机**。别的拓扑（如自主模式 scheduler
@@ -39,9 +40,9 @@
                              ▼
                    Launcher（主臂机，常驻）
                        │ ssh + tmux（启动/停止/重启/抓 pane）
-                       │ TCP 探活
+                       │ ssh + ss（被动读取监听表）
       ┌────────────────┼──────────────────┬───────────────────┐
-      ▼                ▼                  ▼                   │ 探活（只读）
+      ▼                ▼                  ▼                   │ 显式 get_metadata
  tmux rb_master   tmux rb_scheduler   tmux rb_robot           ▼
  主臂 server:9948  scheduler:8088     从臂机 robot:9946   policy server（部署约定 :8946）
  （本机）          （本机）                                （policy manager 托管）
@@ -83,12 +84,13 @@
 ## 3. 页面
 
 单页，深色卡片，沿用 `scheduler/static/control.html` /
-`policy_manager/static/manager.html` 的风格与 1s 轮询。常规区域不出现 `RB_*`
+`policy_manager/static/manager.html` 的风格。页面每 1s 读取 Launcher 的内存快照，
+只用于显示启动进度，**不会触发服务探活**。常规区域不出现 `RB_*`
 变量名与 ssh/tmux 命令行；变量名、命令、日志路径放页尾「高级」折叠区。
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ ● 机器人启动器                     [操作界面 ⧉] [模型管理 ⧉]         │
+│ ● 机器人启动器        [刷新状态] [操作界面 ⧉] [模型管理 ⧉]         │
 ├──────────────────────────────────────────────────────────────────────┤
 │  系统未启动                                        [ ▶ 一键启动 ]     │
 │  ○ 主臂    本机                          未启动          [启动][日志] │
@@ -268,26 +270,25 @@ ssh 选项（`ssh.py` 一处定义）：
 
 启动器没有子进程，状态从两个可观测量推出：
 
-| 会话 | 端口 | 状态 |
+| 会话 | 监听端口 | 状态 |
 |------|------|------|
 | 不存在 | — | `idle` |
-| 存在 | 可 TCP connect | `running` |
+| 存在 | `ss -ltn` 中存在 | `running` |
 | 存在 | 不通，pane 含 `[process exited` | `error`（pane 内容即原始输出） |
 | 存在 | 不通，无该标记 | `starting`（超 30s 判 `error`） |
 
-**ssh 目标与探活地址是两个值，不能混用**（`Endpoint(ssh, host)`）：
-`RB_ROBOT_SSH` 常常是 `~/.ssh/config` 里的别名（现场每台机器都是），
-socket 连不了；探活地址取 `RB_ROBOT_URL` 的 host，那也正是 scheduler 要连的地址。
-拿别名去 TCP 探活的后果是**已经就绪的服务一直显示"启动中"直到超时**（真机踩过）。
-
-**就绪 = 端口可 TCP connect**：三个 server 都是先把控制器/调度器构造完再
+**就绪 = 目标机内核监听表里存在端口**：三个 server 都是先把控制器/调度器构造完再
 `serve_forever`，端口监听即可服务。scheduler 尤其成立——三个 `WebSocketClient` 在
 `SchedulerBase.__init__` 里就 eager connect（`base.py:119-120`、
 `openpi_takeover.py:114`），控制端口在 `run()` → `_startup()` 里才 bind
 （`base.py:522`），所以 8088 一开就意味着 policy/robot/master 都已连上。
 
-**轮询**：每 1s 只做 TCP connect（不 ssh、对端无日志噪音）；ssh 只在执行动作、
-端口不通需要区分 idle/starting/error、以及点[日志]时才发。
+**查询时机**：Launcher 启动时取一次快照；一键启动期间每 1s 查询到服务就绪；
+启动完成后不再常驻探活。操作者点[刷新状态]、启动/停止/重启服务时再查询。
+每台机器用一次 SSH 同时运行 `tmux list-sessions` 和 `ss -H -ltn`，主臂与 scheduler
+共用一份结果。`ss` 只读取内核监听表，不建立 TCP/WebSocket 连接，因此不会在服务
+日志中产生 `connection closed`。推理服务不在这些 tmux 会话里，只在[测试]或一键
+启动时建立一次正常 WebSocket 连接并调用 `get_metadata`。
 
 | 动作 | 实现 |
 |------|------|
@@ -373,8 +374,8 @@ SIGINT）、把 episode 打成 tar——是之后才在 `run_robot_server.py` �
 新增环境变量只有一个：`RB_LAUNCHER_PORT`（机器级，默认 8200）。
 
 `configs/launcher.yaml` 只放**就绪超时 30s**（先例：policy manager 的
-`probe_timeout_s`）。信号阶梯宽限期 5s/5s、TCP 探活间隔 1s 定死，与 policy manager
-一致（那边也是硬编码常量）。
+`probe_timeout_s`）。服务状态没有常驻探活间隔；停止宽限期与启动等待间隔在代码中
+固定。
 
 ## 7. 部署
 
@@ -500,7 +501,8 @@ WantedBy=default.target
 - **settings**：其余行逐字节不变；带引号/空格的值；不可解析形式与重复键标
   `editable=False` 且拒写；只按键名定位（键在文件中间/末尾各一个的 fixture）；
   原子写 + `.bak`；**文件不存在 → 抛错且不创建任何文件、不碰 `~/.profile`**。
-- **session**：假 `tmux`/`ssh`（PATH 注入）验证命令构造与状态表四种组合；
+- **session**：假 `tmux`/`ssh`（PATH 注入）验证一次 SSH 解析会话 + IPv4/IPv6 监听
+  端口、不连接业务端口，以及状态表四种组合；
   停止阶梯（C-c 后端口不释放 → 升级到 `kill-session`）；会话已存在时启动是 no-op。
 - **`_tmux_run.sh` 的 detached 分支**（bash + 真 tmux）：未设变量时行为与现状一致；
   `=1` 且会话存在 → exit 0 且不 attach；不存在 → 创建 detached 会话并 exit 0。
@@ -515,7 +517,8 @@ WantedBy=default.target
   `stop_all` 反序。
 - **preflight**：每类残留物的识别（改名 unit、`.desktop`、`@reboot`、`.bashrc` 行、
   正规 unit 不被误报、`rb_*` 会话只报告不拦）与退出码。
-- **server**：WS 打全部命令，验证互斥规则与 status 形状。
+- **server**：WS 打全部命令，验证互斥规则与 status 形状；断言 Launcher 启动只取
+  一次快照、不创建常驻 poller，普通 `status` 只读缓存，[刷新状态]才查询现场。
 
 `scripts/tests/launcher/ui_check.py`（无头 chromium 驱真页面，非破坏性）：
 页面逻辑 pytest 测不到，而它恰恰最容易错——**"改完点一下别处，未保存的输入被 1s

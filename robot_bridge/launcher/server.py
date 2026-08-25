@@ -3,7 +3,8 @@
 与 ``policy_manager/server.py`` 同构：一个端口发静态页（HTTP GET）+ JSON WS，
 ``{"id", "cmd", ...} → {"id", "status", ...}``，``handle_`` 前缀方法即全部命令面。
 
-编排（一键启动）在后台线程里跑，进度进 ``status`` 快照，页面 1s 轮询就能看到。
+编排（一键启动）在后台线程里跑，进度进 ``status`` 快照，页面读取快照就能看到。
+服务状态只在启动等待、操作动作和显式刷新时检查，不做常驻心跳。
 互斥规则在这里强制，UI 的按钮禁用只是提示。
 """
 
@@ -13,7 +14,6 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
-from urllib.parse import urlparse
 
 from robot_bridge.launcher import probe as probe_mod
 from robot_bridge.launcher import services as services_mod
@@ -37,7 +37,6 @@ class Launcher:
                  repo_root: Optional[Path] = None, home: Optional[Path] = None,
                  monitor: Optional[session_mod.SessionMonitor] = None,
                  policy_metadata: Optional[Callable[[str], Dict[str, Any]]] = None,
-                 url_open: Optional[Callable[[str], bool]] = None,
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep):
         config = config or {}
@@ -47,7 +46,6 @@ class Launcher:
         self._clock = clock
         self._sleep = sleep
         self._policy_metadata = policy_metadata or probe_mod.policy_metadata
-        self._url_open = url_open or probe_mod.url_open
 
         self._monitor = monitor or session_mod.SessionMonitor(
             repo_root=self._repo_root, targets=self._targets,
@@ -64,33 +62,22 @@ class Launcher:
                                       "steps": list(FLOW_STEPS), "message": "",
                                       "failed": False}
         self._flow_thread: Optional[threading.Thread] = None
-        self._stop = threading.Event()
-        self._poller: Optional[threading.Thread] = None
 
     # ------------------------------------------------------------------
     # 生命周期
     # ------------------------------------------------------------------
     def start(self) -> None:
+        """启动时取一次现场快照；之后不创建常驻探活线程。"""
         self.poll()
-        self._poller = threading.Thread(target=self._poll_loop,
-                                        name="launcher-poll", daemon=True)
-        self._poller.start()
 
     def shutdown(self) -> None:
         """启动器退出 —— **不动三个服务**，它们在 tmux 里常驻。"""
-        self._stop.set()
-
-    def _poll_loop(self) -> None:
-        while not self._stop.wait(1.0):
-            try:
-                self.poll()
-            except Exception:
-                logger.exception("状态轮询失败")
+        pass
 
     def poll(self) -> None:
         settings = self._read_settings()
-        self._monitor.poll()
-        self._poll_policy(settings)
+        self._monitor.poll(force_sessions=True)
+        self._sync_policy_settings(settings)
         with self._lock:
             if all(s["state"] == session_mod.IDLE for s in self._monitor.snapshot()):
                 self._pending_restart = False
@@ -107,22 +94,19 @@ class Launcher:
         return settings
 
     def _targets(self) -> Dict[str, Optional[session_mod.Endpoint]]:
-        """每个服务的 ssh 目标 + 探活地址。
-
-        两者必须分开：``RB_ROBOT_SSH`` 常常是 ssh 别名（socket 连不了），
-        探活地址取 ``RB_ROBOT_URL`` 里的 host——那也正是 scheduler 要连的地址。
-        """
+        """每个服务所在机器；状态通过这些机器的 SSH 被动读取。"""
         settings = settings_mod.read(self._home)
         robot_ssh = settings.value("RB_ROBOT_SSH")
-        robot_host = urlparse(settings.value("RB_ROBOT_URL") or "").hostname
-        local = session_mod.Endpoint(ssh=services_mod.local_target(),
-                                     host="127.0.0.1")
-        robot = (session_mod.Endpoint(ssh=robot_ssh, host=robot_host)
-                 if robot_ssh and robot_host else None)
+        local = session_mod.Endpoint(ssh=services_mod.local_target())
+        robot = session_mod.Endpoint(ssh=robot_ssh) if robot_ssh else None
         return {s.name: (robot if s.remote else local)
                 for s in services_mod.SERVICES}
 
-    def _poll_policy(self, settings) -> None:
+    def _sync_policy_settings(self, settings) -> None:
+        """同步配置到快照，不为探活连接推理服务。
+
+        推理服务只在点[测试]或一键启动时通过 ``get_metadata`` 检查一次。
+        """
         url = settings.value("RB_POLICY_URL") if settings else None
         with self._lock:
             previous = self._policy
@@ -131,20 +115,14 @@ class Launcher:
                                 "metadata": {}, "message": "还没设置推理服务地址",
                                 "checked_at": self._clock()}
                 return
-        # 常规轮询只做 TCP（对端日志里没有噪音）；模型名在刚变可达时取一次
-        reachable = self._url_open(url)
-        if reachable and not (previous.get("reachable") and previous.get("url") == url):
-            self.refresh_policy(url)
-            return
-        with self._lock:
-            self._policy = {**previous, "url": url, "reachable": reachable,
-                            "checked_at": self._clock()}
-            if not reachable:
-                self._policy.update(model=None, metadata={},
-                                    message="推理服务没在运行（去「模型管理」部署模型）")
+            if previous.get("url") == url:
+                return
+            self._policy = {"url": url, "reachable": False, "model": None,
+                            "metadata": {}, "message": "尚未检查",
+                            "checked_at": None}
 
     def refresh_policy(self, url: Optional[str] = None) -> Dict[str, Any]:
-        """取一次 get_metadata（页面打开、点[测试]、一键启动时）。"""
+        """取一次 get_metadata（点[测试]或一键启动时）。"""
         if url is None:
             settings = self._read_settings()
             url = settings.value("RB_POLICY_URL") if settings else None
@@ -189,6 +167,11 @@ class Launcher:
                 "now_mono": self._clock(),
             }
         return {"status": "ok", "state": state}
+
+    def handle_refresh_status(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """操作者显式刷新服务状态；只读 SSH 状态，不连接业务端口。"""
+        self.poll()
+        return {"status": "ok"}
 
     def handle_start_service(self, request: Dict[str, Any]) -> Dict[str, Any]:
         name = self._service_name(request)

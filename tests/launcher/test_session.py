@@ -1,6 +1,7 @@
 """tmux 原语与状态机。
 
-原语（``list_sessions`` / ``capture_pane`` / ``start``）对真 tmux + 假 ssh 测；
+原语（``inspect_host`` / ``list_sessions`` / ``capture_pane`` / ``start``）
+对真 tmux + 假 ssh 测；
 状态机把这两个原语换掉，专测状态表与停止阶梯。
 """
 
@@ -34,6 +35,27 @@ def test_list_sessions_raises_when_ssh_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(ssh_mod, "run", lambda *a, **k: Failed())
     with pytest.raises(ssh_mod.SshError, match="连不上"):
         sess.list_sessions(TARGET, home=tmp_path)
+
+
+def test_inspect_host_parses_sessions_and_ipv4_ipv6_listeners(tmp_path, monkeypatch):
+    """会话和监听端口来自同一次 SSH，不需要连接任何业务端口。"""
+    class Result:
+        returncode, stderr = 0, ""
+        stdout = ("S rb_master\nS rb_scheduler\n"
+                  "LISTEN 0 128 127.0.0.1:9948 0.0.0.0:*\n"
+                  "LISTEN 0 128 [::]:8088 [::]:*\n")
+
+    seen = {}
+    def run(target, command, **kwargs):
+        seen.update(target=target, command=command)
+        return Result()
+    monkeypatch.setattr(ssh_mod, "run", run)
+
+    state = sess.inspect_host(TARGET, home=tmp_path)
+    assert state.sessions == {"rb_master", "rb_scheduler"}
+    assert state.listening_ports == {9948, 8088}
+    assert seen["target"] == TARGET
+    assert "tmux list-sessions" in seen["command"] and "ss -H -ltn" in seen["command"]
 
 
 @pytest.mark.usefixtures("tmux_env")
@@ -129,12 +151,16 @@ class FakeWorld:
         self.interrupts = []
         self.killed = []
         self.started = []
-        self.probed = []
+        self.inspected = []
         self.now = 1000.0
 
     # 原语
     def list_sessions(self, target, home=None, timeout=20.0):
         return set(self.sessions)
+
+    def inspect_host(self, target, home=None, timeout=20.0):
+        self.inspected.append(target)
+        return sess.HostState(set(self.sessions), set(self.open_ports))
 
     def capture_pane(self, target, session, lines=200, home=None, timeout=20.0):
         return list(self.panes.get(session, []))
@@ -152,10 +178,6 @@ class FakeWorld:
         self.sessions.add(service.session)
         return "started"
 
-    def port_open(self, host, port, timeout=1.0):
-        self.probed.append((host, port))
-        return port in self.open_ports
-
     def clock(self):
         return self.now
 
@@ -166,15 +188,14 @@ class FakeWorld:
 @pytest.fixture
 def world(monkeypatch):
     w = FakeWorld()
-    for name in ("list_sessions", "capture_pane", "send_interrupt",
+    for name in ("inspect_host", "list_sessions", "capture_pane", "send_interrupt",
                  "kill_session", "start"):
         monkeypatch.setattr(sess, name, getattr(w, name))
     return w
 
 
-LOCAL = sess.Endpoint(ssh="xr@127.0.0.1", host="127.0.0.1")
-# 现场的 RB_ROBOT_SSH 是 ssh 别名，探活地址来自 RB_ROBOT_URL —— 两者不同
-ROBOT_EP = sess.Endpoint(ssh="jx-x1pro-369", host="172.16.12.118")
+LOCAL = sess.Endpoint(ssh="xr@127.0.0.1")
+ROBOT_EP = sess.Endpoint(ssh="jx-x1pro-369")
 
 
 @pytest.fixture
@@ -183,7 +204,7 @@ def monitor(world, tmp_path):
         repo_root=tmp_path,
         targets=lambda: {"master": LOCAL, "robot": ROBOT_EP, "scheduler": LOCAL},
         ready_timeout_s=30.0, home=tmp_path,
-        port_open=world.port_open, clock=world.clock, sleep=world.sleep)
+        clock=world.clock, sleep=world.sleep)
 
 
 def states(monitor):
@@ -282,8 +303,7 @@ def make_monitor(world, tmp_path, **kw):
     return sess.SessionMonitor(
         repo_root=tmp_path,
         targets=lambda: {"master": LOCAL, "robot": ROBOT_EP, "scheduler": LOCAL},
-        home=tmp_path, port_open=world.port_open, clock=world.clock,
-        sleep=world.sleep, **kw)
+        home=tmp_path, clock=world.clock, sleep=world.sleep, **kw)
 
 
 def test_stop_waits_for_the_pane_to_report_the_process_exited(world, tmp_path,
@@ -385,27 +405,26 @@ def test_restart(monitor, world):
     assert world.killed == ["robot"] and world.started == ["robot"]
 
 
-def test_master_and_scheduler_share_one_tmux_query(monitor, world, monkeypatch):
-    """主臂与 scheduler 同机 —— 一轮只查一次那台机器。"""
+def test_master_and_scheduler_share_one_host_query(monitor, world, monkeypatch):
+    """主臂与 scheduler 同机 —— 会话和端口一轮只查一次那台机器。"""
     calls = []
 
-    def list_sessions(target, home=None, timeout=20.0):
+    def inspect_host(target, home=None, timeout=20.0):
         calls.append(target)
-        return set(world.sessions)
-    monkeypatch.setattr(sess, "list_sessions", list_sessions)
+        return sess.HostState(set(world.sessions), set(world.open_ports))
+    monkeypatch.setattr(sess, "inspect_host", inspect_host)
 
     monitor.poll(force_sessions=True)
     assert sorted(calls) == sorted({LOCAL.ssh, ROBOT_EP.ssh})
 
 
-def test_probe_uses_the_endpoint_host_not_the_ssh_alias(monitor, world):
-    """回归：拿 ssh 别名去 TCP 探活，DNS 解析不了，就绪的服务被判成 starting。"""
+def test_readiness_is_passive_and_uses_the_ssh_target(monitor, world):
+    """回归：状态检查只走 SSH 读监听表，不再 TCP 连接业务端口。"""
     world.sessions.add("rb_robot")
     world.open_ports.add(9946)
     monitor.poll()
     assert states(monitor)["robot"] == "running"
-    assert ("172.16.12.118", 9946) in world.probed
-    assert not any(host == "jx-x1pro-369" for host, _ in world.probed)
+    assert ROBOT_EP.ssh in world.inspected
 
 
 def test_incomplete_settings_do_not_crash_the_poll(world, tmp_path):
@@ -413,7 +432,7 @@ def test_incomplete_settings_do_not_crash_the_poll(world, tmp_path):
         raise ValueError("设置还不完整，缺：RB_ROBOT_SSH")
     monitor = sess.SessionMonitor(
         repo_root=tmp_path, targets=targets, home=tmp_path,
-        port_open=world.port_open, clock=world.clock)
+        clock=world.clock)
     monitor.poll()
     snapshot = {s["name"]: s for s in monitor.snapshot()}
     assert snapshot["robot"]["state"] == "idle"
@@ -425,8 +444,7 @@ def test_missing_endpoint_is_idle_with_a_reason(world, tmp_path):
     monitor = sess.SessionMonitor(
         repo_root=tmp_path,
         targets=lambda: {"master": LOCAL, "robot": None, "scheduler": LOCAL},
-        home=tmp_path, port_open=world.port_open, clock=world.clock,
-        sleep=world.sleep)
+        home=tmp_path, clock=world.clock, sleep=world.sleep)
     monitor.poll()
     snapshot = {s["name"]: s for s in monitor.snapshot()}
     assert snapshot["robot"]["state"] == "idle"

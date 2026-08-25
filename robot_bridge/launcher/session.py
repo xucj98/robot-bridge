@@ -4,10 +4,10 @@
 会话已存在时（不论谁起的）启动器接管。状态从两个可观测量推出：
 
 ===============  ==========================  =========================
-会话             端口                        状态
+会话             监听端口                    状态
 ===============  ==========================  =========================
 不存在           —                           ``idle``
-存在             可 TCP connect              ``running``
+存在             正在监听                    ``running``
 存在             不通，pane 含 exited 标记    ``error``
 存在             不通                        ``starting``（超时判 error）
 ===============  ==========================  =========================
@@ -15,8 +15,9 @@
 端口被非 RB 进程占着时会话查不到 → ``idle``；点启动后新起的 server 会
 EADDRINUSE 退出 → pane 里就是那条报错，走和别的启动失败完全一样的路径。
 
-``tmux ls`` 按**机器**查一次（主臂与 scheduler 同机，共用一次调用），
-``capture-pane`` 只在服务没就绪时抓——running 的稳态不产生任何 ssh。
+``tmux ls`` 与 ``ss -ltn`` 按**机器**用一次 SSH 查完（主臂与 scheduler 同机，
+共用一次调用）。这里只读取内核监听表，不连接服务端口，所以不会在 WebSocket
+服务端制造 ``connection closed``；``capture-pane`` 只在服务没就绪时抓。
 """
 
 import logging
@@ -26,7 +27,6 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence, Set
 
-from robot_bridge.launcher import probe as probe_mod
 from robot_bridge.launcher import services as services_mod
 from robot_bridge.launcher import ssh as ssh_mod
 
@@ -39,20 +39,49 @@ LIVE_STATES = (STARTING, RUNNING, STOPPING)
 
 @dataclass(frozen=True)
 class Endpoint:
-    """一个服务在哪儿：ssh 目标 + 探活地址。
-
-    两者不能混用：``ssh`` 可以是 ``~/.ssh/config`` 里的别名（现场就是这样），
-    而 ``host`` 必须是 socket 能连的地址——从臂的那个就是 ``RB_ROBOT_URL`` 里的
-    host，也正是 scheduler 要连的地址。
-    """
+    """服务所在机器的 SSH 目标（可以是 ``~/.ssh/config`` 别名）。"""
 
     ssh: str
-    host: str
 
 
 # _tmux_run.sh 在命令退出后留下的标记，失败输出因此留在会话里
 EXITED_MARKER = "[process exited"
 PANE_LINES = 200
+
+
+@dataclass(frozen=True)
+class HostState:
+    """一次 SSH 取得的一台机器的 tmux 会话与 TCP 监听端口。"""
+
+    sessions: Set[str]
+    listening_ports: Set[int]
+
+
+def inspect_host(target: str, home=None, timeout: float = 20.0) -> HostState:
+    """被动读取目标机状态，不向任何业务端口发起连接。"""
+    command = ("tmux list-sessions -F 'S #{session_name}' 2>/dev/null || true; "
+               "ss -H -ltn 2>/dev/null")
+    proc = ssh_mod.run(target, command, home=home, timeout=timeout)
+    if proc.returncode != 0:
+        raise ssh_mod.SshError(f"查不了 {target} 的会话与监听端口："
+                               f"{(proc.stderr or '').strip()}")
+
+    sessions: Set[str] = set()
+    ports: Set[int] = set()
+    for raw in proc.stdout.splitlines():
+        line = raw.strip()
+        if line.startswith("S "):
+            session = line[2:].strip()
+            if session:
+                sessions.add(session)
+            continue
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        _address, separator, port = fields[3].rpartition(":")
+        if separator and port.isdigit():
+            ports.add(int(port))
+    return HostState(sessions=sessions, listening_ports=ports)
 
 
 def list_sessions(target: str, home=None, timeout: float = 20.0) -> Set[str]:
@@ -156,26 +185,23 @@ class SessionMonitor:
     """三个服务的状态与动作。
 
     动作（启动/停止/重启/关闭）都在一把锁里串行化，并且在动作前后立刻刷新状态，
-    所以页面不会看到"点了没反应"的窗口。轮询分两层：端口每 ``port_interval``
-    一次（不 ssh），会话每 ``session_interval`` 一次（按机器一次 ``tmux ls``）。
+    所以页面不会看到"点了没反应"的窗口。每轮刷新按机器用一次 SSH 同时读取
+    tmux 会话与内核监听表；启动完成后 Launcher 不再后台轮询。
     """
 
     def __init__(self, repo_root, targets: Callable[[], Dict[str, "Endpoint"]],
                  ready_timeout_s: float = 30.0, home=None,
-                 port_interval: float = 1.0, session_interval: float = 5.0,
+                 session_interval: float = 5.0,
                  graceful_timeout_s: float = 180.0, kill_grace_s: float = 5.0,
-                 port_open: Optional[Callable[[str, int], bool]] = None,
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep):
         self._repo_root = repo_root
         self._targets = targets
         self._ready_timeout = ready_timeout_s
         self._home = home
-        self._port_interval = port_interval
         self._session_interval = session_interval
         self._graceful_timeout = graceful_timeout_s
         self._kill_grace = kill_grace_s
-        self._port_open = port_open or probe_mod.port_open
         self._clock = clock
         self._sleep = sleep
 
@@ -187,6 +213,7 @@ class SessionMonitor:
             for s in services_mod.SERVICES
         }
         self._sessions: Dict[str, Set[str]] = {}     # target → 会话名集合
+        self._listening_ports: Dict[str, Set[int]] = {}
         self._last_session_poll = 0.0
         self._stopping: Set[str] = set()
 
@@ -203,7 +230,7 @@ class SessionMonitor:
     # 轮询
     # ------------------------------------------------------------------
     def poll(self, force_sessions: bool = False) -> None:
-        """跑一轮状态刷新（由后台线程按 port_interval 调用）。"""
+        """按需跑一轮状态刷新；启动等待与显式刷新会调用它。"""
         try:
             targets = self._targets()
         except Exception as e:              # 设置不完整/文件读不了
@@ -217,7 +244,7 @@ class SessionMonitor:
         refresh_sessions = (force_sessions
                             or now - self._last_session_poll >= self._session_interval)
         if refresh_sessions:
-            self._refresh_sessions(targets)
+            self._refresh_hosts(targets)
             self._last_session_poll = now
 
         for service in services_mod.SERVICES:
@@ -230,16 +257,21 @@ class SessionMonitor:
                 continue
             self._evaluate(service, endpoint, refresh_sessions)
 
-    def _refresh_sessions(self, targets: Dict[str, "Endpoint"]) -> None:
-        """按机器查一次 tmux ls（主臂与 scheduler 同机，只查一次）。"""
+    def _refresh_hosts(self, targets: Dict[str, "Endpoint"]) -> None:
+        """按机器用一次 SSH 查会话和监听端口。"""
         sessions: Dict[str, Set[str]] = {}
+        listening_ports: Dict[str, Set[int]] = {}
         for target in {e.ssh for e in targets.values() if e}:
             try:
-                sessions[target] = list_sessions(target, home=self._home)
+                state = inspect_host(target, home=self._home)
+                sessions[target] = state.sessions
+                listening_ports[target] = state.listening_ports
             except ssh_mod.SshError as e:
-                logger.debug("查 %s 的会话失败：%s", target, e)
+                logger.debug("查 %s 的状态失败：%s", target, e)
                 sessions[target] = self._sessions.get(target, set())
+                listening_ports[target] = self._listening_ports.get(target, set())
         self._sessions = sessions
+        self._listening_ports = listening_ports
 
     def _evaluate(self, service, endpoint: "Endpoint", refreshed: bool) -> None:
         target = endpoint.ssh
@@ -251,7 +283,7 @@ class SessionMonitor:
             self._set_state(service.name, IDLE)
             return
 
-        if self._port_open(endpoint.host, service.port):
+        if service.port in self._listening_ports.get(target, set()):
             with self._lock:
                 if service.name in self._stopping:
                     return          # 正在停，别报回 running
@@ -339,7 +371,7 @@ class SessionMonitor:
                 logger.warning("%s 收到 Ctrl-C 后 %.0fs 仍没退出，kill-session",
                                service.label, self._graceful_timeout)
             kill_session(service, endpoint.ssh, home=self._home)
-            self._wait_port_closed(endpoint.host, service.port, self._kill_grace)
+            self._wait_port_closed(endpoint, service.port, self._kill_grace)
         finally:
             with self._lock:
                 self._stopping.discard(name)
@@ -386,13 +418,17 @@ class SessionMonitor:
                 return False
             self._sleep(step)
 
-    def _wait_port_closed(self, host: str, port: int, timeout: float,
+    def _wait_port_closed(self, endpoint: "Endpoint", port: int, timeout: float,
                           step: float = 0.5) -> bool:
         deadline = self._clock() + timeout
         while True:
-            if not self._port_open(host, port):
-                return True
+            try:
+                state = inspect_host(endpoint.ssh, home=self._home)
+                if port not in state.listening_ports:
+                    return True
+            except ssh_mod.SshError as e:
+                logger.debug("等 %s:%d 关闭时查状态失败：%s",
+                             endpoint.ssh, port, e)
             if self._clock() >= deadline:
                 return False
             self._sleep(step)
-
