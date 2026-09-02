@@ -1,6 +1,6 @@
 # Scheduler 控制面与操作 Web UI
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+> 与代码同步维护的 as-built 文档；最后核对：2026-08-27。
 
 面向数据采集员的操作界面 + 面向开发者的远程调试通道。scheduler 进程内嵌一个
 control server（HTTP 页面 + JSON WebSocket 同端口），浏览器打开即用，无需在
@@ -33,6 +33,7 @@ http://<scheduler-host>:8088/
 | 模式 | takeover scheduler | 空闲 / 遥操作 / 自主运行 切换（快捷键 i/t/a） |
 | 录制 | 总是 | 开始/停止录制（录制中红色脉冲）；采集人输入框——填写后录制包名为 `<person>@<model-name>@YYYY_MM_DD_hh_mm_ss.tar`（model-name 取 checkpoint 目录末两级 `<run>-<step>`，来自 policy metadata 的 `policy_dir`；未填写用默认 `episode_<时间戳>.tar` 命名） |
 | Phase | 模型带 key_state | 0-9 阶段按钮（含标注名）、phase 锁定 |
+| 任务阶段 | 模型带 shared memory | 显示当前 memory 阶段及 metadata 标签；按钮手动输入阶段 |
 | Prompt | 模型带 prompts | 任务指令列表选择 |
 | 执行控制 | openpi scheduler | latency_step 加减、单步模式、下一步 |
 | Gripper 映射 | openpi_takeover | teleop 夹爪映射 a/b 输入（停止输入 800ms 或 Enter/失焦自动应用） |
@@ -56,6 +57,11 @@ initial_phase、phase 锁定清除、步数对齐重建、prompt 保留；完成
 **手动 phase 切换立即生效**：按下 0-9 时若有一条用旧 phase 上下文推理中的
 chunk，它会被丢弃（epoch 机制），旧 phase 的预测不会进入 phase 历史；代价
 是切换后机器人有零点几秒的动作暂停（队列残余走完、新推理接上）。
+
+**手动 memory 阶段切换采用相同的过期语义**：控制页把 metadata 的
+`memory.field.labels` 渲染成阶段按钮。选择后 scheduler 更新 full-state one-hot 或
+serial token，递增 context epoch，并丢弃仍使用旧 memory 推理中的 chunk；下一次
+推理使用手动输入的新阶段。homing 会将 memory 恢复为 metadata 的 initial value。
 
 **takeover 的模式切换保留 phase 与锁定**：teleop/idle → autonomous 时，
 接管前的 phase（或期间手动设置的值）作为新任务上下文的种子，锁定状态原样
@@ -94,6 +100,7 @@ policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理�
 | `set_mode` | `{"mode": "idle"/"teleop"/"autonomous"}` | takeover 系列 |
 | `homing` | — | takeover（主+从并行）、openpi scheduler（从臂） |
 | `set_phase` | `{"phase": 0-9}` | openpi scheduler（带 phase 模型） |
+| `set_memory` | `{"value": N}` | openpi scheduler（带 shared memory 模型） |
 | `toggle_phase_lock` | — | openpi scheduler（带 phase 模型） |
 | `set_prompt` | `{"index": N}` | openpi scheduler（带 prompt 模型） |
 | `press_digit` | `{"digit": 0-9}` | openpi scheduler（按 digit_mode 设 phase 或选 prompt） |

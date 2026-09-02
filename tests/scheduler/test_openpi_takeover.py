@@ -26,7 +26,8 @@ from robot_bridge.scheduler.openpi_takeover import (
 from robot_bridge.transport import UDPServer, WebSocketClient
 
 from tests.scheduler.test_openpi import (  # noqa: F401
-    FakePhaseBackend, dataset_dir, H, F, MOVE, LATENCY, SOURCE_FPS,
+    FakeFullStateMemoryBackend, FakePhaseBackend, dataset_dir,
+    H, F, MOVE, LATENCY, SOURCE_FPS,
 )
 
 PORT = 18820
@@ -131,6 +132,43 @@ def stack(dataset_dir, tmp_path):
     master_server.shutdown()
 
 
+@pytest.fixture()
+def memory_stack(dataset_dir, tmp_path):
+    """Takeover stack backed by a full-state shared-memory policy."""
+    port = PORT + 10
+    controller = RecordingSlave({
+        "dataset_dir": str(dataset_dir),
+        "output_dir": str(tmp_path),
+    })
+    robot_server = create_robot_server(controller, host="127.0.0.1", port=port)
+    backend = FakeFullStateMemoryBackend()
+    policy_server = create_policy_server(backend, host="127.0.0.1", port=port + 1)
+    master = RecordingMaster()
+    master_server = create_robot_server(master, host="127.0.0.1", port=port + 2)
+    for srv in (robot_server, policy_server, master_server):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    time.sleep(0.5)
+
+    cfg_client = WebSocketClient(url=f"ws://127.0.0.1:{port}")
+    assert cfg_client.call({"cmd": "configure", "master_source": "last_infer"})["status"] == "ok"
+    cfg_client.close()
+
+    scheduler = OpenPiTakeoverScheduler(
+        policy_url=f"ws://127.0.0.1:{port + 1}",
+        robot_url=f"ws://127.0.0.1:{port}",
+        master_url=f"ws://127.0.0.1:{port + 2}",
+        latency_step=LATENCY,
+        move_steps=MOVE,
+        control_hz=SOURCE_FPS,
+        debug_iterations=1,
+    )
+    yield scheduler, backend, master, controller
+
+    robot_server.shutdown()
+    policy_server.shutdown()
+    master_server.shutdown()
+
+
 def test_mode_state_and_actions(stack):
     scheduler, _, _, _ = stack
     assert scheduler._mode == "idle"
@@ -200,6 +238,20 @@ def test_enter_autonomous_keeps_phase_and_runs(stack):
     assert scheduler._single_step is False  # switching = go signal
     assert scheduler._auto_starting is True    # pipeline resync
     assert scheduler._phase == 3.0          # phase kept (plain member)
+
+
+def test_takeover_mode_switch_keeps_memory(memory_stack):
+    """A temporary idle/takeover transition is not a task reset: the
+    recurrent target survives, just like phase.  Homing owns reset."""
+    scheduler, _, master, _ = memory_stack
+    scheduler._dense_memory = np.asarray([0.0, 1.0, 0.0], dtype=np.float32)
+    master.master_pose = scheduler._get_slave_pose()
+
+    scheduler._transition_to("autonomous")
+    scheduler._transition_to("idle")
+    scheduler._transition_to("autonomous")
+
+    np.testing.assert_array_equal(scheduler._dense_memory, [0.0, 1.0, 0.0])
 
 
 def test_enter_autonomous_keeps_phase_lock(stack):

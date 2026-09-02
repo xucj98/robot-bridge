@@ -25,6 +25,7 @@ from robot_bridge.scheduler.openpi import OpenPiScheduler
 from robot_bridge.utils.logging import configure_logging, get_recent_logs
 
 from tests.scheduler.test_openpi import (  # noqa: F401
+    FakeFullStateMemoryBackend,
     FakePhaseBackend,
     H,
     HORIZON,
@@ -33,6 +34,7 @@ from tests.scheduler.test_openpi import (  # noqa: F401
 )
 
 PORT = 18800
+MEMORY_PORT = 18810
 
 
 def test_ring_buffer_captures_logs():
@@ -73,6 +75,37 @@ def control_stack(dataset_dir, tmp_path_factory):
         control_hz=20.0,
     )
     control = ControlServer(scheduler, host="127.0.0.1", port=PORT + 2)
+    control.start()
+    time.sleep(0.3)
+
+    yield scheduler
+
+    control.stop()
+    robot_server.shutdown()
+    policy_server.shutdown()
+
+
+@pytest.fixture(scope="module")
+def memory_control_stack(dataset_dir, tmp_path_factory):
+    controller = X2RobotOfflineController({
+        "dataset_dir": str(dataset_dir),
+        "output_dir": str(tmp_path_factory.mktemp("memory_ctrl_out")),
+    })
+    robot_server = create_robot_server(
+        controller, host="127.0.0.1", port=MEMORY_PORT)
+    policy_server = create_policy_server(
+        FakeFullStateMemoryBackend(), host="127.0.0.1", port=MEMORY_PORT + 1)
+    for srv in (robot_server, policy_server):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    time.sleep(0.5)
+
+    scheduler = OpenPiScheduler(
+        policy_url=f"ws://127.0.0.1:{MEMORY_PORT + 1}",
+        robot_url=f"ws://127.0.0.1:{MEMORY_PORT}",
+        control_hz=20.0,
+    )
+    control = ControlServer(
+        scheduler, host="127.0.0.1", port=MEMORY_PORT + 2)
     control.start()
     time.sleep(0.3)
 
@@ -191,6 +224,42 @@ def test_control_status_and_actions(control_stack):
         c.close()
 
 
+def test_shared_memory_stage_status_and_input(memory_control_stack):
+    scheduler = memory_control_stack
+    c = JsonControlClient(MEMORY_PORT + 2)
+    try:
+        state = c.call({"cmd": "status"})["state"]
+        assert state["memory"] == {
+            "name": "drawer_target",
+            "value": 0,
+            "label": "observe",
+            "labels": ["observe", "left", "middle", "right"],
+            "representation": "full_state",
+        }
+        assert "set_memory" in state["actions"]
+
+        scheduler._step_event.clear()
+        epoch = scheduler._context_epoch
+        resp = c.call({
+            "cmd": "action", "name": "set_memory", "args": {"value": 2},
+        })
+        assert resp["status"] == "ok"
+        state = c.call({"cmd": "status"})["state"]
+        assert state["memory"]["value"] == 2
+        assert state["memory"]["label"] == "middle"
+        np.testing.assert_array_equal(scheduler._dense_memory, [0.0, 1.0, 0.0])
+        assert scheduler._context_epoch == epoch + 1
+        assert scheduler._step_event.is_set()
+
+        resp = c.call({
+            "cmd": "action", "name": "set_memory", "args": {"value": 99},
+        })
+        assert resp["status"] == "error"
+        assert c.call({"cmd": "status"})["state"]["memory"]["value"] == 2
+    finally:
+        c.close()
+
+
 def test_control_get_log_local_and_proxied(control_stack):
     c = JsonControlClient(PORT + 2)
     try:
@@ -216,6 +285,8 @@ def test_control_serves_operator_page(control_stack):
         body = r.read().decode()
         assert r.headers["Content-Type"].startswith("text/html")
     assert "robot-bridge 控制台" in body
+    assert 'id="sec-memory"' in body
+    assert 'action("set_memory"' in body
 
     with pytest.raises(urllib.error.HTTPError) as exc_info:
         urllib.request.urlopen(f"http://127.0.0.1:{PORT + 2}/nope", timeout=5)

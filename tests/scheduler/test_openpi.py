@@ -125,6 +125,79 @@ class FakePlainSm2SmBackend(FakePhaseBackend):
         return {"actions": result["actions"][:, :28]}
 
 
+MEMORY_FIELD = {
+    "name": "drawer_target",
+    "initial_value": "observe",
+    "labels": ["observe", "left", "middle", "right"],
+}
+
+
+class FakeFullStateMemoryBackend(PolicyBackend):
+    """Full-state memory advances one one-hot target per query."""
+
+    def __init__(self):
+        self.received = []
+
+    def get_metadata(self):
+        return {
+            "mode": "sm2sm",
+            "state_history_size": H, "state_future_size": F, "state_step": STEP,
+            "slave_state_dim": 14, "action_dim": 31,
+            "action_horizon": HORIZON, "model_action_dim": 32,
+            "policy_hz": SOURCE_FPS,
+            "memory": {
+                "encoding": "shared_memory",
+                "representation": "full_state",
+                "field": MEMORY_FIELD,
+                "dense_layout": {"robot_dim": 28, "memory_dim": [28, 31]},
+            },
+        }
+
+    def infer(self, obs):
+        state = np.asarray(obs["state"], dtype=np.float32)
+        self.received.append(state.copy())
+        actions = np.zeros((HORIZON, 31), dtype=np.float32)
+        actions[:, :14] = state[H, :14]
+        actions[:, 14:28] = state[H, 14:28]
+        memory = np.zeros(3, dtype=np.float32)
+        memory[len(self.received) - 1] = 1.0
+        actions[:, 28:31] = memory
+        return {"actions": actions}
+
+
+class FakeSerialMemoryBackend(PolicyBackend):
+    """Serial-soft memory travels outside the continuous state/action."""
+
+    def __init__(self):
+        self.received_ids = []
+
+    def get_metadata(self):
+        return {
+            "mode": "sm2sm",
+            "state_history_size": H, "state_future_size": F, "state_step": STEP,
+            "slave_state_dim": 14, "action_dim": 28,
+            "action_horizon": HORIZON, "model_action_dim": 32,
+            "policy_hz": SOURCE_FPS,
+            "memory": {
+                "encoding": "shared_memory",
+                "representation": "state_token_serial_soft",
+                "field": MEMORY_FIELD,
+            },
+        }
+
+    def infer(self, obs):
+        memory_ids = np.asarray(obs["key_state_input_ids"], dtype=np.int32)
+        self.received_ids.append(memory_ids.copy())
+        state = np.asarray(obs["state"], dtype=np.float32)
+        actions = np.zeros((HORIZON, 28), dtype=np.float32)
+        actions[:, :14] = state[H, :14]
+        actions[:, 14:28] = state[H, 14:28]
+        return {
+            "actions": actions,
+            "key_state_prediction": (memory_ids + 1) % len(MEMORY_FIELD["labels"]),
+        }
+
+
 def test_no_phase_e2e(dataset_dir, tmp_path):
     """Plain sm2sm checkpoint: phase column stays 0 (= padding), the
     tracker is unused, master pipeline works as usual."""
@@ -257,6 +330,132 @@ def test_phase_e2e(dataset_dir, tmp_path):
     assert scheduler._prompt == TRAINING_PROMPTS[1]
 
 
+def test_full_state_memory_e2e_and_homing_reset(dataset_dir, tmp_path):
+    """The real scheduler feeds each query's full-state prediction into
+    every row of the next query, and homing restores ``observe``."""
+    port = 18840
+    controller = X2RobotOfflineController({
+        "dataset_dir": str(dataset_dir),
+        "output_dir": str(tmp_path),
+    })
+    backend = FakeFullStateMemoryBackend()
+    robot_server, policy_server = _serve(port, controller, backend)
+
+    cfg_client = WebSocketClient(url=f"ws://127.0.0.1:{port}")
+    assert cfg_client.call({"cmd": "configure", "master_source": "last_infer"})["status"] == "ok"
+    cfg_client.close()
+
+    try:
+        scheduler = OpenPiScheduler(
+            policy_url=f"ws://127.0.0.1:{port + 1}",
+            robot_url=f"ws://127.0.0.1:{port}",
+            latency_step=LATENCY,
+            move_steps=MOVE,
+            control_hz=SOURCE_FPS,
+            debug_iterations=3,
+        )
+        scheduler.run()
+
+        assert scheduler._memory_representation == "full_state"
+        np.testing.assert_array_equal(backend.received[0][:, 28:31], 0.0)
+        np.testing.assert_array_equal(
+            backend.received[1][:, 28:31],
+            np.tile([1.0, 0.0, 0.0], (H + 1 + F, 1)),
+        )
+        np.testing.assert_array_equal(
+            backend.received[2][:, 28:31],
+            np.tile([0.0, 1.0, 0.0], (H + 1 + F, 1)),
+        )
+
+        status = scheduler.get_status()
+        assert status["memory"] == {
+            "name": "drawer_target",
+            "value": 3,
+            "label": "right",
+            "labels": ["observe", "left", "middle", "right"],
+            "representation": "full_state",
+        }
+        assert "set_memory" in status["actions"]
+
+        # Manual UI input uses the same one-hot representation and
+        # invalidates a chunk inferred with the old stage.
+        scheduler._step_event.clear()
+        epoch = scheduler._context_epoch
+        scheduler.control_actions()["set_memory"]({"value": 2})
+        np.testing.assert_array_equal(scheduler._dense_memory, [0.0, 1.0, 0.0])
+        assert scheduler._memory_value() == 2
+        assert scheduler._context_epoch == epoch + 1
+        assert scheduler._step_event.is_set()
+        with pytest.raises(ValueError, match="Invalid memory stage"):
+            scheduler._set_memory(4)
+
+        # A homing request invalidates an already-computed chunk.  Its
+        # prediction must not overwrite the memory that produced it.
+        before_drop = scheduler._dense_memory.copy()
+        scheduler._homing_requested = True
+        stale_actions = np.zeros((HORIZON, 31), dtype=np.float32)
+        stale_actions[:, 28] = 9.0
+        robot_obs = {
+            "slave_state": np.zeros((H + 1, 14), dtype=np.float32),
+            "master_state": np.zeros((H + 1 + F, 14), dtype=np.float32),
+        }
+        assert scheduler.build_act_request(
+            {"actions": stale_actions}, robot_obs
+        ) is None
+        np.testing.assert_array_equal(scheduler._dense_memory, before_drop)
+
+        scheduler._robot_client = WebSocketClient(url=f"ws://127.0.0.1:{port}")
+        scheduler._do_homing()
+        scheduler._robot_client.close()
+        np.testing.assert_array_equal(scheduler._dense_memory, 0.0)
+    finally:
+        robot_server.shutdown()
+        policy_server.shutdown()
+
+
+def test_serial_memory_e2e(dataset_dir, tmp_path):
+    """The real scheduler round-trips serial-soft token memory through
+    the infer dictionary while keeping the continuous state unchanged."""
+    port = 18850
+    controller = X2RobotOfflineController({
+        "dataset_dir": str(dataset_dir),
+        "output_dir": str(tmp_path),
+    })
+    backend = FakeSerialMemoryBackend()
+    robot_server, policy_server = _serve(port, controller, backend)
+
+    cfg_client = WebSocketClient(url=f"ws://127.0.0.1:{port}")
+    assert cfg_client.call({"cmd": "configure", "master_source": "last_infer"})["status"] == "ok"
+    cfg_client.close()
+
+    try:
+        scheduler = OpenPiScheduler(
+            policy_url=f"ws://127.0.0.1:{port + 1}",
+            robot_url=f"ws://127.0.0.1:{port}",
+            latency_step=LATENCY,
+            move_steps=MOVE,
+            control_hz=SOURCE_FPS,
+            debug_iterations=3,
+        )
+        scheduler.run()
+
+        assert scheduler._memory_representation == "state_token_serial_soft"
+        assert [ids.tolist() for ids in backend.received_ids] == [[0], [1], [2]]
+        np.testing.assert_array_equal(scheduler._memory_ids, [3])
+        status = scheduler.get_status()
+        assert status["memory"]["value"] == 3
+        assert status["memory"]["label"] == "right"
+        scheduler._step_event.clear()
+        scheduler.control_actions()["set_memory"]({"value": 1})
+        np.testing.assert_array_equal(scheduler._memory_ids, [1])
+        assert scheduler._step_event.is_set()
+        scheduler._robot_client = WebSocketClient(url=f"ws://127.0.0.1:{port}")
+        scheduler._do_homing()
+        scheduler._robot_client.close()
+        np.testing.assert_array_equal(scheduler._memory_ids, [0])
+    finally:
+        robot_server.shutdown()
+        policy_server.shutdown()
 # ----------------------------------------------------------------------
 # Mode-aware action slicing (project_from_sm2sm)
 # ----------------------------------------------------------------------

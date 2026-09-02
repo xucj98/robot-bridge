@@ -7,9 +7,10 @@ directly; see ``_resolve_action_columns``.  Native modes whose input
 is a single half (s2s, s2m, m2m) are rejected at startup — this
 scheduler only builds the sm2sm state form.
 
-Phase and prompt are optional capabilities activated by checkpoint
-metadata (``key_state`` / ``prompts``); plain sm2sm models run with
-those features inert — no phase keys, no phase UI.
+Phase, prompt, and shared memory are optional capabilities activated by
+checkpoint metadata (``key_state`` / ``prompts`` / ``memory``); plain
+sm2sm models run with those features inert — no phase keys, no phase UI,
+and no recurrent memory fields.
 
 A pure asynchronous pipeline: execute() is always non-blocking and
 each get_obs waits until ``latency_step`` actions remain in the
@@ -34,6 +35,13 @@ of the state.  After each executed chunk, the scalar advances to the
 prediction of the step that will be executing at the next observation
 (chunk index ``end - latency - 1``); a manual override that lands
 while a chunk is being inferred invalidates that chunk (epoch check).
+
+Shared-memory ownership: recurrent memory is scheduler-side query state.
+``full_state`` memory is filled into every state row and read back from
+the query's continuous action block; serial state-token representations
+travel as ``key_state_input_ids`` / ``key_state_prediction`` fields in
+the infer dictionary.  Startup and homing reset memory to the metadata
+initial value; a dropped chunk never advances it.
 
 Plain sm2sm checkpoints (no key_state metadata) degrade automatically:
 no phase column is written.
@@ -195,6 +203,8 @@ class OpenPiScheduler(SchedulerBase):
             self._master_end = 2 * self._slave_dim
             self._phase_labels = {}
 
+        self._init_memory_state()
+
         # Which columns of the returned actions execute, resolved from
         # the checkpoint's mode; wire_action_dim is the width the
         # server must return (data-space action dim from metadata).
@@ -230,14 +240,149 @@ class OpenPiScheduler(SchedulerBase):
         self._anchor_probe = False
         logger.info(
             "latency_step=%d seq_len=%d interpolate_factor=%d has_phase=%s "
-            "horizon=%d mode=%s action_cols=[%d,%d)",
+            "horizon=%d mode=%s action_cols=[%d,%d) memory=%s",
             self._latency_step, self._state_seq_len, self._interpolate_factor,
             self._has_phase, self._action_horizon,
             self._policy_meta.get("mode"), *self._action_cols,
+            self._memory_representation,
         )
         if self._single_step:
             logger.info("Starting PAUSED (single-step) — press Enter / UI 下一步 to "
                         "execute, s to switch to continuous execution")
+
+    def _init_memory_state(self):
+        """Resolve the checkpoint memory protocol and initialize it.
+
+        The policy server is deliberately stateless: one scheduler owns
+        one recurrent value and sends it with every inference.  Keep the
+        representation rules identical to the offline scheduler that is
+        used to evaluate these checkpoints.
+        """
+        self._memory_spec = self._policy_meta.get("memory")
+        self._has_memory = self._memory_spec is not None
+        self._memory_representation = None
+        self._memory_initial_id = 0
+        self._memory_name = None
+        self._memory_labels = []
+        self._memory_ids = None
+        self._dense_memory = None
+        self._memory_slice = None
+
+        if not self._has_memory:
+            return
+
+        self._memory_representation = str(
+            self._memory_spec.get("representation") or ""
+        )
+        field = self._memory_spec.get("field") or {}
+        self._memory_name = str(field.get("name") or "memory")
+        self._memory_labels = [str(label) for label in field.get("labels") or []]
+        initial_label = field.get("initial_value")
+        self._memory_initial_id = (
+            self._memory_labels.index(initial_label)
+            if initial_label in self._memory_labels else 0
+        )
+
+        if self._memory_representation == "full_state":
+            dense_layout = self._memory_spec.get("dense_layout") or {}
+            start, stop = dense_layout.get(
+                "memory_dim", [self._master_end, self._master_end]
+            )
+            self._memory_slice = slice(int(start), int(stop))
+            width = self._memory_slice.stop - self._memory_slice.start
+            if width <= 0:
+                raise ValueError(
+                    f"Invalid full-state memory range: {self._memory_slice}"
+                )
+            if self._memory_slice.stop > self._state_width:
+                raise ValueError(
+                    f"Full-state memory range {self._memory_slice} exceeds "
+                    f"model state width {self._state_width}"
+                )
+        elif "state_token" not in self._memory_representation:
+            raise ValueError(
+                "Unsupported shared-memory representation: "
+                f"{self._memory_representation!r}"
+            )
+
+        self._reset_memory()
+
+    def _reset_memory(self):
+        """Reset recurrent memory to the checkpoint's initial value."""
+        if not self._has_memory:
+            return
+        if self._memory_representation == "full_state":
+            width = self._memory_slice.stop - self._memory_slice.start
+            self._dense_memory = np.zeros(width, dtype=np.float32)
+            # Full-state stores only the non-observe labels as one-hot;
+            # label 0 (normally ``observe``) is represented by all zeroes.
+            if 0 < self._memory_initial_id <= width:
+                self._dense_memory[self._memory_initial_id - 1] = 1.0
+        else:
+            self._memory_ids = np.asarray(
+                [self._memory_initial_id], dtype=np.int32
+            )
+
+    def _memory_value(self):
+        """Decode the scheduler-owned representation to a stage id for UI."""
+        if not self._has_memory:
+            return None
+        if self._memory_ids is not None:
+            values = np.asarray(self._memory_ids).reshape(-1)
+            return int(values[0]) if len(values) else None
+        if self._dense_memory is None or len(self._dense_memory) == 0:
+            return None
+
+        # Full-state encodes label 0 (normally ``observe``) as all zeroes
+        # and labels 1..N as one-hot.  Nearest valid codeword chooses a
+        # non-zero label exactly when its component exceeds 0.5.
+        index = int(np.argmax(self._dense_memory))
+        return index + 1 if float(self._dense_memory[index]) > 0.5 else 0
+
+    def _memory_status(self):
+        if not self._has_memory:
+            return None
+        value = self._memory_value()
+        label = (self._memory_labels[value]
+                 if value is not None and 0 <= value < len(self._memory_labels)
+                 else None)
+        return {
+            "name": self._memory_name,
+            "value": value,
+            "label": label,
+            "labels": list(self._memory_labels),
+            "representation": self._memory_representation,
+        }
+
+    def _set_memory(self, value: int):
+        """Manual stage override from the control UI.
+
+        Like a manual phase override, this invalidates an inference made
+        with the old context and releases the single-step gate so the stale
+        chunk can be dropped immediately.
+        """
+        if not self._has_memory:
+            raise ValueError("The current checkpoint has no shared memory")
+        if value < 0 or value >= len(self._memory_labels):
+            raise ValueError(
+                f"Invalid memory stage {value}; expected 0..{len(self._memory_labels) - 1}"
+            )
+
+        if self._memory_representation == "full_state":
+            width = self._memory_slice.stop - self._memory_slice.start
+            if value > width:
+                raise ValueError(
+                    f"Memory stage {value} cannot be encoded in {width} full-state dimensions"
+                )
+            self._dense_memory = np.zeros(width, dtype=np.float32)
+            if value > 0:
+                self._dense_memory[value - 1] = 1.0
+        else:
+            self._memory_ids = np.asarray([value], dtype=np.int32)
+
+        self._context_epoch += 1
+        logger.info("Manual memory → %d (%s)", value, self._memory_labels[value])
+        self._step_event.set()
 
     def _resolve_action_columns(self):
         """Column range of the executable commands in the returned actions.
@@ -423,11 +568,12 @@ class OpenPiScheduler(SchedulerBase):
         the operator releases the first step of the new task.
         """
         self._call_homing()
-        # Task reset: phase back to initial, lock cleared, next
-        # iteration is a fresh autonomous start.  Prompt and latency
-        # are kept.
+        # Task reset: phase and shared memory back to their initial
+        # values, lock cleared, next iteration is a fresh autonomous
+        # start.  Prompt and latency are kept.
         self._phase = float(self._initial_phase)
         self._phase_locked = False
+        self._reset_memory()
         self._context_epoch += 1
         self._auto_starting = True
         self._last_logged_phase = None
@@ -475,6 +621,9 @@ class OpenPiScheduler(SchedulerBase):
             "phase_labels": self._phase_labels,
             "digit_mode": self._digit_mode,
             "homing_pending": self._homing_requested,
+            "has_memory": self._has_memory,
+            "memory_representation": self._memory_representation,
+            "memory": self._memory_status(),
         })
         return status
 
@@ -497,6 +646,8 @@ class OpenPiScheduler(SchedulerBase):
             actions["press_digit"] = lambda args: self._on_digit(int(args["digit"]))
         if self._has_phase and self._prompts:
             actions["toggle_digit_mode"] = lambda args: self._toggle_digit_mode()
+        if self._has_memory and self._memory_labels:
+            actions["set_memory"] = lambda args: self._set_memory(int(args["value"]))
         return actions
 
     # ------------------------------------------------------------------
@@ -626,13 +777,17 @@ class OpenPiScheduler(SchedulerBase):
             # One phase for the whole window.
             state[:, self._phase_col] = self._phase
             self._log_phase_transition(self._phase)
+        if self._memory_representation == "full_state":
+            # Query-level recurrent state is constant across the model
+            # window, matching the shared-memory training conversion.
+            state[:, self._memory_slice] = self._dense_memory
 
         images = robot_obs["images"]
         if self._image_format is not None and self._image_format.get("encoding") == "jpeg":
             from robot_bridge.utils.image import decode_jpeg
             images = {name: decode_jpeg(data) for name, data in images.items()}
 
-        return {
+        policy_obs = {
             "images": {
                 "left_wrist_view": np.asarray(images["left_wrist_view"][-1], dtype=np.uint8),
                 "face_view": np.asarray(images["face_view"][-1], dtype=np.uint8),
@@ -641,6 +796,9 @@ class OpenPiScheduler(SchedulerBase):
             "prompt": self._prompt,
             "state": state,
         }
+        if self._memory_ids is not None:
+            policy_obs["key_state_input_ids"] = self._memory_ids.copy()
+        return policy_obs
 
     def _log_phase_transition(self, current_phase: float):
         rounded = int(round(current_phase))
@@ -746,6 +904,34 @@ class OpenPiScheduler(SchedulerBase):
             if self._chunk_invalidated():
                 logger.info("Dropping computed chunk (stale context)")
                 return None
+
+        # Advance query-level shared memory only for a chunk that will
+        # execute.  In particular, a homing/mode/context invalidation
+        # above must not commit a prediction from stale inputs.
+        if self._memory_representation == "full_state":
+            if actions.shape[-1] < self._memory_slice.stop:
+                raise ValueError(
+                    f"Full-state actions width {actions.shape[-1]} does not "
+                    f"contain {self._memory_slice}"
+                )
+            self._dense_memory = np.array(
+                actions[0, self._memory_slice], dtype=np.float32, copy=True
+            )
+        elif self._memory_ids is not None:
+            if "key_state_prediction" not in policy_result:
+                raise ValueError(
+                    "Serial-memory policy response is missing "
+                    "key_state_prediction"
+                )
+            predicted = np.asarray(
+                policy_result["key_state_prediction"], dtype=np.int32
+            )
+            if predicted.shape != self._memory_ids.shape:
+                raise ValueError(
+                    f"key_state_prediction shape {predicted.shape} does not "
+                    f"match memory {self._memory_ids.shape}"
+                )
+            self._memory_ids = predicted.copy()
 
         # Advance the phase to the prediction of the step that will be
         # executing at the next observation (end - latency - 1); only

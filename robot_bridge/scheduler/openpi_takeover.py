@@ -25,8 +25,9 @@ slave (cold start, arm moved by hand), never on the a↔t hot path.
 
 Entering autonomous is a fresh autonomous start (``_enter_autonomous``):
 
-  - the **phase is kept** — the phase from before the takeover (or a
-    manual 0-9 override made in any mode) seeds the fresh tracker;
+  - the **phase and shared memory are kept** — the phase from before
+    the takeover (or a manual 0-9 override made in any mode) and the
+    policy's recurrent task memory seed the fresh tracker;
   - the **master history needs no reset** — teleop actions entered the
     robot's action queue via ``push_action``, so the model sees the
     trajectory the human actually produced;
@@ -35,10 +36,10 @@ Entering autonomous is a fresh autonomous start (``_enter_autonomous``):
 
 Homing works in any mode and **ends in idle** (the scheduler drops
 to idle first — "h, then a to restart"); it homes the slave and
-master in parallel and resets the phase to initial (task reset,
-parent semantics).  The master homes through its own chunk path and
-both arms end at zero, so the next autonomous stretch resumes follow
-with ~zero residual.
+master in parallel and resets phase and shared memory to their initial
+values (task reset, parent semantics).  The master homes through its
+own chunk path and both arms end at zero, so the next autonomous stretch
+resumes follow with ~zero residual.
 
 Mode transitions happen at iteration boundaries.  A switch away from
 autonomous invalidates the chunk being computed (same drop mechanism
@@ -442,9 +443,9 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         """Entering auto = a fresh autonomous start (auto_starting): the
         first state takes training's drop-master form (master :=
         current slave, mask=1) — same as startup and post-homing.
-        The phase (a plain scalar, including any manual override made
-        meanwhile) and its lock survive untouched.  Switching to
-        autonomous is the operator's go signal: no pause.
+        Phase (including any manual override), its lock, and recurrent
+        shared memory survive untouched.  Only homing is a task reset.
+        Switching to autonomous is the operator's go signal: no pause.
 
         Also starts follow: master executable (end_pose) and at the
         slave's pose, ready to shadow the mirrored chunks.  A master

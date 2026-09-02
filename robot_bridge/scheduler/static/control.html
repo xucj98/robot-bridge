@@ -125,6 +125,14 @@
     </div>
   </section>
 
+  <section id="sec-memory" style="display:none">
+    <h2><span id="memory-title">任务阶段</span><span class="kv" id="memory-cur"></span></h2>
+    <div class="row" id="memory-btns"></div>
+    <div class="meta" style="margin-top:8px">
+      手动选择会丢弃使用旧阶段计算中的动作，下一次推理使用新阶段。
+    </div>
+  </section>
+
   <section id="sec-prompt" style="display:none">
     <h2>Prompt（任务指令）</h2>
     <div id="prompt-btns" style="display:flex; flex-direction:column; gap:8px"></div>
@@ -390,6 +398,30 @@ function render() {
     const lock = document.getElementById("phase-lock-btn");
     lock.classList.toggle("active", !!s.phase_locked);
     lock.innerHTML = (s.phase_locked ? "🔒 已锁定（点击解锁）" : "🔓 锁定 phase") + "<kbd>L</kbd>";
+  }
+
+  // shared-memory task stage
+  const memory = s.memory;
+  const hasMemory = !!memory && Array.isArray(memory.labels) && memory.labels.length > 0;
+  setShown("sec-memory", hasMemory);
+  if (hasMemory) {
+    document.getElementById("memory-title").textContent =
+      `任务阶段（${memory.name || "memory"}）`;
+    document.getElementById("memory-cur").textContent = memory.value == null
+      ? "当前: 未知"
+      : `当前: ${memory.value} · ${memory.label || "未命名"}`;
+    const box = document.getElementById("memory-btns");
+    box.innerHTML = "";
+    memory.labels.forEach((label, value) => {
+      const b = document.createElement("button");
+      b.className = "phase-btn" + (memory.value === value ? " active" : "");
+      b.textContent = value;
+      const small = document.createElement("small");
+      small.textContent = label;
+      b.appendChild(small);
+      b.onclick = () => action("set_memory", {value});
+      box.appendChild(b);
+    });
   }
 
   // prompts
