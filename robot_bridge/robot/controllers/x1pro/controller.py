@@ -165,6 +165,7 @@ class X1ProController(RobotControllerBase):
         # Start image stream threads in main process (avoid IPC for large JPEG data)
         self._local_threads: List[threading.Thread] = []
         self._local_stop = threading.Event()
+        self._lift_head_lock = threading.Lock()
         self._start_image_streams(sdk_url)
 
         logger.info("X1ProController started (multiprocess mode)")
@@ -261,6 +262,43 @@ class X1ProController(RobotControllerBase):
                 ),
             }
         return super().handle_configure(request)
+
+    def handle_set_lift_head_pose(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Set lift and head pose independently from homing/task reset."""
+        import math
+
+        fields = ("lift_position_m", "head_pitch_rad", "head_yaw_rad")
+        missing = [name for name in fields if name not in request]
+        if missing:
+            return {"status": "error", "message": f"missing fields: {', '.join(missing)}"}
+        values = {name: float(request[name]) for name in fields}
+        invalid = [name for name, value in values.items() if not math.isfinite(value)]
+        if invalid:
+            return {
+                "status": "error",
+                "message": f"fields must be finite: {', '.join(invalid)}",
+            }
+
+        from x2robot.sdk import HeadPose, LiftPosition
+
+        with self._lift_head_lock:
+            lift_result = self._image_robot.lift.set_lift_position(
+                LiftPosition(position=values["lift_position_m"])
+            )
+            if hasattr(lift_result, "is_success") and not lift_result.is_success:
+                raise RuntimeError("SDK rejected lift position")
+
+            head_result = self._image_robot.head.set_pose(
+                HeadPose(
+                    pitch=values["head_pitch_rad"],
+                    yaw=values["head_yaw_rad"],
+                )
+            )
+            if hasattr(head_result, "is_success") and not head_result.is_success:
+                raise RuntimeError("SDK rejected head pose")
+
+        logger.info("Lift/head pose command accepted: %s", values)
+        return {"status": "ok", "applied": values}
 
     def get_obs(self, slave_state_ts: Optional[List[float]] = None,
                 master_state_ts: Optional[List[float]] = None,

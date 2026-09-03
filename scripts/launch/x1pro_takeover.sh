@@ -12,17 +12,16 @@
 #   └──────────────────┴──────────────────┘
 #
 # 用法:
-#   RB_OPENPI_POLICY_DIR=/path/to/checkpoint \
 #   RB_POLICY_SSH=xr@192.168.31.51 \
 #   RB_ROBOT_SSH=xr@192.168.31.174 \
 #   RB_MASTER_SSH=xr@192.168.31.118 \
 #   RB_SCHEDULER_SSH=xr@192.168.31.118 \
 #   bash scripts/launch/x1pro_takeover.sh
 #
-# 必填环境变量:
-#   RB_OPENPI_POLICY_DIR    — checkpoint 目录路径
-#
 # 可选环境变量:
+#   RB_POLICY_BACKEND_CONFIG — policy backend 配置
+#   RB_SCHEDULER_CONFIG      — takeover scheduler 配置
+#   RB_OPENPI_POLICY_DIR    — 默认 backend 使用的 checkpoint 目录
 #   RB_OPENPI_POLICY_CONFIG — openpi config 名（仅老 checkpoint 需要）
 #   RB_POLICY_SSH           — policy server SSH target
 #   RB_ROBOT_SSH            — slave server SSH target
@@ -46,6 +45,8 @@ export RB_POLICY_SSH RB_ROBOT_SSH RB_MASTER_SSH RB_SCHEDULER_SSH
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 SERVER_DIR="$SCRIPT_DIR/scripts/remote_server"
+POLICY_BACKEND_CONFIG=${RB_POLICY_BACKEND_CONFIG:-configs/policy_backends/openpi.yaml}
+SCHEDULER_CONFIG=${RB_SCHEDULER_CONFIG:-configs/scheduler/openpi_takeover.yaml}
 
 SESSION=takeover_e2e
 tmux kill-session -t "$SESSION" 2>/dev/null || true
@@ -55,11 +56,13 @@ SLAVE_PANE=$(tmux split-window -h -t "$SESSION:0" -P -F '#{pane_id}')
 MASTER_PANE=$(tmux split-window -v -t "$SESSION:0.0" -P -F '#{pane_id}')
 SCHED_PANE=$(tmux split-window -v -t "$SLAVE_PANE" -P -F '#{pane_id}')
 
-tmux send-keys -t "$SESSION:0.0" "bash $SERVER_DIR/run_policy_server.sh" Enter
+tmux send-keys -t "$SESSION:0.0" \
+    "bash $SERVER_DIR/run_policy_server.sh $POLICY_BACKEND_CONFIG" Enter
 tmux send-keys -t "$SLAVE_PANE" "bash $SERVER_DIR/run_x1pro_server.sh" Enter
 tmux send-keys -t "$MASTER_PANE" "bash $SERVER_DIR/run_x1pro_master_server.sh" Enter
 sleep 2
-tmux send-keys -t "$SCHED_PANE" "bash $SERVER_DIR/run_scheduler.sh configs/scheduler/openpi_takeover.yaml" Enter
+tmux send-keys -t "$SCHED_PANE" \
+    "bash $SERVER_DIR/run_scheduler.sh $SCHEDULER_CONFIG" Enter
 
 tmux select-pane -t "$SCHED_PANE"
 tmux attach -t "$SESSION"

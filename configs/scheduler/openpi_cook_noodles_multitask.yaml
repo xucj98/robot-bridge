@@ -1,0 +1,24 @@
+scheduler: openpi
+params:
+  # These checkpoints have self-contained structural metadata, but their
+  # datasets.json predates task-list capture.  Keep the exact training tasks
+  # here so the scheduler UI can select and send them to the policy.
+  prompts:
+    - "Place the noodles into the pot."
+    - "Sprinkle the chili seasoning into the bowl."
+    - "Sprinkle the chopped green onions into the bowl."
+    - "Sprinkle salt into the bowl."
+    - "Transfer the noodles from the pot to the bowl."
+  latency_step: 4
+  move_steps: 15
+  # Must match the deployed slave arm server.
+  control_hz: 100.0
+  initial_phase: 0.0
+  lift_head_pose:
+    lift_position_m: 0.78
+    head_pitch_rad: 0.0
+    head_yaw_rad: 0.0
+  image_format:
+    encoding: jpeg
+    quality: 90
+  debug_iterations: 0

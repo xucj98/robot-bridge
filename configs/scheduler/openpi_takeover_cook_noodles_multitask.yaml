@@ -1,0 +1,27 @@
+scheduler: openpi_takeover
+params:
+  # Checkpoint datasets.json predates task-list capture; these are the exact
+  # five training tasks used by both the pi0 and pi0.5 multitask checkpoints.
+  prompts:
+    - "Place the noodles into the pot."
+    - "Sprinkle the chili seasoning into the bowl."
+    - "Sprinkle the chopped green onions into the bowl."
+    - "Sprinkle salt into the bowl."
+    - "Transfer the noodles from the pot to the bowl."
+  latency_step: 4
+  move_steps: 15
+  # Must match both the deployed master and slave arm servers.
+  control_hz: 100.0
+  initial_phase: 0.0
+  # Teleop gripper mapping: slave = scale * master + offset.
+  gripper_scale: 4.5
+  gripper_offset: 0.0
+  # Independent operator command; it does not trigger homing or reset mode.
+  lift_head_pose:
+    lift_position_m: 0.78
+    head_pitch_rad: 0.0
+    head_yaw_rad: 0.0
+  image_format:
+    encoding: jpeg
+    quality: 90
+  debug_iterations: 0

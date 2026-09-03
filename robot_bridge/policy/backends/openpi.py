@@ -44,35 +44,57 @@ class OpenPiBackend(PolicyBackend):
         self._policy_hz_override = config.get("policy_hz")
 
         from openpi.policies import policy_config as _policy_config
-        from openpi.training import checkpoint_metadata as _checkpoint_metadata
+
+        # Newer openpi checkpoints carry their training config and dataset
+        # metadata with the checkpoint.  Older openpi revisions do not have
+        # the checkpoint_metadata module at all, so keep the explicit
+        # policy_config fallback usable with those installations.
+        try:
+            from openpi.training import checkpoint_metadata as _checkpoint_metadata
+        except ImportError:
+            _checkpoint_metadata = None
 
         self._datasets_metadata: Dict[str, Any] = {}
-        try:
-            cfg = _checkpoint_metadata.load_train_config(policy_dir)
-            logger.info("Loaded train config from checkpoint metadata: %s", policy_dir)
-            if policy_config and policy_config != cfg.name:
-                logger.warning(
-                    "Config policy_config=%r differs from the checkpoint's saved "
-                    "config %r — using the checkpoint metadata.",
-                    policy_config, cfg.name,
-                )
-        except FileNotFoundError:
+        cfg = None
+        if _checkpoint_metadata is not None:
+            try:
+                cfg = _checkpoint_metadata.load_train_config(policy_dir)
+                logger.info("Loaded train config from checkpoint metadata: %s", policy_dir)
+                if policy_config and policy_config != cfg.name:
+                    logger.warning(
+                        "Config policy_config=%r differs from the checkpoint's saved "
+                        "config %r — using the checkpoint metadata.",
+                        policy_config, cfg.name,
+                    )
+            except FileNotFoundError:
+                pass
+
+        if cfg is None:
             if not policy_config:
                 raise ValueError(
-                    f"Checkpoint {policy_dir} has no saved metadata; "
+                    f"Checkpoint {policy_dir} has no readable saved metadata; "
                     "pass policy_config for legacy checkpoints."
                 ) from None
             from openpi.training import config as _config
-            logger.info("No checkpoint metadata, falling back to policy_config=%s", policy_config)
+
+            if _checkpoint_metadata is None:
+                logger.info(
+                    "Installed openpi has no checkpoint_metadata module; "
+                    "falling back to policy_config=%s",
+                    policy_config,
+                )
+            else:
+                logger.info("No checkpoint metadata, falling back to policy_config=%s", policy_config)
             cfg = _config.get_config(policy_config)
 
-        try:
-            self._datasets_metadata = _checkpoint_metadata.load_datasets(policy_dir)
-        except (FileNotFoundError, ValueError) as e:
-            # Legacy checkpoint: fps/key_state are unavailable.  The
-            # training-config fields (state layout etc.) still come from
-            # the train config; policy_hz can be given via config.
-            logger.warning("No dataset metadata in checkpoint: %s", e)
+        if _checkpoint_metadata is not None:
+            try:
+                self._datasets_metadata = _checkpoint_metadata.load_datasets(policy_dir)
+            except (FileNotFoundError, ValueError) as e:
+                # Legacy checkpoint: fps/key_state are unavailable.  The
+                # training-config fields (state layout etc.) still come from
+                # the train config; policy_hz can be given via config.
+                logger.warning("No dataset metadata in checkpoint: %s", e)
 
         self._train_config = cfg
         self._policy_dir = str(policy_dir)

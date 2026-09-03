@@ -141,6 +141,20 @@
     </div>
   </section>
 
+  <section id="sec-lift-head" style="display:none">
+    <h2>Lift / 头部姿态 <span class="kv">独立下发，不触发 Homing</span></h2>
+    <div class="row">
+      <span class="kv">Lift (m)</span>
+      <input id="lift-position" type="number" step="0.01">
+      <span class="kv">Pitch (rad)</span>
+      <input id="head-pitch" type="number" step="0.01">
+      <span class="kv">Yaw (rad)</span>
+      <input id="head-yaw" type="number" step="0.01">
+      <button id="lift-head-send" onclick="applyLiftHeadPose()">下发姿态</button>
+      <span class="kv" id="lift-head-cur"></span>
+    </div>
+  </section>
+
   <section id="sec-exec" style="display:none">
     <h2>执行控制</h2>
     <div class="row">
@@ -244,6 +258,37 @@ async function applyGripperMap() {
                            args: {scale: a, offset: b}});
   if (resp && resp.status !== "ok") { toast(resp.message || "设置失败"); return; }
   gripperDirty["gripper-a"] = gripperDirty["gripper-b"] = false;
+  refreshStatus();
+}
+
+// Lift/head values are submitted only by the dedicated button.  Status
+// polling must not overwrite a draft while the operator is editing it.
+const liftHeadDirty = {};
+for (const id of ["lift-position", "head-pitch", "head-yaw"]) {
+  document.getElementById(id).addEventListener("input", () => {
+    liftHeadDirty[id] = true;
+  });
+}
+
+async function applyLiftHeadPose() {
+  const lift = parseFloat(document.getElementById("lift-position").value);
+  const pitch = parseFloat(document.getElementById("head-pitch").value);
+  const yaw = parseFloat(document.getElementById("head-yaw").value);
+  if (![lift, pitch, yaw].every(Number.isFinite)) {
+    toast("Lift、Pitch、Yaw 必须都是有效数字");
+    return;
+  }
+  const resp = await call({
+    cmd: "action", name: "set_lift_head_pose",
+    args: {lift_position_m: lift, head_pitch_rad: pitch, head_yaw_rad: yaw},
+  });
+  if (resp && resp.status !== "ok") {
+    toast(resp.message || "姿态下发失败");
+    return;
+  }
+  for (const id of ["lift-position", "head-pitch", "head-yaw"]) {
+    liftHeadDirty[id] = false;
+  }
   refreshStatus();
 }
 
@@ -418,6 +463,25 @@ function render() {
     }
     document.getElementById("gripper-cur").textContent =
       `当前: ${gm.scale} × x + ${gm.offset}`;
+  }
+
+  // independent lift/head pose command
+  const lhp = s.lift_head_pose;
+  setShown("sec-lift-head", !!lhp && (s.actions || []).includes("set_lift_head_pose"));
+  if (lhp) {
+    const fields = [
+      ["lift-position", lhp.lift_position_m],
+      ["head-pitch", lhp.head_pitch_rad],
+      ["head-yaw", lhp.head_yaw_rad],
+    ];
+    for (const [id, value] of fields) {
+      const el = document.getElementById(id);
+      if (document.activeElement !== el && !liftHeadDirty[id]) el.value = value;
+    }
+    const applied = s.applied_lift_head_pose;
+    document.getElementById("lift-head-cur").textContent = applied
+      ? `最近下发: ${applied.lift_position_m} m / ${applied.head_pitch_rad} / ${applied.head_yaw_rad} rad`
+      : "尚未下发";
   }
 
   // execution control (openpi scheduler)

@@ -211,11 +211,91 @@ def test_control_get_log_local_and_proxied(control_stack):
         c.close()
 
 
+def test_lift_head_pose_action_is_independent(control_stack, monkeypatch):
+    """The dedicated pose command must not acquire homing/reset semantics."""
+    scheduler = control_stack
+
+    class FakeRobotClient:
+        def __init__(self):
+            self.requests = []
+
+        def call(self, request):
+            self.requests.append(request)
+            return {
+                "status": "ok",
+                "applied": {
+                    "lift_position_m": request["lift_position_m"],
+                    "head_pitch_rad": request["head_pitch_rad"],
+                    "head_yaw_rad": request["head_yaw_rad"],
+                },
+            }
+
+    fake = FakeRobotClient()
+    monkeypatch.setattr(scheduler, "_robot_client", fake)
+    monkeypatch.setattr(scheduler, "_lift_head_pose", {
+        "lift_position_m": 0.78,
+        "head_pitch_rad": 0.0,
+        "head_yaw_rad": 0.0,
+    })
+    monkeypatch.setattr(scheduler, "_applied_lift_head_pose", None)
+    monkeypatch.setattr(scheduler, "_homing_requested", False)
+    monkeypatch.setattr(scheduler, "_single_step", False)
+    monkeypatch.setattr(scheduler, "_phase", 4.0)
+    context_epoch = scheduler._context_epoch
+
+    c = JsonControlClient(PORT + 2)
+    try:
+        state = c.call({"cmd": "status"})["state"]
+        assert "set_lift_head_pose" in state["actions"]
+
+        resp = c.call({
+            "cmd": "action",
+            "name": "set_lift_head_pose",
+            "args": {
+                "lift_position_m": 0.81,
+                "head_pitch_rad": -0.2,
+                "head_yaw_rad": 0.1,
+            },
+        })
+        assert resp["status"] == "ok"
+        assert fake.requests == [{
+            "cmd": "set_lift_head_pose",
+            "lift_position_m": 0.81,
+            "head_pitch_rad": -0.2,
+            "head_yaw_rad": 0.1,
+        }]
+
+        state = c.call({"cmd": "status"})["state"]
+        assert state["applied_lift_head_pose"]["lift_position_m"] == 0.81
+        assert scheduler._homing_requested is False
+        assert scheduler._single_step is False
+        assert scheduler._phase == 4.0
+        assert scheduler._context_epoch == context_epoch
+
+        resp = c.call({
+            "cmd": "action",
+            "name": "set_lift_head_pose",
+            "args": {
+                "lift_position_m": "not-a-number",
+                "head_pitch_rad": 0,
+                "head_yaw_rad": 0,
+            },
+        })
+        assert resp["status"] == "error"
+        assert len(fake.requests) == 1
+    finally:
+        c.close()
+
+
 def test_control_serves_operator_page(control_stack):
     with urllib.request.urlopen(f"http://127.0.0.1:{PORT + 2}/", timeout=5) as r:
         body = r.read().decode()
         assert r.headers["Content-Type"].startswith("text/html")
     assert "robot-bridge 控制台" in body
+    assert 'id="lift-position"' in body
+    assert 'id="head-pitch"' in body
+    assert 'id="head-yaw"' in body
+    assert "set_lift_head_pose" in body
 
     with pytest.raises(urllib.error.HTTPError) as exc_info:
         urllib.request.urlopen(f"http://127.0.0.1:{PORT + 2}/nope", timeout=5)

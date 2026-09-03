@@ -1,0 +1,4 @@
+backend: openpi
+params:
+  policy_dir: /home/ubuntu/xcj/Projects/openpi/checkpoints/rlinf-neo/cook_noodles_multitask_pi05_sm2sm/cook_noodles_multitask_pi05_sm2sm_15hz_h3f3oro_a20_dm10dh30po20/29999
+  default_prompt: "Place the noodles into the pot."

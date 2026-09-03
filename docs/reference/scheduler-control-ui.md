@@ -36,6 +36,7 @@ http://<scheduler-host>:8088/
 | Prompt | 模型带 prompts | 任务指令列表选择 |
 | 执行控制 | openpi scheduler | latency_step 加减、单步模式、下一步 |
 | Gripper 映射 | openpi_takeover | teleop 夹爪映射 a/b 输入（停止输入 800ms 或 Enter/失焦自动应用） |
+| Lift / 头部姿态 | scheduler 配置了 `lift_head_pose` | 三个输入框设置 lift（m）、pitch/yaw（rad），点击独立“下发姿态”按钮发送；不触发 homing，不重置 scheduler 状态 |
 | 调试 | 总是 | scheduler / policy / robot / master 四路日志查看 |
 
 UI 操作与终端快捷键调用**同一组方法**，两边可以混用；状态每 0.5s 刷新。
@@ -102,6 +103,7 @@ policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理�
 | `adjust_move_steps` | `{"delta": ±1}` | openpi scheduler（与 latency 共享 horizon 约束：latency + move ≤ action_horizon） |
 | `toggle_single_step` / `step` | — | openpi scheduler |
 | `set_gripper_map` | `{"scale": a, "offset": b}` | openpi_takeover（teleop 夹爪映射 `slave = a × master + b`，master 上报原始 0-1 行程，映射在 relay 转发时应用；默认 a=4.5, b=0） |
+| `set_lift_head_pose` | `{"lift_position_m": m, "head_pitch_rad": rad, "head_yaw_rad": rad}` | 配置了 `lift_head_pose` 的 openpi scheduler；独立下发，不改变 homing/phase/动作队列/单步状态 |
 
 `status` 返回的 `actions` 字段是当前 scheduler 注册的动作名列表，UI 据此
 决定按钮显示与快捷键绑定。

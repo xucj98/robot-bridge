@@ -14,6 +14,15 @@ params:
   move_steps: 15
   control_hz: 100.0
   initial_phase: 0.0
+  # Legacy checkpoint 没有 metadata/datasets.json，无法自动恢复训练 task。
+  # 使用该模型此前离线验证时的同一条语言指令。
+  prompt: "Place the noodles into the pot."
+  # Control UI 中独立下发，不触发 homing，也不重置 scheduler 状态。
+  # lift 单位 m；pitch/yaw 单位 rad。
+  lift_head_pose:
+    lift_position_m: 0.78
+    head_pitch_rad: 0.0
+    head_yaw_rad: 0.0
   # image size 不要写死：按训练 LeRobot 分辨率逐相机拉伸（复现转换时的
   # 非等比 resize），由 checkpoint metadata 的 image_resolutions 提供。
   image_format:

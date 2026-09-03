@@ -8,7 +8,6 @@ dependencies = [
     "scipy",
     "opencv-python",
     "matplotlib",
-    "gradio",
     "plotly",
     "socksio",
     "mcap",

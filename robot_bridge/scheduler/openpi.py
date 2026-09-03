@@ -53,6 +53,7 @@ Keyboard:
 """
 
 import logging
+import math
 import threading
 from typing import Any, Dict
 
@@ -114,6 +115,11 @@ class OpenPiScheduler(SchedulerBase):
         initial_phase: phase fed before the first prediction.
         prompt: initial prompt (default: first training prompt from
             metadata; "" for promptless checkpoints).
+        prompts: fallback prompt choices when checkpoint dataset metadata
+            does not contain its training task list.
+        lift_head_pose: optional operator-controlled lift/head target
+            shown in the control UI.  Sending it is independent of
+            homing and doesn't alter scheduler execution state.
         image_format: optional image encoding/resize dict.
         debug_iterations: stop after N iterations (0 = run forever).
 
@@ -131,10 +137,12 @@ class OpenPiScheduler(SchedulerBase):
         control_hz: float = 100.0,
         initial_phase: float = 0.0,
         prompt: str = None,
+        prompts: list[str] = None,
         state_history_size: int = None,
         state_future_size: int = None,
         state_step: int = None,
         policy_hz: float = None,
+        lift_head_pose: dict = None,
         image_format: dict = None,
         debug_iterations: int = 0,
         control_port: int = None,
@@ -148,10 +156,21 @@ class OpenPiScheduler(SchedulerBase):
         self._control_hz = control_hz
         self._initial_phase = initial_phase
         self._prompt_config = prompt
+        self._prompts_config = None if prompts is None else list(prompts)
+        if self._prompts_config is not None:
+            if not self._prompts_config:
+                raise ValueError("prompts must not be empty")
+            if any(not isinstance(item, str) or not item.strip()
+                   for item in self._prompts_config):
+                raise ValueError("prompts must contain non-empty strings")
+            if len(set(self._prompts_config)) != len(self._prompts_config):
+                raise ValueError("prompts must not contain duplicates")
         self._state_history_size = state_history_size
         self._state_future_size = state_future_size
         self._state_step = state_step
         self._policy_hz = policy_hz
+        self._lift_head_pose = self._validate_lift_head_pose(lift_head_pose)
+        self._applied_lift_head_pose = None
         self._image_format = image_format
 
         # Interactive state.  Interactive deployments always start
@@ -211,8 +230,18 @@ class OpenPiScheduler(SchedulerBase):
         self._last_logged_phase = None
 
         self._prompts = list(self._policy_meta.get("prompts") or [])
+        if not self._prompts and self._prompts_config is not None:
+            # Some self-contained checkpoints predate task-list capture in
+            # datasets.json.  A scheduler config can provide the exact
+            # training tasks as a deployment-only fallback.
+            self._prompts = list(self._prompts_config)
         if self._prompt_config is not None:
             self._prompt = self._prompt_config
+            # Legacy checkpoints do not carry datasets.json, so there is no
+            # metadata prompt list for the control UI.  Keep an explicitly
+            # configured fallback visible/selectable as a single prompt.
+            if not self._prompts and self._prompt:
+                self._prompts = [self._prompt]
         else:
             self._prompt = self._prompts[0] if self._prompts else ""
         # Digit keys (0-9) set the phase or select a prompt; `p`
@@ -400,6 +429,33 @@ class OpenPiScheduler(SchedulerBase):
             logger.info("Single-step OFF — continuous execution")
             self._step_event.set()
 
+    @staticmethod
+    def _validate_lift_head_pose(pose):
+        if pose is None:
+            return None
+        required = ("lift_position_m", "head_pitch_rad", "head_yaw_rad")
+        missing = [name for name in required if name not in pose]
+        if missing:
+            raise ValueError(f"lift_head_pose missing fields: {', '.join(missing)}")
+        parsed = {name: float(pose[name]) for name in required}
+        invalid = [name for name, value in parsed.items() if not math.isfinite(value)]
+        if invalid:
+            raise ValueError(f"lift_head_pose fields must be finite: {', '.join(invalid)}")
+        return parsed
+
+    def _set_lift_head_pose(self, args):
+        """Send an independent lift/head target without task reset semantics."""
+        target = self._validate_lift_head_pose(args)
+        if target is None:
+            raise ValueError("lift/head target is required")
+        resp = self._robot_client.call({"cmd": "set_lift_head_pose", **target})
+        if resp.get("status") != "ok":
+            raise RuntimeError(f"Set lift/head pose failed: {resp.get('message', resp)}")
+        applied = resp.get("applied") or target
+        self._lift_head_pose = self._validate_lift_head_pose(applied)
+        self._applied_lift_head_pose = dict(self._lift_head_pose)
+        logger.info("Lift/head pose sent: %s", self._lift_head_pose)
+
     def _homing(self):
         """Request homing = task reset (keyboard/UI thread).
 
@@ -475,6 +531,13 @@ class OpenPiScheduler(SchedulerBase):
             "phase_labels": self._phase_labels,
             "digit_mode": self._digit_mode,
             "homing_pending": self._homing_requested,
+            "lift_head_pose": (
+                dict(self._lift_head_pose) if self._lift_head_pose is not None else None
+            ),
+            "applied_lift_head_pose": (
+                dict(self._applied_lift_head_pose)
+                if self._applied_lift_head_pose is not None else None
+            ),
         })
         return status
 
@@ -487,6 +550,8 @@ class OpenPiScheduler(SchedulerBase):
             "step": lambda args: self._step_event.set(),
             "homing": lambda args: self._homing(),
         })
+        if self._lift_head_pose is not None:
+            actions["set_lift_head_pose"] = self._set_lift_head_pose
         if self._has_phase:
             actions["set_phase"] = lambda args: self._set_phase(int(args["phase"]))
             actions["toggle_phase_lock"] = lambda args: self._toggle_phase_lock()
