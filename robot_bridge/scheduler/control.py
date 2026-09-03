@@ -12,6 +12,8 @@ same port with a WebSocket and speaks a small JSON protocol:
         → {"id": 2, "status": "ok"}
     {"id": 3, "cmd": "get_log", "target": "policy", "lines": 200}
         → {"id": 3, "status": "ok", "lines": [...]}
+    {"id": 4, "cmd": "get_attention"}
+        → {"id": 4, "status": "ok", "attention": {...}}
 
 Actions are the same methods the keyboard shortcuts call (registered
 via ``SchedulerBase.control_actions``), so UI and terminal drive one
@@ -79,6 +81,12 @@ class ControlServer:
             if resp.get("status") != "ok":
                 return {"status": "error", "message": str(resp.get("message", resp))}
             return {"status": "ok", "lines": resp["lines"]}
+
+        if cmd == "get_attention":
+            getter = getattr(self._scheduler, "get_attention_snapshot", None)
+            if getter is None:
+                return {"status": "error", "message": "scheduler has no attention maps"}
+            return {"status": "ok", "attention": getter()}
 
         return {"status": "error", "message": f"unknown cmd: {cmd}"}
 

@@ -1,6 +1,6 @@
 # Policy Server 接口文档
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+> 与代码同步维护的 as-built 文档；最后核对：2026-09-03。
 
 ## 概述
 
@@ -165,6 +165,16 @@ schema **生成**响应（内容完全由 config 定义，默认零填充，见
 {
     "actions":       np.ndarray,  # (30, 28) float32
     "policy_timing": dict,        # 推理耗时信息，可能为 {}
+    # 配置 attention_maps.enabled=true 且应用 OpenPI JAX 补丁时：
+    "action_attention_heatmaps": {
+        "base_0_rgb":        np.ndarray,  # (16, 16) float32, [0, 1]
+        "left_wrist_0_rgb":  np.ndarray,
+        "right_wrist_0_rgb": np.ndarray,
+    },
+    "action_attention_metadata": {"layer": 12, "head": 3, ...},
 }
 ```
 
+Attention 字段是可选的。配置项位于 backend 的 `params.attention_maps`；JAX 实现补丁
+与应用方法见 `patches/openpi/README.md`。关闭后走原始 `sample_actions`，响应结构和
+原有推理路径不变。

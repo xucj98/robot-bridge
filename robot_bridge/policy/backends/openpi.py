@@ -33,6 +33,9 @@ class OpenPiBackend(PolicyBackend):
             checkpoints without dataset metadata.  Ignored (with a
             warning) when it conflicts with the checkpoint metadata.
         default_prompt: Optional default prompt string.
+        attention_maps: Optional JAX attention-map configuration.  When
+            enabled, ``layer`` and ``head`` select the transformer layer/head
+            whose action-to-image attention is returned by a patched openpi.
     """
 
     def __init__(self, config: Dict[str, Any]):
@@ -42,6 +45,15 @@ class OpenPiBackend(PolicyBackend):
         # Manual fallback for legacy checkpoints whose metadata lacks
         # the training fps (no datasets.json).
         self._policy_hz_override = config.get("policy_hz")
+        attention = config.get("attention_maps") or {}
+        self._attention_config = {
+            "enabled": bool(attention.get("enabled", False)),
+            "layer": int(attention.get("layer", 12)),
+            "head": int(attention.get("head", 3)),
+        }
+        if self._attention_config["layer"] < 0 or self._attention_config["head"] < 0:
+            raise ValueError("attention_maps layer/head must be non-negative")
+        self._attention_missing_logged = False
 
         from openpi.policies import policy_config as _policy_config
 
@@ -105,11 +117,32 @@ class OpenPiBackend(PolicyBackend):
         logger.info("Policy loaded. metadata=%s", self._policy.metadata)
 
     def infer(self, obs: Dict[str, Any]) -> Dict[str, Any]:
+        if self._attention_config["enabled"]:
+            # The companion openpi JAX patch consumes this deployment-only
+            # key before running the normal input transforms.
+            obs = dict(obs)
+            obs["_attention_config"] = dict(self._attention_config)
         result = self._policy.infer(obs)
-        return {
+        output = {
             "actions": np.asarray(result["actions"], dtype=np.float32),
             "policy_timing": result.get("policy_timing", {}),
         }
+        heatmaps = result.get("action_attention_heatmaps")
+        if heatmaps is not None:
+            output["action_attention_heatmaps"] = {
+                str(name): np.asarray(value, dtype=np.float32)
+                for name, value in heatmaps.items()
+            }
+            output["action_attention_metadata"] = dict(
+                result.get("action_attention_metadata") or {}
+            )
+        elif self._attention_config["enabled"] and not self._attention_missing_logged:
+            logger.warning(
+                "Attention maps are enabled, but openpi returned none. Apply the "
+                "JAX attention patch shipped with robot-bridge and restart the policy server."
+            )
+            self._attention_missing_logged = True
+        return output
 
     def get_metadata(self) -> Dict[str, Any]:
         """Expose training-time parameters for scheduler auto-configuration.
@@ -144,7 +177,10 @@ class OpenPiBackend(PolicyBackend):
                 about this server instance (not training-time), used
                 e.g. by the scheduler to stamp recording names.
         """
-        meta: Dict[str, Any] = {"policy_dir": self._policy_dir}
+        meta: Dict[str, Any] = {
+            "policy_dir": self._policy_dir,
+            "attention_maps": dict(self._attention_config),
+        }
         data_cfg = self._train_config.data
         # project_from_sm2sm: the checkpoint was trained on the full
         # sm2sm dataset with a server-side projection into `mode`

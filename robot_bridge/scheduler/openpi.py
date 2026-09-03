@@ -52,9 +52,14 @@ Keyboard:
     h      — homing (slave task reset; phase back to initial)
 """
 
+import base64
+import json
 import logging
 import math
+import queue
 import threading
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict
 
 import numpy as np
@@ -64,6 +69,13 @@ from robot_bridge.scheduler.base import SchedulerBase
 from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
+
+_ATTENTION_CAMERAS = (
+    ("face_view", "base_0_rgb", "HEAD CAMERA"),
+    ("left_wrist_view", "left_wrist_0_rgb", "LEFT WRIST"),
+    ("right_wrist_view", "right_wrist_0_rgb", "RIGHT WRIST"),
+)
+_ATTENTION_VIDEO_FPS = 5.0
 
 
 def interpolate_actions(actions: np.ndarray, factor: int) -> np.ndarray:
@@ -144,6 +156,7 @@ class OpenPiScheduler(SchedulerBase):
         policy_hz: float = None,
         lift_head_pose: dict = None,
         image_format: dict = None,
+        attention_video_dir: str = None,
         debug_iterations: int = 0,
         control_port: int = None,
         cli_overrides=(),
@@ -172,6 +185,26 @@ class OpenPiScheduler(SchedulerBase):
         self._lift_head_pose = self._validate_lift_head_pose(lift_head_pose)
         self._applied_lift_head_pose = None
         self._image_format = image_format
+        self._attention_lock = threading.Lock()
+        self._latest_policy_images: Dict[str, np.ndarray] = {}
+        self._latest_policy_prompt = prompt or ""
+        self._attention_snapshot: Dict[str, Any] = {
+            "available": False,
+            "views": {},
+            "metadata": {},
+        }
+        self._attention_video_dir = Path(
+            attention_video_dir or "attention_videos"
+        ).expanduser()
+        self._attention_video_lock = threading.Lock()
+        self._attention_video_recording = False
+        self._attention_video_queue = None
+        self._attention_video_thread = None
+        self._attention_video_path = None
+        self._attention_video_last_path = None
+        self._attention_video_frames = 0
+        self._attention_video_error = None
+        self._attention_video_metadata = None
 
         # Interactive state.  Interactive deployments always start
         # paused (single-step mode): nothing executes until the
@@ -244,6 +277,7 @@ class OpenPiScheduler(SchedulerBase):
                 self._prompts = [self._prompt]
         else:
             self._prompt = self._prompts[0] if self._prompts else ""
+        self._latest_policy_prompt = self._prompt
         # Digit keys (0-9) set the phase or select a prompt; `p`
         # toggles between the two when the checkpoint has both.
         self._digit_mode = "phase" if self._has_phase else "prompt"
@@ -518,6 +552,15 @@ class OpenPiScheduler(SchedulerBase):
     # ------------------------------------------------------------------
     def get_status(self) -> Dict[str, Any]:
         status = super().get_status()
+        with self._attention_video_lock:
+            attention_video = {
+                "recording": self._attention_video_recording,
+                "fps": _ATTENTION_VIDEO_FPS,
+                "frames": self._attention_video_frames,
+                "path": str(self._attention_video_path) if self._attention_video_path else None,
+                "last_path": self._attention_video_last_path,
+                "error": self._attention_video_error,
+            }
         status.update({
             "latency_step": self._latency_step,
             "move_steps": self._move_steps,
@@ -538,8 +581,33 @@ class OpenPiScheduler(SchedulerBase):
                 dict(self._applied_lift_head_pose)
                 if self._applied_lift_head_pose is not None else None
             ),
+            "attention_maps_enabled": bool(
+                (self._policy_meta.get("attention_maps") or {}).get("enabled", False)
+            ),
+            "attention_maps_available": bool(self._attention_snapshot.get("available")),
+            "attention_video": attention_video,
         })
         return status
+
+    def get_attention_snapshot(self) -> Dict[str, Any]:
+        """Return a JSON-safe copy of the latest attention visualization.
+
+        Kept outside :meth:`get_status` because the source JPEGs and raw maps
+        are much larger than the control UI's 500 ms status response.
+        """
+        with self._attention_lock:
+            return {
+                "available": bool(self._attention_snapshot["available"]),
+                "iteration": self._attention_snapshot.get("iteration"),
+                "metadata": dict(self._attention_snapshot.get("metadata") or {}),
+                "views": {
+                    name: {
+                        "visualization_jpeg_base64": item["visualization_jpeg_base64"],
+                        "heatmap": [list(row) for row in item["heatmap"]],
+                    }
+                    for name, item in self._attention_snapshot.get("views", {}).items()
+                },
+            }
 
     def _recording_prompt_snapshot(self) -> str:
         """Freeze the selected subtask prompt into recording metadata."""
@@ -554,6 +622,10 @@ class OpenPiScheduler(SchedulerBase):
             "step": lambda args: self._step_event.set(),
             "homing": lambda args: self._homing(),
         })
+        if (self._policy_meta.get("attention_maps") or {}).get("enabled", False):
+            actions["toggle_attention_video_recording"] = (
+                lambda args: self._toggle_attention_video_recording()
+            )
         if self._lift_head_pose is not None:
             actions["set_lift_head_pose"] = self._set_lift_head_pose
         if self._has_phase:
@@ -701,15 +773,304 @@ class OpenPiScheduler(SchedulerBase):
             from robot_bridge.utils.image import decode_jpeg
             images = {name: decode_jpeg(data) for name, data in images.items()}
 
+        policy_images = {
+            "left_wrist_view": np.asarray(images["left_wrist_view"][-1], dtype=np.uint8),
+            "face_view": np.asarray(images["face_view"][-1], dtype=np.uint8),
+            "right_wrist_view": np.asarray(images["right_wrist_view"][-1], dtype=np.uint8),
+        }
+        # These arrays are newly decoded/selected for this inference and stay
+        # valid until build_act_request pairs them with the returned maps.
+        self._latest_policy_images = policy_images
+        policy_prompt = self._prompt
+        self._latest_policy_prompt = policy_prompt
+
         return {
-            "images": {
-                "left_wrist_view": np.asarray(images["left_wrist_view"][-1], dtype=np.uint8),
-                "face_view": np.asarray(images["face_view"][-1], dtype=np.uint8),
-                "right_wrist_view": np.asarray(images["right_wrist_view"][-1], dtype=np.uint8),
-            },
-            "prompt": self._prompt,
+            "images": policy_images,
+            "prompt": policy_prompt,
             "state": state,
         }
+
+    def _capture_attention_snapshot(self, policy_result: Dict[str, Any]):
+        heatmaps = policy_result.get("action_attention_heatmaps")
+        if not heatmaps:
+            return
+
+        from robot_bridge.utils.image import encode_jpeg
+
+        views: Dict[str, Any] = {}
+        overlays: Dict[str, np.ndarray] = {}
+        for view_name, map_name, camera_label in _ATTENTION_CAMERAS:
+            if map_name not in heatmaps or view_name not in self._latest_policy_images:
+                continue
+            heatmap = np.asarray(heatmaps[map_name], dtype=np.float32)
+            if heatmap.ndim != 2:
+                logger.warning("Ignoring %s attention map with shape %s", map_name, heatmap.shape)
+                continue
+            heatmap = np.nan_to_num(heatmap, nan=0.0, posinf=1.0, neginf=0.0)
+            heatmap = np.clip(heatmap, 0.0, 1.0)
+            image = self._latest_policy_images[view_name]
+            overlay = self._render_attention_overlay(image, heatmap, camera_label)
+            overlays[view_name] = overlay
+            jpeg = encode_jpeg(overlay[None, ...], quality=88)[0]
+            views[view_name] = {
+                "visualization_jpeg_base64": base64.b64encode(jpeg).decode("ascii"),
+                "heatmap": heatmap.tolist(),
+            }
+
+        if not views:
+            return
+        with self._attention_lock:
+            self._attention_snapshot = {
+                "available": True,
+                "iteration": self._iteration,
+                "metadata": dict(policy_result.get("action_attention_metadata") or {}),
+                "views": views,
+            }
+        self._enqueue_attention_video_frame(overlays)
+
+    @staticmethod
+    def _render_attention_overlay(
+        image: np.ndarray,
+        heatmap: np.ndarray,
+        camera_label: str,
+    ) -> np.ndarray:
+        """Render a labelled 60/40 RGB + JET overlay like OVIR-3D.
+
+        OVIR-3D builds inspectable OpenCV panels server-side before handing a
+        finished RGB image to its Web viewer. Doing the same here gives every
+        browser identical interpolation, colour mapping and alpha blending.
+        """
+        import cv2
+
+        rgb = np.asarray(image, dtype=np.uint8)
+        h, w = rgb.shape[:2]
+        smooth = cv2.resize(
+            np.asarray(heatmap, dtype=np.float32),
+            (w, h),
+            interpolation=cv2.INTER_CUBIC,
+        )
+        heat_u8 = np.rint(np.clip(smooth, 0.0, 1.0) * 255.0).astype(np.uint8)
+        heat_bgr = cv2.applyColorMap(heat_u8, cv2.COLORMAP_JET)
+        heat_rgb = cv2.cvtColor(heat_bgr, cv2.COLOR_BGR2RGB)
+        overlay = cv2.addWeighted(rgb, 0.6, heat_rgb, 0.4, 0.0)
+
+        # A translucent header keeps the camera identity readable in both the
+        # live UI and the saved mosaic video, independent of scene brightness.
+        header_height = min(34, h)
+        header = overlay[:header_height].copy()
+        black = np.zeros_like(header)
+        overlay[:header_height] = cv2.addWeighted(header, 0.35, black, 0.65, 0.0)
+        origin = (10, min(24, max(12, h - 4)))
+        cv2.putText(
+            overlay, camera_label, origin, cv2.FONT_HERSHEY_SIMPLEX,
+            0.58, (0, 0, 0), 3, cv2.LINE_AA,
+        )
+        cv2.putText(
+            overlay, camera_label, origin, cv2.FONT_HERSHEY_SIMPLEX,
+            0.58, (255, 255, 255), 1, cv2.LINE_AA,
+        )
+        return overlay
+
+    def _toggle_attention_video_recording(self):
+        with self._attention_video_lock:
+            recording = self._attention_video_recording
+        if recording:
+            self._stop_attention_video_recording(reason="operator")
+        else:
+            self._start_attention_video_recording()
+
+    def _start_attention_video_recording(self):
+        with self._attention_video_lock:
+            if self._attention_video_recording:
+                return
+            self._attention_video_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+            path = self._attention_video_dir / f"{stamp}_{self._model_name()}_attention.mp4"
+            frame_queue = queue.Queue()
+            metadata = {
+                "fps": _ATTENTION_VIDEO_FPS,
+                "frame_semantics": "one_frame_per_policy_chunk_no_repeats",
+                "video_prompt_semantics": "selected_prompt_per_policy_chunk",
+                "camera_order": [name for name, _, _ in _ATTENTION_CAMERAS],
+                "camera_labels": [label for _, _, label in _ATTENTION_CAMERAS],
+                "model_name": self._model_name(),
+                "policy_dir": self._policy_meta.get("policy_dir"),
+                "prompt_at_start": self._prompt,
+                "attention": dict(self._policy_meta.get("attention_maps") or {}),
+                "started_at": datetime.now().isoformat(timespec="milliseconds"),
+            }
+            self._attention_video_recording = True
+            self._attention_video_queue = frame_queue
+            self._attention_video_path = path
+            self._attention_video_frames = 0
+            self._attention_video_error = None
+            self._attention_video_metadata = metadata
+            thread = threading.Thread(
+                target=self._attention_video_worker,
+                args=(frame_queue, path, metadata),
+                name="attention-video-writer",
+                daemon=True,
+            )
+            self._attention_video_thread = thread
+            thread.start()
+        logger.info(
+            "Attention video recording started: %s (one frame/chunk, %.1f FPS)",
+            path, _ATTENTION_VIDEO_FPS,
+        )
+
+    def _stop_attention_video_recording(self, *, reason=""):
+        with self._attention_video_lock:
+            frame_queue = self._attention_video_queue
+            thread = self._attention_video_thread
+            if frame_queue is None:
+                self._attention_video_recording = False
+                return
+            self._attention_video_recording = False
+            self._attention_video_queue = None
+        frame_queue.put(None)
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=10.0)
+            if thread.is_alive():
+                logger.warning("Attention video writer did not stop within 10 seconds")
+        if reason:
+            logger.info("Attention video recording stopped (%s)", reason)
+
+    def _enqueue_attention_video_frame(self, overlays: Dict[str, np.ndarray]):
+        with self._attention_video_lock:
+            if not self._attention_video_recording or self._attention_video_queue is None:
+                return
+            frame_queue = self._attention_video_queue
+
+        ordered = []
+        target_shape = None
+        for view_name, _, _ in _ATTENTION_CAMERAS:
+            frame = overlays.get(view_name)
+            if frame is None:
+                logger.warning("Attention video skipped chunk: missing %s", view_name)
+                return
+            if target_shape is None:
+                target_shape = frame.shape[:2]
+            elif frame.shape[:2] != target_shape:
+                import cv2
+                frame = cv2.resize(
+                    frame, (target_shape[1], target_shape[0]), interpolation=cv2.INTER_AREA
+                )
+            ordered.append(frame)
+
+        # Exactly one queue item per policy result; the writer has no timer and
+        # never duplicates the latest frame. Capture the prompt in the same
+        # queue item so a UI prompt switch labels the very next inferred chunk.
+        frame_queue.put((
+            np.hstack(ordered),
+            getattr(self, "_latest_policy_prompt", self._prompt),
+        ))
+
+    @staticmethod
+    def _add_attention_video_prompt_header(
+        image: np.ndarray,
+        prompt: str,
+    ) -> np.ndarray:
+        """Add the prompt associated with this chunk above its camera mosaic."""
+        import cv2
+
+        rgb = np.asarray(image, dtype=np.uint8)
+        height, width = rgb.shape[:2]
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        font_scale = min(0.8, max(0.35, width * 0.8 / 1800.0))
+        thickness = 1 if font_scale < 0.6 else 2
+        text = f"PROMPT: {prompt or '(empty)'}"
+        available_width = max(1, width - 24)
+
+        # Keep the complete prompt when it fits. For unusually narrow output,
+        # truncate only the rendered title; the full value remains in JSON.
+        if cv2.getTextSize(text, font, font_scale, thickness)[0][0] > available_width:
+            suffix = "..."
+            while text and cv2.getTextSize(
+                text + suffix, font, font_scale, thickness
+            )[0][0] > available_width:
+                text = text[:-1]
+            text += suffix
+
+        text_size, baseline = cv2.getTextSize(text, font, font_scale, thickness)
+        header_height = max(36, text_size[1] + baseline + 20)
+        output = np.zeros((height + header_height, width, 3), dtype=np.uint8)
+        output[header_height:] = rgb
+        origin = (12, (header_height + text_size[1]) // 2)
+        cv2.putText(
+            output, text, origin, font, font_scale,
+            (255, 255, 255), thickness, cv2.LINE_AA,
+        )
+        return output
+
+    def _attention_video_worker(self, frame_queue, path: Path, metadata: Dict[str, Any]):
+        import cv2
+
+        writer = None
+        frames = 0
+        error = None
+        try:
+            while True:
+                item = frame_queue.get()
+                if item is None:
+                    break
+                rgb, prompt = item
+                rgb = self._add_attention_video_prompt_header(rgb, prompt)
+                height, width = rgb.shape[:2]
+                if writer is None:
+                    writer = cv2.VideoWriter(
+                        str(path),
+                        cv2.VideoWriter_fourcc(*"mp4v"),
+                        _ATTENTION_VIDEO_FPS,
+                        (width, height),
+                    )
+                    if not writer.isOpened():
+                        raise RuntimeError(f"Unable to create attention video: {path}")
+                writer.write(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+                frames += 1
+                with self._attention_video_lock:
+                    self._attention_video_frames = frames
+        except Exception as exc:
+            error = str(exc)
+            logger.exception("Attention video writer failed")
+        finally:
+            if writer is not None:
+                writer.release()
+            completed_at = datetime.now().isoformat(timespec="milliseconds")
+            if frames:
+                sidecar = {
+                    **metadata,
+                    "completed_at": completed_at,
+                    "frames": frames,
+                    "video_path": str(path),
+                }
+                try:
+                    path.with_suffix(".json").write_text(
+                        json.dumps(sidecar, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
+                except Exception:
+                    logger.exception("Writing attention video metadata failed")
+            with self._attention_video_lock:
+                # Do not let a timed-out old writer clobber a newer recording.
+                if self._attention_video_thread is threading.current_thread():
+                    self._attention_video_recording = False
+                    self._attention_video_thread = None
+                    self._attention_video_path = None
+                    self._attention_video_metadata = None
+                if self._attention_video_queue is frame_queue:
+                    self._attention_video_queue = None
+                self._attention_video_error = error
+                if frames:
+                    self._attention_video_last_path = str(path)
+            if frames:
+                logger.info(
+                    "Attention video saved: %s (%d chunk frames @ %.1f FPS)",
+                    path, frames, _ATTENTION_VIDEO_FPS,
+                )
+
+    def _shutdown(self):
+        self._stop_attention_video_recording(reason="scheduler shutdown")
+        super()._shutdown()
 
     def _log_phase_transition(self, current_phase: float):
         rounded = int(round(current_phase))
@@ -729,6 +1090,7 @@ class OpenPiScheduler(SchedulerBase):
         Non-blocking: the next get_obs's wait_condition provides the
         pipeline timing.
         """
+        self._capture_attention_snapshot(policy_result)
         actions = np.asarray(policy_result["actions"], dtype=np.float32)
 
         # The returned width must match the checkpoint's declared

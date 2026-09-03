@@ -33,4 +33,7 @@ htmlcov/
 *.log
 logs/
 /tmp/
+
+# Local action-attention recordings
+/attention_videos/
 uv.lock

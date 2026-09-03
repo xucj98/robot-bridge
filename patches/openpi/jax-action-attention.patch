@@ -1,0 +1,345 @@
+--- a/src/openpi/models/gemma.py
++++ b/src/openpi/models/gemma.py
+@@ -27,7 +27,7 @@
+ 
+ from collections.abc import Sequence
+ import dataclasses
+-from typing import Literal, TypeAlias
++from typing import Any, Literal, TypeAlias
+ 
+ import einops
+ import flax.linen as nn
+@@ -39,6 +39,9 @@
+ import openpi.training.sharding as sharding
+ 
+ PALIGEMMA_VOCAB_SIZE = 257_152
++ATTENTION_CAMERA_COUNT = 3
++ATTENTION_TOKENS_PER_CAMERA = 256
++ATTENTION_GRID_SIZE = 16
+ 
+ 
+ @dataclasses.dataclass
+@@ -161,7 +164,7 @@
+     configs: Sequence[Config]
+ 
+     @nn.compact
+-    def __call__(self, xs, positions, attn_mask, kv_cache):
++    def __call__(self, xs, positions, attn_mask, kv_cache, capture_attention=False):  # noqa: FBT002
+         # all experts must share the same head dim, num heads, and num kv heads for self-attention to work
+         assert all(config.head_dim == self.configs[0].head_dim for config in self.configs)
+         assert all(config.num_heads == self.configs[0].num_heads for config in self.configs)
+@@ -227,6 +230,39 @@
+ 
+         probs = jax.nn.softmax(masked_logits, axis=-1).astype(dtype)
+ 
++        # Keep only action-query -> image-key probabilities.  Query selection
++        # is deferred to Pi0 because only it knows which suffix tokens are
++        # actions (Pi0.5 may prepend state-sequence tokens).  The fixed three
++        # 16x16 grids match PaliGemma's three 224/14 image token blocks.
++        if capture_attention:
++            image_token_count = ATTENTION_CAMERA_COUNT * ATTENTION_TOKENS_PER_CAMERA
++            image_probs = probs[..., :image_token_count]
++            if image_probs.shape[-1] < image_token_count:
++                image_probs = jnp.pad(
++                    image_probs,
++                    [(0, 0)] * (image_probs.ndim - 1)
++                    + [(0, image_token_count - image_probs.shape[-1])],
++                )
++            image_attention = einops.rearrange(
++                image_probs,
++                "B K G T (C Y X) -> B (K G) T C Y X",
++                C=ATTENTION_CAMERA_COUNT,
++                Y=ATTENTION_GRID_SIZE,
++                X=ATTENTION_GRID_SIZE,
++            )
++        else:
++            image_attention = jnp.zeros(
++                (
++                    probs.shape[0],
++                    self.configs[0].num_heads,
++                    probs.shape[-2],
++                    ATTENTION_CAMERA_COUNT,
++                    ATTENTION_GRID_SIZE,
++                    ATTENTION_GRID_SIZE,
++                ),
++                dtype=dtype,
++            )
++
+         encoded = jnp.einsum("BKGTS,BSKH->BTKGH", probs, v)
+         encoded = einops.rearrange(encoded, "B T K G H -> B T (K G) H")
+ 
+@@ -246,7 +282,7 @@
+             else:
+                 out.append(None)
+ 
+-        return out, (k, v)
++        return out, (k, v), image_attention
+ 
+ 
+ @at.typecheck
+@@ -290,7 +326,10 @@
+     dropout_bdims: tuple[int, ...] = ()
+ 
+     @nn.compact
+-    def __call__(self, xs, kv_cache, positions, attn_mask, adarms_cond, deterministic=True):  # noqa: FBT002
++    def __call__(
++        self, xs, kv_cache, positions, attn_mask, adarms_cond,
++        deterministic=True, capture_attention=False,  # noqa: FBT002
++    ):
+         xs = sharding.activation_sharding_constraint(xs)
+         drop = nn.Dropout(self.dropout, self.dropout_bdims) if self.dropout else lambda x, _: x
+ 
+@@ -305,7 +344,9 @@
+             gates.append(gate if x is not None else None)
+ 
+         pre_attn = sharding.activation_sharding_constraint(pre_attn)
+-        post_attn, kv_cache = attn(pre_attn, positions, attn_mask, kv_cache)
++        post_attn, kv_cache, image_attention = attn(
++            pre_attn, positions, attn_mask, kv_cache, capture_attention
++        )
+         post_attn = jax.tree.map(lambda x: drop(x, deterministic), post_attn)
+         post_attn = sharding.activation_sharding_constraint(post_attn)
+         xs = [_gated_residual(x, y, gate) for x, y, gate in zip(xs, post_attn, gates, strict=True)]
+@@ -330,7 +371,7 @@
+         xs = [_gated_residual(x, y, gate) for x, y, gate in zip(xs, out, gates, strict=True)]
+         xs = sharding.activation_sharding_constraint(xs)
+ 
+-        return xs, kv_cache
++        return xs, (kv_cache, image_attention)
+ 
+ 
+ KVCache: TypeAlias = tuple[at.Float[at.Array, "l b _t _k _h"], at.Float[at.Array, "l b _t _v _h"]]
+@@ -359,7 +400,7 @@
+         block_cls = nn.remat(
+             Block,
+             prevent_cse=False,
+-            static_argnums=(5,),  # 0=self, 6=deterministic
++            static_argnums=(6, 7),  # including self: 6=deterministic, 7=capture_attention
+             policy=jax.checkpoint_policies.nothing_saveable,
+         )
+         self.layers = nn.scan(
+@@ -372,6 +413,7 @@
+                 nn.broadcast,
+                 nn.broadcast,
+                 nn.broadcast,
++                nn.broadcast,
+             ),  # 0=kv_cache, 1=positions, 2=mask, 3=adarms_cond, 4=deterministic
+             length=self.configs[0].depth,
+         )(
+@@ -396,19 +438,25 @@
+         *,
+         kv_cache: KVCache | None = None,
+         deterministic: bool = True,
+-    ) -> tuple[Sequence[at.Float[at.Array, "b _t _d"] | None], KVCache]:
++        return_attention: bool = False,
++    ) -> Any:
+         embedded = jax.tree.map(lambda e: e.astype(self.embed_dtype), embedded)
+         mask = jnp.asarray(mask)[:, None, :, :]
+         if adarms_cond is None:
+             adarms_cond = [None] * len(self.configs)
+ 
+-        embedded, kv_cache = self.layers(embedded, kv_cache, positions, mask, adarms_cond, deterministic)
++        embedded, (kv_cache, image_attention) = self.layers(
++            embedded, kv_cache, positions, mask, adarms_cond, deterministic, return_attention
++        )
+ 
+         assert all(e.dtype == jnp.dtype(self.embed_dtype) for e in embedded if e is not None)
+ 
+-        return [
++        outputs = [
+             f(e, a)[0] if e is not None else e for f, e, a in zip(self.final_norms, embedded, adarms_cond, strict=True)
+-        ], kv_cache
++        ]
++        if return_attention:
++            return outputs, kv_cache, image_attention
++        return outputs, kv_cache
+ 
+     def init(self, use_adarms: Sequence[bool]):
+         """Convenience method for initializing all parameters, necessary due to the quirks of linen."""
+--- a/src/openpi/models/pi0.py
++++ b/src/openpi/models/pi0.py
+@@ -240,7 +240,10 @@
+         *,
+         num_steps: int | at.Int[at.Array, ""] = 10,
+         noise: at.Float[at.Array, "b ah ad"] | None = None,
+-    ) -> _model.Actions:
++        return_attention: bool = False,
++        attention_layer: int | at.Int[at.Array, ""] = 12,
++        attention_head: int | at.Int[at.Array, ""] = 3,
++    ):
+         observation = _model.preprocess_observation(None, observation, train=False)
+         # note that we use the convention more common in diffusion literature, where t=1 is noise and t=0 is the target
+         # distribution. yes, this is the opposite of the pi0 paper, and I'm sorry.
+@@ -255,8 +258,10 @@
+         positions = jnp.cumsum(prefix_mask, axis=1) - 1
+         _, kv_cache = self.PaliGemma.llm([prefix_tokens, None], mask=prefix_attn_mask, positions=positions)
+ 
++        empty_attention = jnp.zeros((batch_size, 3, 16, 16), dtype=jnp.float32)
++
+         def step(carry):
+-            x_t, time = carry
++            x_t, time, previous_attention = carry
+             suffix_tokens, suffix_mask, suffix_ar_mask, adarms_cond = self.embed_suffix(
+                 observation, x_t, jnp.broadcast_to(time, batch_size)
+             )
+@@ -277,22 +282,80 @@
+             # `positions` is shape (b, suffix_len) indicating the positions of the suffix tokens
+             positions = jnp.sum(prefix_mask, axis=-1)[:, None] + jnp.cumsum(suffix_mask, axis=-1) - 1
+ 
+-            (prefix_out, suffix_out), _ = self.PaliGemma.llm(
+-                [None, suffix_tokens],
+-                mask=full_attn_mask,
+-                positions=positions,
+-                kv_cache=kv_cache,
+-                adarms_cond=[None, adarms_cond],
+-            )
++            def regular_forward(_):
++                outputs, _ = self.PaliGemma.llm(
++                    [None, suffix_tokens],
++                    mask=full_attn_mask,
++                    positions=positions,
++                    kv_cache=kv_cache,
++                    adarms_cond=[None, adarms_cond],
++                )
++                return outputs, previous_attention
++
++            def attention_forward(_):
++                outputs, _, layer_attention = self.PaliGemma.llm(
++                    [None, suffix_tokens],
++                    mask=full_attn_mask,
++                    positions=positions,
++                    kv_cache=kv_cache,
++                    adarms_cond=[None, adarms_cond],
++                    return_attention=True,
++                )
++                # layer_attention: [layer, batch, head, query, camera, 16, 16].
++                # Actions are always the final action_horizon suffix tokens;
++                # this intentionally excludes Pi0.5 state-sequence tokens.
++                selected = jnp.take(layer_attention, attention_layer, axis=0)
++                selected = jnp.take(selected, attention_head, axis=1)
++                selected = selected[:, -self.action_horizon :].astype(jnp.float32).mean(axis=1)
++                low = selected.min(axis=(-2, -1), keepdims=True)
++                high = selected.max(axis=(-2, -1), keepdims=True)
++                normalized = jnp.where(high > low, (selected - low) / (high - low), 0.0)
++                return outputs, normalized
++
++            if return_attention:
++                # Materialize attention only on the denoising iteration whose
++                # result exits the loop.  The transformer still computes its
++                # ordinary attention probabilities on all earlier steps.
++                is_final_step = time + dt < -dt / 2
++                (prefix_out, suffix_out), action_attention = jax.lax.cond(
++                    is_final_step, attention_forward, regular_forward, operand=None
++                )
++            else:
++                (prefix_out, suffix_out), action_attention = regular_forward(None)
+             assert prefix_out is None
+             v_t = self.action_out_proj(suffix_out[:, -self.action_horizon :])
+ 
+-            return x_t + dt * v_t, time + dt
++            return x_t + dt * v_t, time + dt, action_attention
+ 
+         def cond(carry):
+-            x_t, time = carry
++            _, time, _ = carry
+             # robust to floating-point error
+             return time >= -dt / 2
+ 
+-        x_0, _ = jax.lax.while_loop(cond, step, (noise, 1.0))
++        x_0, _, action_attention = jax.lax.while_loop(
++            cond, step, (noise, 1.0, empty_attention)
++        )
++        if return_attention:
++            return x_0, action_attention
+         return x_0
++
++    def sample_actions_with_attention(
++        self,
++        rng: at.KeyArrayLike,
++        observation: _model.Observation,
++        *,
++        num_steps: int | at.Int[at.Array, ""] = 10,
++        noise: at.Float[at.Array, "b ah ad"] | None = None,
++        attention_layer: int | at.Int[at.Array, ""] = 12,
++        attention_head: int | at.Int[at.Array, ""] = 3,
++    ):
++        """Sample actions and return normalized action-to-image attention."""
++        return self.sample_actions(
++            rng,
++            observation,
++            num_steps=num_steps,
++            noise=noise,
++            return_attention=True,
++            attention_layer=attention_layer,
++            attention_head=attention_head,
++        )
+--- a/src/openpi/policies/policy.py
++++ b/src/openpi/policies/policy.py
+@@ -62,11 +62,23 @@
+         else:
+             # JAX model setup
+             self._sample_actions = nnx_utils.module_jit(model.sample_actions)
++            self._sample_actions_with_attention = (
++                nnx_utils.module_jit(model.sample_actions_with_attention)
++                if hasattr(model, "sample_actions_with_attention")
++                else None
++            )
+             self._rng = rng or jax.random.key(0)
+ 
+     @override
+     def infer(self, obs: dict, *, noise: np.ndarray | None = None) -> dict:  # type: ignore[misc]
+         # Make a copy since transformations may modify the inputs in place.
++        obs = dict(obs)
++        attention_config = dict(obs.pop("_attention_config", {}) or {})
++        attention_enabled = bool(attention_config.get("enabled", False))
++        if attention_enabled and self._is_pytorch_model:
++            raise ValueError("This attention path is implemented for JAX checkpoints only")
++        if attention_enabled and self._sample_actions_with_attention is None:
++            raise ValueError("This JAX model does not implement sample_actions_with_attention")
+         inputs = jax.tree.map(lambda x: x, obs)
+         inputs = self._input_transform(inputs)
+         if not self._is_pytorch_model:
+@@ -89,9 +101,22 @@
+ 
+         observation = _model.Observation.from_dict(inputs)
+         start_time = time.monotonic()
++        action_attention = None
++        if attention_enabled:
++            sampled_actions, action_attention = self._sample_actions_with_attention(
++                sample_rng_or_pytorch_device,
++                observation,
++                attention_layer=int(attention_config.get("layer", 12)),
++                attention_head=int(attention_config.get("head", 3)),
++                **sample_kwargs,
++            )
++        else:
++            sampled_actions = self._sample_actions(
++                sample_rng_or_pytorch_device, observation, **sample_kwargs
++            )
+         outputs = {
+             "state": inputs["state"],
+-            "actions": self._sample_actions(sample_rng_or_pytorch_device, observation, **sample_kwargs),
++            "actions": sampled_actions,
+         }
+         model_time = time.monotonic() - start_time
+         if self._is_pytorch_model:
+@@ -100,6 +125,19 @@
+             outputs = jax.tree.map(lambda x: np.asarray(x[0, ...]), outputs)
+ 
+         outputs = self._output_transform(outputs)
++        if action_attention is not None:
++            maps = np.asarray(action_attention[0])
++            outputs["action_attention_heatmaps"] = {
++                "base_0_rgb": maps[0],
++                "left_wrist_0_rgb": maps[1],
++                "right_wrist_0_rgb": maps[2],
++            }
++            outputs["action_attention_metadata"] = {
++                "layer": int(attention_config.get("layer", 12)),
++                "head": int(attention_config.get("head", 3)),
++                "aggregation": "mean_over_action_queries",
++                "capture_step": "final_denoising_step",
++            }
+         outputs["policy_timing"] = {
+             "infer_ms": model_time * 1000,
+         }

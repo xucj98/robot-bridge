@@ -1,6 +1,6 @@
 # Scheduler 控制面与操作 Web UI
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+> 与代码同步维护的 as-built 文档；最后核对：2026-09-03。
 
 面向数据采集员的操作界面 + 面向开发者的远程调试通道。scheduler 进程内嵌一个
 control server（HTTP 页面 + JSON WebSocket 同端口），浏览器打开即用，无需在
@@ -37,6 +37,8 @@ http://<scheduler-host>:8088/
 | 执行控制 | openpi scheduler | latency_step 加减、单步模式、下一步 |
 | Gripper 映射 | openpi_takeover | teleop 夹爪映射 a/b 输入（停止输入 800ms 或 Enter/失焦自动应用） |
 | Lift / 头部姿态 | scheduler 配置了 `lift_head_pose` | 三个输入框设置 lift（m）、pitch/yaw（rad），点击独立“下发姿态”按钮发送；不触发 homing，不重置 scheduler 状态 |
+| Action Attention | policy metadata 中启用了 `attention_maps` | 显示三路相机各自的 `RGB 60% + JET 40%` 叠加图，图内标注相机；首次推理完成后出现，独立每 1s 更新 |
+| Attention 录像 | policy metadata 中启用了 `attention_maps` | 独立按钮开始/停止；每个推理 chunk 只写一帧，不由定时器补帧或重复帧，三路叠加图横向拼成视频帧，输出固定为 5 FPS |
 | 调试 | 总是 | scheduler / policy / robot / master 四路日志查看 |
 
 UI 操作与终端快捷键调用**同一组方法**，两边可以混用；状态每 0.5s 刷新。
@@ -80,6 +82,12 @@ chunk，它会被丢弃（epoch 机制），旧 phase 的预测不会进入 phas
 // 日志（target: scheduler | policy | robot | master）
 {"id": 3, "cmd": "get_log", "target": "policy", "lines": 200}
 → {"id": 3, "status": "ok", "lines": ["...", "..."]}
+
+// Attention 独立快照（不塞进 0.5s 状态轮询）
+{"id": 4, "cmd": "get_attention"}
+→ {"id": 4, "status": "ok", "attention": {"available": true,
+   "iteration": 42, "metadata": {"layer": 12, "head": 3},
+   "views": {"face_view": {"visualization_jpeg_base64": "...", "heatmap": [[...]]}}}}
 ```
 
 policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理获取
@@ -102,11 +110,41 @@ policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理�
 | `adjust_latency` | `{"delta": ±1}` | openpi scheduler |
 | `adjust_move_steps` | `{"delta": ±1}` | openpi scheduler（与 latency 共享 horizon 约束：latency + move ≤ action_horizon） |
 | `toggle_single_step` / `step` | — | openpi scheduler |
+| `toggle_attention_video_recording` | — | 启用了 Attention 的 openpi scheduler；独立开始/停止本机叠加视频录像 |
 | `set_gripper_map` | `{"scale": a, "offset": b}` | openpi_takeover（teleop 夹爪映射 `slave = a × master + b`，master 上报原始 0-1 行程，映射在 relay 转发时应用；默认 a=4.5, b=0） |
 | `set_lift_head_pose` | `{"lift_position_m": m, "head_pitch_rad": rad, "head_yaw_rad": rad}` | 配置了 `lift_head_pose` 的 openpi scheduler；独立下发，不改变 homing/phase/动作队列/单步状态 |
 
 `status` 返回的 `actions` 字段是当前 scheduler 注册的动作名列表，UI 据此
 决定按钮显示与快捷键绑定。
+
+Attention 录像动作名为 `toggle_attention_video_recording`。默认保存到 scheduler
+进程当前工作目录的 `attention_videos/`，可用 scheduler 参数 `attention_video_dir` 修改；
+仓库根目录下的该目录已被 Git 忽略。
+每次录像生成一个 MP4 和同名 JSON；JSON 记录模型、checkpoint、开始录像时的
+prompt、相机顺序、Attention 参数和实际 chunk 帧数。视频中从左到右固定为
+`HEAD CAMERA | LEFT WRIST | RIGHT WRIST`。画面顶端显示发起该推理 chunk 时实际发送
+给模型的 prompt；在 UI 切换后，第一个使用新 prompt 发起的 chunk 就使用新标注，
+不会把切换时仍在计算的旧 chunk 错标为新 prompt。JSON 中仍只保存
+`prompt_at_start`。这里的 5 FPS 是文件播放帧率；帧源严格来自推理返回的 chunk，
+因此不会为匹配墙钟时间重复写入同一画面。
+
+## JAX Attention 配置
+
+当前 cook-noodles Pi0 / Pi0.5 policy backend 已配置：
+
+```yaml
+params:
+  attention_maps:
+    enabled: true
+    layer: 12
+    head: 3
+```
+
+OpenPI 是独立仓库，需要先应用
+`patches/openpi/jax-action-attention.patch`（具体命令见同目录 README）。补丁不改变
+权重结构；只在最后一个去噪步返回指定 layer/head 的三张 16×16 图。聚合范围是
+suffix 末尾的 `action_horizon` 个 action query，因此 Pi0.5 的 state-sequence token
+不会混入。首次启用会产生一份单独的 JIT 编译缓存，后续推理复用。
 
 ## 远端 tmux 会话
 

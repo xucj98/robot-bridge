@@ -8,11 +8,13 @@ it, exercised through a plain JSON WebSocket client exactly like the
 browser page.
 """
 
+import base64
 import json
 import logging
 import threading
 import time
 import urllib.request
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -209,6 +211,132 @@ def test_control_get_log_local_and_proxied(control_stack):
         assert resp["status"] == "error"  # no master client on this scheduler
     finally:
         c.close()
+
+
+def test_control_attention_snapshot_is_json_safe():
+    # Exercise the cache/control serialization without opening localhost
+    # sockets, so this remains a small unit test as well as part of the e2e.
+    scheduler = OpenPiScheduler.__new__(OpenPiScheduler)
+    scheduler._attention_lock = threading.Lock()
+    scheduler._attention_snapshot = {"available": False, "views": {}, "metadata": {}}
+    scheduler._iteration = 7
+    scheduler._latest_policy_images = {
+        "face_view": np.full((32, 40, 3), 10, dtype=np.uint8),
+        "left_wrist_view": np.full((32, 40, 3), 20, dtype=np.uint8),
+        "right_wrist_view": np.full((32, 40, 3), 30, dtype=np.uint8),
+    }
+    scheduler._attention_video_lock = threading.Lock()
+    scheduler._attention_video_recording = False
+    scheduler._attention_video_queue = None
+    scheduler._capture_attention_snapshot({
+        "action_attention_heatmaps": {
+            "base_0_rgb": np.linspace(0, 1, 256, dtype=np.float32).reshape(16, 16),
+            "left_wrist_0_rgb": np.ones((16, 16), dtype=np.float32),
+            "right_wrist_0_rgb": np.zeros((16, 16), dtype=np.float32),
+        },
+        "action_attention_metadata": {"layer": 12, "head": 3},
+    })
+
+    resp = ControlServer(scheduler)._handle({"cmd": "get_attention"})
+    assert resp["status"] == "ok"
+    attention = resp["attention"]
+    assert attention["available"] is True
+    assert attention["iteration"] == 7
+    assert attention["metadata"] == {"layer": 12, "head": 3}
+    assert set(attention["views"]) == {
+        "face_view", "left_wrist_view", "right_wrist_view",
+    }
+    assert len(attention["views"]["face_view"]["heatmap"]) == 16
+    encoded = attention["views"]["face_view"]["visualization_jpeg_base64"]
+    assert encoded
+    cv2 = pytest.importorskip("cv2")
+    panel = cv2.imdecode(
+        np.frombuffer(base64.b64decode(encoded), dtype=np.uint8),
+        cv2.IMREAD_COLOR,
+    )
+    assert panel.shape[:2] == (32, 40)  # overlay only; camera label is embedded
+    # Prove that no numpy value leaks into the plain-JSON control plane.
+    json.loads(json.dumps(resp))
+
+
+def test_attention_video_has_one_frame_per_chunk_at_5fps(tmp_path):
+    scheduler = OpenPiScheduler.__new__(OpenPiScheduler)
+    scheduler._attention_lock = threading.Lock()
+    scheduler._attention_snapshot = {"available": False, "views": {}, "metadata": {}}
+    scheduler._attention_video_dir = tmp_path
+    scheduler._attention_video_lock = threading.Lock()
+    scheduler._attention_video_recording = False
+    scheduler._attention_video_queue = None
+    scheduler._attention_video_thread = None
+    scheduler._attention_video_path = None
+    scheduler._attention_video_last_path = None
+    scheduler._attention_video_frames = 0
+    scheduler._attention_video_error = None
+    scheduler._attention_video_metadata = None
+    scheduler._iteration = 0
+    scheduler._prompt = "initial prompt"
+    scheduler._policy_meta = {
+        "policy_dir": "/checkpoints/cook_noodles/29999",
+        "attention_maps": {"enabled": True, "layer": 12, "head": 3},
+    }
+    scheduler._latest_policy_images = {
+        "face_view": np.full((64, 160, 3), 10, dtype=np.uint8),
+        "left_wrist_view": np.full((64, 160, 3), 20, dtype=np.uint8),
+        "right_wrist_view": np.full((64, 160, 3), 30, dtype=np.uint8),
+    }
+
+    scheduler._start_attention_video_recording()
+    heatmaps = {
+        "base_0_rgb": np.linspace(0, 1, 256, dtype=np.float32).reshape(16, 16),
+        "left_wrist_0_rgb": np.ones((16, 16), dtype=np.float32),
+        "right_wrist_0_rgb": np.zeros((16, 16), dtype=np.float32),
+    }
+    chunk_prompts = ["alpha", "beta task", "gamma task"]
+    chunk_count = len(chunk_prompts)
+    for iteration, prompt in enumerate(chunk_prompts):
+        scheduler._iteration = iteration
+        scheduler._prompt = prompt
+        scheduler._latest_policy_prompt = prompt
+        scheduler._capture_attention_snapshot({
+            "action_attention_heatmaps": heatmaps,
+            "action_attention_metadata": {"layer": 12, "head": 3},
+        })
+    scheduler._stop_attention_video_recording(reason="test")
+
+    video_path = Path(scheduler._attention_video_last_path)
+    assert video_path.is_file()
+    cv2 = pytest.importorskip("cv2")
+    capture = cv2.VideoCapture(str(video_path))
+    assert capture.isOpened()
+    assert int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) == chunk_count
+    assert capture.get(cv2.CAP_PROP_FPS) == pytest.approx(5.0)
+    assert int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)) == 3 * 160
+    # The saved frame has a prompt title bar above the camera mosaic.
+    assert int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)) > 64
+    decoded_frames = []
+    while True:
+        ok, frame = capture.read()
+        if not ok:
+            break
+        decoded_frames.append(frame)
+    capture.release()
+    assert len(decoded_frames) == chunk_count
+    header_height = decoded_frames[0].shape[0] - 64
+    assert np.mean(decoded_frames[0][:header_height]) < np.mean(decoded_frames[0][-20:])
+    # Camera pixels are unchanged; differing title bars prove that each queued
+    # chunk carries the prompt sent with that inference request.
+    header_delta = np.mean(np.abs(
+        decoded_frames[0][:header_height].astype(np.int16)
+        - decoded_frames[-1][:header_height].astype(np.int16)
+    ))
+    assert header_delta > 0.1
+
+    metadata = json.loads(video_path.with_suffix(".json").read_text(encoding="utf-8"))
+    assert metadata["frames"] == chunk_count
+    assert metadata["fps"] == 5.0
+    assert metadata["frame_semantics"] == "one_frame_per_policy_chunk_no_repeats"
+    assert metadata["prompt_at_start"] == "initial prompt"
+    assert metadata["video_prompt_semantics"] == "selected_prompt_per_policy_chunk"
 
 
 def test_lift_head_pose_action_is_independent(control_stack, monkeypatch):

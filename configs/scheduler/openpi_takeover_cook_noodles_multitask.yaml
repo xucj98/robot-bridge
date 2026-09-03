@@ -24,4 +24,6 @@ params:
   image_format:
     encoding: jpeg
     quality: 90
+  # Attention 录像：每个推理 chunk 写一帧，文件固定按 5 FPS 播放。
+  attention_video_dir: "attention_videos"
   debug_iterations: 0
