@@ -541,6 +541,10 @@ class OpenPiScheduler(SchedulerBase):
         })
         return status
 
+    def _recording_prompt_snapshot(self) -> str:
+        """Freeze the selected subtask prompt into recording metadata."""
+        return self._prompt
+
     def control_actions(self) -> Dict[str, Any]:
         actions = super().control_actions()
         actions.update({

@@ -16,7 +16,7 @@
 ```
 ROS2 topic
   → ros2 bag record（mcap，controller.start_recording）
-  → <episode>.tar（stop_recording 打包，原目录删除）
+  → <episode>.tar + <episode>.json（stop_recording 打包并写清单，原目录删除）
   → tar -xf <episode>.tar（转换前解包）
   → scripts/mcap_to_training.py（时间对齐 + 格式转换）
   → <episode>.json + {face,left,right}Img.mp4
@@ -24,7 +24,23 @@ ROS2 topic
 
 ### 录制（Recorder）
 
-`robot_bridge/robot/controllers/x1pro/controller.py` 的 `start_recording()` 在容器 `ex001-recorder-1` 内执行 `ros2 bag record`（mcap 格式），默认输出目录 `/home/xr/bagfiles/bags/<episode_name>`。`stop_recording()` 向容器内的 `ros2 bag record` 进程发 SIGINT 优雅结束，保证 `metadata.yaml` 完整写出，随后在容器内把 episode 目录打成 `<episode>.tar`（无压缩）并删除原目录，打包完成才返回，tar 路径通过响应的 `archive` 字段返回。打包失败时保留原目录、`archive=None`。
+`robot_bridge/robot/controllers/x1pro/controller.py` 的 `start_recording()` 在容器 `ex001-recorder-1` 内执行 `ros2 bag record`（mcap 格式），默认输出目录 `/home/xr/bagfiles/bags/<episode_name>`。OpenPI scheduler 在用户开始录制时冻结当前选中的子任务 prompt 并随请求下发。`stop_recording()` 向容器内的 `ros2 bag record` 进程发 SIGINT 优雅结束，保证 `metadata.yaml` 完整写出，随后在容器内把 episode 目录打成 `<episode>.tar`（无压缩）并删除原目录，最后在 tar 旁原子生成同名 `<episode>.json`。tar 和 JSON 路径分别通过响应的 `archive`、`metadata_path` 字段返回。打包失败时保留原目录、`archive=None`；JSON 写入失败不影响已完成的 tar。
+
+录制侧 JSON 是文件清单，不是 tar 内 ROS `metadata.yaml`，字段为：
+
+```json
+{
+  "bag_name": "<episode>",
+  "topic_name": "<开始录制时的 prompt>",
+  "prompt": "<开始录制时的 prompt>",
+  "file_md5": "<tar md5>",
+  "duration": "<四舍五入后的录制秒数>",
+  "file_size": "<tar 字节数>",
+  "bag_path": "<tar 绝对路径>"
+}
+```
+
+prompt 只在开始录制时采样一次；录制期间在控制台切换子任务不会改写该 JSON。
 
 录制的 17 个 topic（`_RECORD_TOPICS`，权威列表以 controller.py 为准）：
 

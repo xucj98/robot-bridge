@@ -29,6 +29,8 @@ Config params:
 """
 
 
+import hashlib
+import json
 import logging
 import multiprocessing as mp
 import queue as _queue
@@ -38,6 +40,7 @@ import subprocess
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -46,13 +49,13 @@ from robot_bridge.robot.controllers.base import RobotControllerBase
 
 from .buffers import TimestampedBuffer
 from .delay_estimator import DelayEstimator
+from .helpers import (
+    decode_jpeg_bytes,
+)
 from .source_publisher import (
     ACTION_SOURCE_TOPIC,
     ActionSourcePublisher,
     spawn_in_container,
-)
-from .helpers import (
-    decode_jpeg_bytes,
 )
 from .stream_worker import (
     STREAM_GRIPPER_L,
@@ -176,6 +179,7 @@ class X1ProController(RobotControllerBase):
         self._recording_proc: Optional[subprocess.Popen] = None
         self._recording_dir: Optional[str] = None
         self._recording_start: Optional[float] = None
+        self._recording_prompt: Optional[str] = None
 
         # Action-source telemetry (recorded into the bag).  Runs from
         # startup so the topic exists whenever recording starts.
@@ -599,6 +603,7 @@ class X1ProController(RobotControllerBase):
         self,
         episode_name: Optional[str] = None,
         record_dir: Optional[str] = None,
+        prompt: Optional[str] = None,
     ) -> str:
         """Start ROS2 bag recording in the recorder container.
 
@@ -607,6 +612,8 @@ class X1ProController(RobotControllerBase):
                 If None, auto-generates ``episode_YYYYMMDD_HHMMSS``.
             record_dir: Optional base directory (inside the container).
                 Defaults to ``/home/xr/bagfiles/bags``.
+            prompt: Selected subtask prompt.  Snapshotted now and written
+                to the JSON sidecar after the recording is archived.
 
         Returns:
             The episode directory path.
@@ -641,8 +648,54 @@ class X1ProController(RobotControllerBase):
         )
         self._recording_dir = episode_dir
         self._recording_start = time.time()
+        self._recording_prompt = prompt
         logger.info("Recording started: %s (pid=%d)", episode_dir, self._recording_proc.pid)
         return episode_dir
+
+    def _write_episode_json(
+        self, archive: str, duration: float, prompt: Optional[str]
+    ) -> Optional[str]:
+        """Write an old-recorder-compatible JSON sidecar beside *archive*.
+
+        The tar is created in a bind-mounted recorder directory, so it is
+        available at the same path to this host-side controller.  Write via a
+        temporary file and rename to avoid exposing a partial JSON document.
+        """
+        archive_path = Path(archive)
+        if not archive_path.is_file():
+            logger.error("Cannot write recording JSON; archive is missing: %s", archive)
+            return None
+
+        json_path = archive_path.with_suffix(".json")
+        partial_path = Path(f"{json_path}.partial")
+        try:
+            digest = hashlib.md5()
+            with archive_path.open("rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    digest.update(chunk)
+
+            selected_prompt = prompt or ""
+            metadata = {
+                "bag_name": archive_path.stem,
+                # Keep the legacy task-label field useful for old consumers while
+                # exposing the unambiguous field requested by new consumers.
+                "topic_name": selected_prompt,
+                "prompt": selected_prompt,
+                "file_md5": digest.hexdigest(),
+                "duration": str(max(0, int(round(duration)))),
+                "file_size": str(archive_path.stat().st_size),
+                "bag_path": str(archive_path),
+            }
+            partial_path.write_text(
+                json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            partial_path.replace(json_path)
+        except OSError:
+            logger.exception("Writing recording JSON failed: %s", json_path)
+            return None
+        logger.info("Recording metadata written: %s", json_path)
+        return str(json_path)
 
     def _archive_episode(self, episode_dir: str) -> Optional[str]:
         """Pack a finished episode directory into ``<episode_dir>.tar``.
@@ -703,10 +756,16 @@ class X1ProController(RobotControllerBase):
         ``archive``.
         """
         if self._recording_proc is None:
-            return {"episode_dir": None, "duration": 0.0, "archive": None}
+            return {
+                "episode_dir": None,
+                "duration": 0.0,
+                "archive": None,
+                "metadata_path": None,
+            }
 
         proc = self._recording_proc
         episode_dir = self._recording_dir
+        prompt = self._recording_prompt
 
         # docker exec doesn't forward signals to the process inside the
         # container.  We send SIGINT directly via a second docker exec
@@ -724,15 +783,20 @@ class X1ProController(RobotControllerBase):
 
         self._recording_proc = None
         self._recording_dir = None
+        self._recording_prompt = None
         duration = time.time() - self._recording_start if self._recording_start else 0.0
         self._recording_start = None
         logger.info("Recording stopped: %s", episode_dir)
 
         archive = self._archive_episode(episode_dir) if episode_dir else None
+        metadata_path = (
+            self._write_episode_json(archive, duration, prompt) if archive else None
+        )
         return {
             "episode_dir": episode_dir,
             "duration": duration,
             "archive": archive,
+            "metadata_path": metadata_path,
         }
 
     def is_recording(self) -> bool:

@@ -41,9 +41,13 @@ bash scripts/deployment/x1pro.sh robot-server
 bash scripts/deployment/x1pro.sh --proxy robot-server
 ```
 
+从臂的 `robot-bridge` 默认部署 `tjh-dev`；如需临时选择其他分支，可在命令前设置
+`RB_ROBOT_BRIDGE_BRANCH=<branch>`。这只影响从臂部署脚本，主臂部署仍使用 `main`。
+
 脚本会完成以下事情：
 
-- 在机器人上 clone 或强制同步 `robot-bridge` 和 `sdk_robot` 到最新 `origin/main`
+- 在机器人上 clone 或强制同步 `robot-bridge` 到 `origin/tjh-dev`（或
+  `RB_ROBOT_BRIDGE_BRANCH` 指定分支），`sdk_robot` 仍同步到最新 `origin/main`
 - 安装 `python3.12-venv` 和 `curl`
 - 创建 `~/Projects/sdk_robot/.venv`
 - 安装 `x2robot==1.0.9`
@@ -83,7 +87,7 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y python3.12-venv curl
 
 mkdir -p ~/Projects
 cd ~/Projects
-git clone --depth 1 git@github.com:xucj98/robot-bridge.git
+git clone --depth 1 --branch tjh-dev git@github.com:xucj98/robot-bridge.git
 git clone --depth 1 git@github.com:X-Square-Robot/sdk_robot.git
 
 cd ~/Projects/sdk_robot

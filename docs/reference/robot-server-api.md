@@ -217,6 +217,7 @@ bag record --topics` 需要 topic 在录制开始时已存在；第一次切换�
                              # 仅允许 \w（含 unicode）、@、-（单个路径分量，不允许 / . 空格）；
                              # takeover scheduler 传 <person>@<model-name>@YYYY_MM_DD_hh_mm_ss
     "record_dir": str,       # 可选，录制根目录（默认见 controller 配置）
+    "prompt": str,           # 可选；开始录制时选择的子任务 prompt 快照
 }
 ```
 
@@ -231,6 +232,8 @@ bag record --topics` 需要 topic 在录制开始时已存在；第一次切换�
 --topics ...`），录制固定的 topic 清单（双臂末端位姿/关节、夹爪、头部、升降、
 里程计、三路压缩图像、控制指令等，见 `X1ProController._RECORD_TOPICS`）。
 录制独立于控制模式（遥操或推理），无需 scheduler 额外干预。
+OpenPI scheduler 只在开始录制时读取一次当前 prompt 并随请求下发；录制过程中切换
+prompt 不会改变该 episode 的记录。
 
 如果 controller 不支持录制（如 MockRobotController），返回错误。
 
@@ -245,7 +248,13 @@ bag record --topics` 需要 topic 在录制开始时已存在；第一次切换�
 **响应**：
 
 ```python
-{"status": "ok", "episode_dir": str, "duration": float, "archive": str | None}
+{
+    "status": "ok",
+    "episode_dir": str,
+    "duration": float,
+    "archive": str | None,
+    "metadata_path": str | None,
+}
 ```
 
 停止录制。x1pro 通过第二个 `docker exec` 向容器内的 `ros2 bag record` 进程发
@@ -258,6 +267,12 @@ SIGINT，使其优雅退出并写出 `metadata.yaml`。返回 episode 目录和�
 `stop_recording` 的耗时随 episode 大小增长（几个 GB 的包，本地磁盘上通常几秒到
 几十秒）。打包失败（非零退出）时 `archive=None` 且原目录保留，`stop_recording`
 本身不报错——录制数据比打包重要。
+
+打包成功后还会在 tar 旁原子生成同名 `<episode>.json`，路径由 `metadata_path`
+返回。字段兼容旧录制清单（`bag_name`、`topic_name`、`file_md5`、`duration`、
+`file_size`、`bag_path`），并额外保存明确的 `prompt` 字段；`topic_name` 同样写入
+开始录制时冻结的 prompt，供旧消费者读取。JSON 写入失败不会删除或破坏 tar，
+此时 `metadata_path=None`。
 
 录制产物是标准 ROS2 bag 目录（`.mcap`/`.db3` + `metadata.yaml`）打成的 tar；
 转训练数据前需先 `tar -xf <episode>.tar` 解包，再按

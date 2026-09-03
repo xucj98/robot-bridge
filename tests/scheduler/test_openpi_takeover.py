@@ -443,6 +443,8 @@ def test_person_episode_naming(stack):
         r"张三-zs-01@run_v3-29000@\d{4}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}",
         sent[0]["episode_name"],
     )
+    assert sent[0]["prompt"] == scheduler._prompt
+    assert sent[1]["prompt"] == scheduler._prompt
     assert "episode_name" not in sent[1]
 
 

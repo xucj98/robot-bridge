@@ -6,6 +6,8 @@ rename → rm), and that a failed pack keeps the episode directory
 instead of reporting a nonexistent archive.
 """
 
+import hashlib
+import json
 import subprocess
 
 import pytest
@@ -75,3 +77,32 @@ def test_relative_dir_is_rejected(monkeypatch):
     monkeypatch.setattr(subprocess, "run", boom)
 
     assert make_controller()._archive_episode("ep_1") is None
+
+
+def test_writes_json_sidecar_with_start_prompt(tmp_path):
+    archive = tmp_path / "alice@model-29999@2026_09_03_14_01_11.tar"
+    archive.write_bytes(b"recorded bag bytes")
+
+    json_path = make_controller()._write_episode_json(
+        str(archive), 8.2, "Place the noodles into the pot."
+    )
+
+    assert json_path == str(archive.with_suffix(".json"))
+    metadata = json.loads(archive.with_suffix(".json").read_text())
+    assert metadata == {
+        "bag_name": "alice@model-29999@2026_09_03_14_01_11",
+        "topic_name": "Place the noodles into the pot.",
+        "prompt": "Place the noodles into the pot.",
+        "file_md5": hashlib.md5(b"recorded bag bytes").hexdigest(),
+        "duration": "8",
+        "file_size": str(len(b"recorded bag bytes")),
+        "bag_path": str(archive),
+    }
+    assert not (tmp_path / f"{archive.with_suffix('.json').name}.partial").exists()
+
+
+def test_missing_archive_does_not_publish_json(tmp_path):
+    archive = tmp_path / "missing.tar"
+
+    assert make_controller()._write_episode_json(str(archive), 1.0, "task") is None
+    assert not archive.with_suffix(".json").exists()

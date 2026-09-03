@@ -68,12 +68,12 @@ import time
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-import numpy as np
-
 from robot_bridge.transport import WebSocketClient
 from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
+
+_RECORDING_PROMPT_UNSET = object()
 
 # Episode-name parts: unicode word chars (data collectors type Chinese
 # names) and '-' survive; everything else (spaces, '/', '.', ...)
@@ -346,8 +346,12 @@ class SchedulerBase:
         with self._recording_lock:
             if not self._recording:
                 self._recording = True
+                # Freeze task context at the user's start-recording action.
+                # The worker may not run immediately, and prompt changes made
+                # while the bag is open must not change this episode's label.
+                prompt = self._recording_prompt_snapshot()
                 threading.Thread(
-                    target=self._do_start_recording, daemon=True
+                    target=self._do_start_recording, args=(prompt,), daemon=True
                 ).start()
             else:
                 self._recording = False
@@ -376,6 +380,14 @@ class SchedulerBase:
         ts = datetime.now().strftime("%Y_%m_%d_%H_%M_%S")
         return f"{self._person}@{self._model_name()}@{ts}"
 
+    def _recording_prompt_snapshot(self) -> Optional[str]:
+        """Prompt to persist for a new recording, if this scheduler has one.
+
+        Subclasses with task prompts override this hook.  It is deliberately
+        sampled only once, when recording starts.
+        """
+        return None
+
     def _set_action_source(self, source: str):
         """Tell the robot where its actions come from.
 
@@ -393,12 +405,18 @@ class SchedulerBase:
         except Exception as e:
             logger.warning("set_action_source(%s) error: %s", source, e)
 
-    def _do_start_recording(self):
+    def _do_start_recording(self, prompt=_RECORDING_PROMPT_UNSET):
         try:
+            if prompt is _RECORDING_PROMPT_UNSET:
+                # Also support direct calls from tests/integrations while
+                # preserving the one-shot snapshot semantics.
+                prompt = self._recording_prompt_snapshot()
             req: Dict[str, Any] = {"cmd": "start_recording"}
             episode_name = self._episode_name()
             if episode_name is not None:
                 req["episode_name"] = episode_name
+            if prompt is not None:
+                req["prompt"] = prompt
             resp = self._robot_client.call(req)
             if resp.get("status") == "ok":
                 logger.info("Recording started: %s", resp.get("episode_dir"))

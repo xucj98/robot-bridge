@@ -9,6 +9,9 @@ Usage: bash scripts/deployment/x1pro.sh <ssh-host>
 Example:
   bash scripts/deployment/x1pro.sh jx-x1pro-H1
   ALL_PROXY=socks5h://127.0.0.1:7897 bash scripts/deployment/x1pro.sh --proxy jx-x1pro-H1
+
+Environment:
+  RB_ROBOT_BRIDGE_BRANCH  robot-bridge branch for the slave (default: tjh-dev)
 EOF
 }
 
@@ -60,6 +63,7 @@ fi
 host="$1"
 remote_socks_port="17897"
 robot_bridge_repo="git@github.com:xucj98/robot-bridge.git"
+robot_bridge_branch="${RB_ROBOT_BRIDGE_BRANCH:-tjh-dev}"
 sdk_robot_repo="git@github.com:X-Square-Robot/sdk_robot.git"
 sdk_wheel_url="https://github.com/X-Square-Robot/sdk_robot/releases/download/v1.0.9/x2robot-1.0.9-py3-none-any.whl"
 pip_index_url="https://pypi.tuna.tsinghua.edu.cn/simple"
@@ -69,6 +73,11 @@ sudo_password="123"
 control_socket="/tmp/rb-deploy-${host//[^A-Za-z0-9_.-]/_}.sock"
 git_ssh_command="ssh -o StrictHostKeyChecking=accept-new"
 curl_proxy_args=""
+
+if [[ ! "${robot_bridge_branch}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+  echo "Error: invalid RB_ROBOT_BRIDGE_BRANCH: ${robot_bridge_branch}" >&2
+  exit 2
+fi
 
 ensure_ssh_agent() {
   local key_path="${HOME}/.ssh/id_ed25519"
@@ -154,25 +163,26 @@ cleanup_stale_deploy_state() {
 clone_or_update() {
   local name="\$1"
   local url="\$2"
+  local branch="\$3"
 
   if [[ -d "\$name/.git" ]]; then
     echo "Updating \$name"
     git -C "\$name" remote set-url origin "\$url"
-    GIT_SSH_COMMAND="\$git_ssh_command" git -C "\$name" fetch --progress --prune origin main
+    GIT_SSH_COMMAND="\$git_ssh_command" git -C "\$name" fetch --progress --prune origin "\$branch"
     git -C "\$name" reset --hard
     git -C "\$name" clean -fdx -e .venv/
-    git -C "\$name" checkout -B main origin/main
-    git -C "\$name" reset --hard origin/main
+    git -C "\$name" checkout -B "\$branch" "origin/\$branch"
+    git -C "\$name" reset --hard "origin/\$branch"
     git -C "\$name" clean -fdx -e .venv/
   else
     echo "Cloning \$name"
-    GIT_SSH_COMMAND="\$git_ssh_command" git clone --progress --depth 1 --branch main "\$url" "\$name"
+    GIT_SSH_COMMAND="\$git_ssh_command" git clone --progress --depth 1 --branch "\$branch" "\$url" "\$name"
   fi
 }
 
 cleanup_stale_deploy_state
-clone_or_update robot-bridge "${robot_bridge_repo}"
-clone_or_update sdk_robot "${sdk_robot_repo}"
+clone_or_update robot-bridge "${robot_bridge_repo}" "${robot_bridge_branch}"
+clone_or_update sdk_robot "${sdk_robot_repo}" main
 
 echo "Installing system packages"
 printf '${sudo_password}\\n' | sudo -S -p '' env DEBIAN_FRONTEND=noninteractive apt-get update

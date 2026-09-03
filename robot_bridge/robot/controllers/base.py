@@ -201,9 +201,13 @@ class RobotControllerBase:
         return {"status": "ok"}
 
     def handle_start_recording(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        prompt = request.get("prompt")
+        if prompt is not None and not isinstance(prompt, str):
+            raise ValueError("prompt must be a string")
         episode_dir = self.start_recording(
             episode_name=request.get("episode_name"),
             record_dir=request.get("record_dir"),
+            prompt=prompt,
         )
         return {"status": "ok", "episode_dir": episode_dir}
 
@@ -322,7 +326,7 @@ class RobotControllerBase:
         ignore it; the default is a no-op.
         """
 
-    def start_recording(self, episode_name=None, record_dir=None) -> str:
+    def start_recording(self, episode_name=None, record_dir=None, prompt=None) -> str:
         """Start recording a new episode.  Returns the episode directory path.
 
         Args:
@@ -330,6 +334,8 @@ class RobotControllerBase:
                 auto-generates ``episode_YYYYMMDD_HHMMSS``.
             record_dir: Optional directory for the recording.  If None,
                 uses the controller's default.
+            prompt: Optional task prompt to snapshot into the episode's
+                sidecar metadata.  Later prompt changes do not affect it.
 
         Not all controllers support recording.  The default
         implementation raises ``NotImplementedError``.
