@@ -1,6 +1,6 @@
-# Launcher（启动器）设计与实现方案
+# Launcher（统一控制中心）设计与实现方案
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-09-03（已在 jx-x1pro-m-H1 上部署
+> 与代码同步维护的 as-built 文档；最后核对：2026-09-04（已在 jx-x1pro-m-H1 上部署
 > 验证，代码在 `robot_bridge/launcher/`）。参考实现见
 > [policy-manager.md](policy-manager.md)，规范见 [conventions.md](conventions.md)。
 > 待办：按 policy manager 的方式拆成交互设计 + 实现设计 + `reference/launcher-api.md`
@@ -9,11 +9,12 @@
 ## 1. 定位与边界
 
 运行在任意一台管理机上的常驻进程（systemd user unit 开机自启），提供 Web 页面，
-本质是**给非程序员用的 `scripts/launch/x1pro_takeover.sh`**。只做三件事：
+本质是**给非程序员用的 `scripts/launch/x1pro_takeover.sh`**。主要做四件事：
 
 1. **接入服务机器**：分别配置主臂、从臂、scheduler 的 SSH 目标并检查/授权；
 2. **四个设置**：三个 SSH 目标、推理服务地址；
 3. **一键启动**：主臂 server / 从臂 server / scheduler。
+4. **统一入口**：跳转 Policy Manager `:8100` 与 Scheduler 操作界面 `:8088`。
 
 **三个服务跑在 tmux 会话里常驻，启动器不是它们的父进程**——沿用
 `scripts/remote_server/run_*.sh` + `_tmux_run.sh`。因此启动器重启、崩溃、升级都
@@ -33,6 +34,10 @@
   目标放在同一台；
 - **三个服务不开机自启**，只有启动器自启；
 - **不自动拉起**崩溃的服务，[重启]是操作者的显式动作。
+
+`scripts/launch/control_center.sh` 同时安装/启动 Policy Manager 与 Launcher 两个
+独立 systemd 用户服务，但不把它们合并成一个进程。Launcher 的 `:8200` 页面是首页；
+Policy Manager 的生命周期仍不由 Launcher 进程控制。
 
 ```
                         浏览器

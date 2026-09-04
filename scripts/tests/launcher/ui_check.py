@@ -144,7 +144,11 @@ const labels = [...cards].map((c) => c.querySelector(".svc-name").textContent);
 JSON.stringify(labels) === '["主臂","从臂","调度"]'
   ? ok("卡片顺序 主臂/从臂/调度") : bad("卡片顺序异常: " + labels);
 $("policy-card").textContent.includes("推理") ? ok("推理行在") : bad("推理行缺失");
+document.querySelectorAll(".portal-card").length === 3
+  ? ok("控制中心三个入口都在") : bad("控制中心入口不完整");
 const ctl = $("link-control").getAttribute("href");
+const manager = new URL($("link-manager").getAttribute("href"));
+manager.port === "8100" ? ok("模型管理 " + manager.href) : bad("模型管理 href=" + manager.href);
 /^http:\\/\\/[\\d.]+:8088\\/$/.test(ctl) ? ok("操作界面 " + ctl) : bad("操作界面 href=" + ctl);
 """,
 
@@ -216,7 +220,8 @@ state = {
   system:"error",
   flow:{running:false,step:2,failed:true,message:"从臂 没起来（看卡片上的原始输出）",
         steps:["检查设置","检查推理服务","启动主臂与从臂","启动调度","完成"]},
-  pending_restart:true, control_port:8088, scheduler_host:"10.0.0.5", now:0, now_mono:1000,
+  pending_restart:true, control_port:8088, policy_manager_port:8100,
+  scheduler_host:"10.0.0.5", now:0, now_mono:1000,
 };
 render();
 const card = [...document.querySelectorAll("#services .svc")][1];
@@ -247,6 +252,8 @@ $("flow-msg").textContent.includes("从臂") ? ok("显示失败原因") : bad("�
   ? ok("失败步骤标红") : bad("失败步骤没标红");
 $("ssh-actions-robot").textContent.includes("清除旧记录")
   ? ok("主机密钥变了给出下一步") : bad("没给下一步");
+$("portal-control").classList.contains("disabled")
+  ? ok("Scheduler 未启动时操作入口置灰") : bad("操作入口没有置灰");
 """,
 }
 

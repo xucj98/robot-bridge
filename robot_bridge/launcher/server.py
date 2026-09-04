@@ -10,6 +10,7 @@
 
 import json
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -189,6 +190,8 @@ class Launcher:
                 "flow": dict(self._flow),
                 "pending_restart": self._pending_restart,
                 "control_port": services_mod.CONTROL_PORT,
+                "policy_manager_port": int(os.environ.get(
+                    "RB_POLICY_MANAGER_PORT", services_mod.POLICY_MANAGER_PORT)),
                 "scheduler_host": self._scheduler_host,
                 "now": time.time(),
                 # 服务的 since 用的是单调时钟，页面算时长要跟它同源

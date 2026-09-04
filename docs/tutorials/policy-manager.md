@@ -29,7 +29,16 @@ export RB_OPENPI_CKPT_ROOT=$HOME/Projects/openpi/checkpoints   # 本地模型库
 
 ## 启动
 
-开发机上（走 tmux，会话 `rb_policy_manager`）：
+Policy Manager 与 Launcher 在同一台管理机时，推荐由统一控制中心启动：
+
+```bash
+bash scripts/launch/control_center.sh
+```
+
+详见 [control-center.md](control-center.md)。该方式使用 systemd；不要再同时保留下面的
+tmux Manager。
+
+单独开发/调试 Manager 时，也可以走 tmux（会话 `rb_policy_manager`）：
 
 ```bash
 RB_POLICY_SSH=<policy-ssh> bash scripts/remote_server/run_policy_manager.sh

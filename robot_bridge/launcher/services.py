@@ -16,6 +16,7 @@ from robot_bridge.launcher import settings as settings_mod
 
 LOCAL_TARGET_HOST = "127.0.0.1"
 CONTROL_PORT = 8088          # 操作界面端口，定死（控制 UI 在这个场景里必开）
+POLICY_MANAGER_PORT = 8100   # 模型管理入口；实际值可由机器环境覆盖
 SCHEDULER_CONFIG = "configs/scheduler/openpi_takeover.yaml"
 
 

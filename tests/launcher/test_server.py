@@ -146,6 +146,7 @@ def test_status_shape(launcher):
     assert state["settings"]["readonly"]["RB_ROBOT_PORT"] == "9948"
     assert state["policy"]["url"] == "ws://172.16.12.22:8946"
     assert state["control_port"] == 8088
+    assert state["policy_manager_port"] == 8100
     assert state["scheduler_host"] == "scheduler-host"
     assert state["flow"]["steps"][0] == "检查设置"
 

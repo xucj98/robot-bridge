@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>机器人启动器</title>
+<title>机器人控制中心</title>
 <style>
   :root {
     --bg: #14171c; --panel: #1d2229; --border: #2c333d;
@@ -38,6 +38,17 @@
   }
   section h2 { margin: 0 0 10px; font-size: 13px; color: var(--dim);
                font-weight: 600; letter-spacing: .05em; }
+  .portal-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .portal-card {
+    display: flex; flex-direction: column; gap: 6px; min-height: 92px;
+    padding: 12px; border: 1px solid var(--border); border-radius: 10px;
+    background: #191e25; color: var(--text); font-size: 14px;
+  }
+  a.portal-card:hover { border-color: var(--accent); text-decoration: none; }
+  .portal-card strong { font-size: 15px; }
+  .portal-card .portal-action { margin-top: auto; color: #93c5fd; font-size: 13px; }
+  .portal-card.disabled { opacity: .45; pointer-events: none; }
+  @media (max-width: 680px) { .portal-grid { grid-template-columns: 1fr; } }
   .sec-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
   .sec-head h2 { margin: 0; }
   button {
@@ -132,7 +143,7 @@
 
 <header>
   <span class="dot" id="conn-dot"></span>
-  <h1>机器人启动器</h1>
+  <h1>机器人控制中心</h1>
   <span class="spacer"></span>
   <button class="small" onclick="refreshStatus()">刷新状态</button>
   <a id="link-control" href="#" target="_blank">操作界面 ⧉</a>
@@ -145,6 +156,27 @@
     <span class="spacer"></span>
     <button class="small" onclick="restartSystem()">重启系统</button>
   </div>
+
+  <section>
+    <h2>界面入口</h2>
+    <div class="portal-grid">
+      <div class="portal-card">
+        <strong>启动管理</strong>
+        <span class="meta">主臂、从臂和 Scheduler</span>
+        <span class="portal-action" id="portal-launcher-state">当前页面</span>
+      </div>
+      <a class="portal-card" id="portal-manager" href="#" target="_blank">
+        <strong>模型管理</strong>
+        <span class="meta">权重同步与 Policy 实例</span>
+        <span class="portal-action" id="portal-manager-state">打开 :8100 ⧉</span>
+      </a>
+      <a class="portal-card disabled" id="portal-control" target="_blank">
+        <strong>操作与采集</strong>
+        <span class="meta">Prompt、接管和 Attention</span>
+        <span class="portal-action" id="portal-control-state">Scheduler 尚未启动</span>
+      </a>
+    </div>
+  </section>
 
   <section>
     <div id="system">
@@ -310,15 +342,49 @@ function render() {
 }
 
 function renderHeader() {
-  const port = state.control_port || 8088;
+  const controlPort = state.control_port || 8088;
   const schedulerHost = state.scheduler_host || location.hostname;
-  document.getElementById("link-control").href =
-    `http://${schedulerHost}:${port}/`;
-  const url = state.policy && state.policy.url;
-  const host = url ? url.replace(/^ws:\/\//, "").split(":")[0] : null;
-  const link = document.getElementById("link-manager");
-  link.href = host ? `http://${host}:8100/` : "#";
-  link.style.display = host ? "" : "none";
+  const controlUrl = httpUrl(schedulerHost, controlPort);
+  document.getElementById("link-control").href = controlUrl;
+
+  let managerHost = location.hostname;
+  const policyUrl = state.policy && state.policy.url;
+  try {
+    const policyHost = new URL(policyUrl).hostname;
+    if (!isLoopback(policyHost)) managerHost = policyHost;
+  } catch (_) { /* no policy selected yet: manager is beside this Launcher */ }
+  const managerUrl = httpUrl(managerHost, state.policy_manager_port || 8100);
+  document.getElementById("link-manager").href = managerUrl;
+  document.getElementById("portal-manager").href = managerUrl;
+  document.getElementById("portal-manager-state").textContent =
+    `打开 :${state.policy_manager_port || 8100} ⧉`;
+
+  const scheduler = (state.services || []).find((s) => s.name === "scheduler");
+  const ready = scheduler && scheduler.state === "running";
+  const portal = document.getElementById("portal-control");
+  portal.href = ready ? controlUrl : "";
+  portal.classList.toggle("disabled", !ready);
+  portal.setAttribute("aria-disabled", ready ? "false" : "true");
+  document.getElementById("portal-control-state").textContent =
+    ready ? `打开 :${controlPort} ⧉` : "Scheduler 尚未启动";
+  document.getElementById("portal-launcher-state").textContent =
+    SYSTEM_TEXT[state.system] || "当前页面";
+}
+
+function isLoopback(host) {
+  return host === "127.0.0.1" || host === "localhost" ||
+    host === "::1" || host === "[::1]";
+}
+
+function httpUrl(host, port) {
+  const url = new URL(location.href);
+  url.protocol = "http:";
+  url.hostname = host;
+  url.port = String(port);
+  url.pathname = "/";
+  url.search = "";
+  url.hash = "";
+  return url.href;
 }
 
 function renderSystem() {
