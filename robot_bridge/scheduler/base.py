@@ -68,8 +68,6 @@ import time
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-import numpy as np
-
 from robot_bridge.transport import WebSocketClient
 from robot_bridge.utils.keyboard import KeyboardListener
 
@@ -112,6 +110,10 @@ class SchedulerBase:
         self._cli_overrides = frozenset(cli_overrides or ())
         self._control_server = None
         self._iteration = 0
+        self._controller_gain_lock = threading.Lock()
+        self._controller_gain_busy = False
+        self._controller_gain_last: Optional[Dict[str, Any]] = None
+        self._controller_gain_fault: Optional[str] = None
         # Data collector name, stamped into recording episode names
         # (set from the control UI; empty = default episode naming).
         self._person = ""
@@ -127,6 +129,7 @@ class SchedulerBase:
         )
 
         self._policy_meta = self._fetch_policy_metadata()
+        self._robot_capabilities = self._fetch_robot_capabilities()
 
         self.init_state()
 
@@ -148,6 +151,18 @@ class SchedulerBase:
         if meta:
             logger.info("Policy metadata: %s", meta)
         return meta
+
+    def _fetch_robot_capabilities(self) -> Dict[str, Any]:
+        """Discover optional robot controls; older servers safely expose none."""
+        try:
+            resp = self._robot_client.call({"cmd": "capabilities"})
+        except Exception as e:
+            logger.warning("robot capabilities query failed: %s", e)
+            return {}
+        if resp.get("status") != "ok":
+            logger.info("robot capabilities unavailable: %s", resp)
+            return {}
+        return dict(resp.get("capabilities") or {})
 
     def resolve_param(self, name: str, config_value):
         """Resolve a model-structure parameter: CLI override > metadata > yaml.
@@ -291,6 +306,10 @@ class SchedulerBase:
             "person": self._person,
             "model_name": self._model_name(),
             "actions": sorted(self.control_actions().keys()),
+            "robot_capabilities": dict(self._robot_capabilities),
+            "controller_gain_busy": self._controller_gain_busy,
+            "controller_gains": self._controller_gain_last,
+            "controller_gain_fault": self._controller_gain_fault,
         }
 
     def control_actions(self) -> Dict[str, Any]:
@@ -300,10 +319,100 @@ class SchedulerBase:
         must be the same methods the keyboard shortcuts call, so both
         interfaces drive one code path.  Extend in subclass.
         """
-        return {
+        actions = {
             "toggle_recording": lambda args: self._toggle_recording(),
             "set_person": lambda args: self._set_person(str(args.get("person", ""))),
         }
+        if self._robot_capabilities.get("robot_pose"):
+            actions.update({
+                "get_robot_pose": lambda args: self._get_robot_pose(),
+                "set_robot_pose": lambda args: self._set_robot_pose(args),
+            })
+        if self._robot_capabilities.get("controller_gains"):
+            actions.update({
+                "get_controller_gains": lambda args: self._get_controller_gains(),
+                "adjust_controller_gains": lambda args: self._adjust_controller_gains(args),
+                "reset_controller_gains": lambda args: self._reset_controller_gains(),
+            })
+        return actions
+
+    def _pose_control_safe(self) -> None:
+        """Reject posture changes while an action source can still command arms."""
+        status = self.get_status()
+        if status.get("modes") is not None:
+            if status.get("mode") != "idle" or status.get("pending_mode") is not None:
+                raise RuntimeError("请先切换到“空闲”并等待模式切换完成")
+        elif status.get("single_step") is not True:
+            raise RuntimeError("请先开启单步模式，使动作执行暂停")
+
+    def _get_robot_pose(self) -> Dict[str, Any]:
+        resp = self._robot_client.call({"cmd": "get_robot_pose"})
+        if resp.get("status") != "ok":
+            raise RuntimeError(str(resp.get("message", resp)))
+        return resp
+
+    def _set_robot_pose(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        self._pose_control_safe()
+        resp = self._robot_client.call({
+            "cmd": "set_robot_pose",
+            "lift": args.get("lift"),
+            "head_yaw": args.get("head_yaw"),
+            "head_pitch": args.get("head_pitch"),
+        })
+        if resp.get("status") != "ok":
+            raise RuntimeError(str(resp.get("message", resp)))
+        return resp
+
+    def _get_controller_gains(self) -> Dict[str, Any]:
+        resp = self._robot_client.call({"cmd": "get_controller_gains"})
+        if resp.get("status") != "ok":
+            raise RuntimeError(str(resp.get("message", resp)))
+        self._controller_gain_last = dict(resp["gains"])
+        self._controller_gain_fault = self._controller_gain_last.get("fault")
+        return resp
+
+    def _controller_gain_control_safe(self) -> None:
+        """Require a stable takeover idle state for hazardous controller reloads."""
+        status = self.get_status()
+        if status.get("modes") is None:
+            raise RuntimeError("Kp/Kd 调节只允许在具有 idle 模式的控制界面中进行")
+        if status.get("mode") != "idle" or status.get("pending_mode") is not None:
+            raise RuntimeError("请先切换到“空闲”并等待模式切换完成")
+
+    def _run_controller_gain_change(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        if not self._controller_gain_lock.acquire(blocking=False):
+            raise RuntimeError("Kp/Kd 控制器正在重配置，请等待完成")
+        self._controller_gain_busy = True
+        try:
+            self._controller_gain_control_safe()
+            clear_resp = self._robot_client.call({"cmd": "clear_actions"})
+            if clear_resp.get("status") != "ok":
+                raise RuntimeError(str(clear_resp.get("message", clear_resp)))
+            idle_resp = self._robot_client.call({"cmd": "is_idle"})
+            if idle_resp.get("status") != "ok" or not idle_resp.get("idle"):
+                raise RuntimeError("从臂动作队列尚未清空，拒绝重配置 Kp/Kd")
+            resp = self._robot_client.call(request)
+            if resp.get("status") != "ok":
+                if resp.get("gains"):
+                    self._controller_gain_last = dict(resp["gains"])
+                    self._controller_gain_fault = self._controller_gain_last.get("fault")
+                raise RuntimeError(str(resp.get("message", resp)))
+            self._controller_gain_last = dict(resp["gains"])
+            self._controller_gain_fault = self._controller_gain_last.get("fault")
+            return resp
+        finally:
+            self._controller_gain_busy = False
+            self._controller_gain_lock.release()
+
+    def _adjust_controller_gains(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        return self._run_controller_gain_change({
+            "cmd": "adjust_controller_gains",
+            "gain": args.get("gain"),
+            "delta_percent": args.get("delta_percent"),
+        })
+
+    def _reset_controller_gains(self) -> Dict[str, Any]:
+        return self._run_controller_gain_change({"cmd": "reset_controller_gains"})
 
     def _set_person(self, person: str):
         self._person = _sanitize_name_part(person)[:64]

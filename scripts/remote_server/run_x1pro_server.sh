@@ -24,7 +24,7 @@ set -uo pipefail
 
 # Only ask for a tty when we have one: the launcher is a daemon, and the
 # tmux session brings its own pty.
-tty_opt=()
+tty_opt=(-T)
 [ -t 0 ] && tty_opt=(-t)
 
 # Runs inside a remote tmux session (rb_robot): ssh disconnects no

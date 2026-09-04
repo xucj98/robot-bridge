@@ -99,6 +99,12 @@
            flex-wrap: wrap; }
   .field label { min-width: 84px; color: var(--dim); font-size: 14px; }
   .field .hint { font-size: 13px; }
+  .pose-grid { display: grid; grid-template-columns: repeat(3, minmax(180px, 1fr)); gap: 12px; }
+  .pose-field label { display: block; color: var(--dim); font-size: 13px; margin-bottom: 6px; }
+  .pose-field input[type=number] { min-width: 0; width: 100%; }
+  .check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; }
+  .check input { min-width: 0; width: 16px; height: 16px; }
+  @media (max-width: 680px) { .pose-grid { grid-template-columns: 1fr; } }
   .hint.ok { color: var(--ok); }
   .hint.warn { color: var(--warn); }
   .hint.bad { color: var(--danger); }
@@ -185,6 +191,38 @@
   </section>
 
   <section>
+    <div class="sec-head">
+      <h2>机器人初始状态</h2>
+      <span class="meta" id="pose-save-hint"></span>
+      <span class="spacer"></span>
+      <button class="small primary" onclick="saveSettings()">保存配置</button>
+    </div>
+    <div class="field">
+      <label class="check" style="min-width:0">
+        <input id="in-pose-enabled" type="checkbox">
+        一键启动时，在从臂服务启动前应用
+      </label>
+    </div>
+    <div class="pose-grid">
+      <div class="pose-field">
+        <label for="in-lift">腰高（m，0.00 ～ 0.78）</label>
+        <input id="in-lift" type="number" min="0" max="0.78" step="0.01">
+      </div>
+      <div class="pose-field">
+        <label for="in-head-yaw">头部 yaw（rad，-1.20 ～ 1.20）</label>
+        <input id="in-head-yaw" type="number" min="-1.2" max="1.2" step="0.01">
+      </div>
+      <div class="pose-field">
+        <label for="in-head-pitch">头部 pitch（rad，-0.06 ～ 0.90）</label>
+        <input id="in-head-pitch" type="number" min="-0.06" max="0.9" step="0.01">
+      </div>
+    </div>
+    <div class="meta" style="margin-top:10px">
+      默认关闭，避免升级后机器人意外运动；配置值只在下一次完整部署启动时应用。
+    </div>
+  </section>
+
+  <section>
     <details>
       <summary>▸ 高级：变量与命令 · 日志 · 会话名</summary>
       <div class="row" style="margin:10px 0">
@@ -211,8 +249,10 @@
 "use strict";
 let ws = null, nextId = 1, pending = {}, state = null;
 // 用户改过但还没保存的输入框 —— 1s 轮询绝不能覆盖它们
-const dirty = {robot: false, policy: false};
-const saved = {robot: "", policy: ""};         // 服务端当前的值
+const dirty = {robot: false, policy: false, poseEnabled: false,
+               lift: false, headYaw: false, headPitch: false};
+const saved = {robot: "", policy: "", poseEnabled: "0",
+               lift: "0.4", headYaw: "0", headPitch: "0.3"};
 const expanded = new Set();                    // 展开了全部输出的服务
 
 function connect() {
@@ -415,6 +455,14 @@ function renderSettings() {
   const s = state.settings || {};
   setInput("in-robot", "robot", s.RB_ROBOT_SSH);
   setInput("in-policy", "policy", s.RB_POLICY_URL);
+  setCheckbox("in-pose-enabled", "poseEnabled", s.RB_ROBOT_INIT_POSE_ENABLED);
+  setPoseInput("in-lift", "lift", s.RB_ROBOT_LIFT_POSITION, "0.4");
+  setPoseInput("in-head-yaw", "headYaw", s.RB_ROBOT_HEAD_YAW, "0");
+  setPoseInput("in-head-pitch", "headPitch", s.RB_ROBOT_HEAD_PITCH, "0.3");
+  const poseEnabled = document.getElementById("in-pose-enabled").checked;
+  for (const id of ["in-lift", "in-head-yaw", "in-head-pitch"])
+    document.getElementById(id).disabled = !poseEnabled ||
+      document.getElementById(id).dataset.locked === "1";
 
   const ssh = (state.ssh || {}).robot;
   const hint = document.getElementById("hint-robot");
@@ -441,12 +489,31 @@ function renderSettings() {
   }
   document.getElementById("save-hint").textContent =
     (dirty.robot || dirty.policy) ? "有未保存的修改" : "";
+  document.getElementById("pose-save-hint").textContent =
+    (dirty.poseEnabled || dirty.lift || dirty.headYaw || dirty.headPitch)
+      ? "有未保存的修改" : "";
 
   const errEl = document.getElementById("settings-error");
   const notManaged = Object.entries(s)
     .filter(([k, v]) => v && v.editable === false)
     .map(([k, v]) => v.reason);
   errEl.textContent = state.settings_error || notManaged.join("；");
+}
+
+function setCheckbox(id, key, entry) {
+  const el = document.getElementById(id);
+  saved[key] = entry && entry.value === "1" ? "1" : "0";
+  el.disabled = !!(entry && entry.editable === false);
+  if (!dirty[key]) el.checked = saved[key] === "1";
+}
+
+function setPoseInput(id, key, entry, fallback) {
+  const el = document.getElementById(id);
+  saved[key] = (entry && entry.value != null) ? entry.value : fallback;
+  el.dataset.locked = entry && entry.editable === false ? "1" : "0";
+  el.classList.toggle("dirty", dirty[key]);
+  if (document.activeElement === el || dirty[key]) return;
+  el.value = saved[key];
 }
 
 function setInput(id, key, entry) {
@@ -513,11 +580,15 @@ async function saveSettings() {
   const values = {
     robot_ssh: document.getElementById("in-robot").value.trim(),
     policy_url: document.getElementById("in-policy").value.trim(),
+    pose_enabled: document.getElementById("in-pose-enabled").checked,
+    lift: document.getElementById("in-lift").value,
+    head_yaw: document.getElementById("in-head-yaw").value,
+    head_pitch: document.getElementById("in-head-pitch").value,
   };
   const resp = await cmd({cmd: "save_settings", values}, "设置已保存");
   // 保存失败时保留输入（还是脏的），别把用户刚打的东西冲掉
   if (resp && resp.status === "ok") {
-    dirty.robot = dirty.policy = false;
+    for (const key of Object.keys(dirty)) dirty[key] = false;
     testSsh();
   }
 }
@@ -569,7 +640,9 @@ async function showLog(target) {
 }
 
 // 改过就标脏，直到保存成功为止轮询都不覆盖（点一下别处不该丢掉输入）
-for (const [id, key] of [["in-robot", "robot"], ["in-policy", "policy"]]) {
+for (const [id, key] of [["in-robot", "robot"], ["in-policy", "policy"],
+                         ["in-lift", "lift"], ["in-head-yaw", "headYaw"],
+                         ["in-head-pitch", "headPitch"]]) {
   const el = document.getElementById(id);
   el.addEventListener("input", () => {
     dirty[key] = el.value.trim() !== saved[key];
@@ -577,6 +650,13 @@ for (const [id, key] of [["in-robot", "robot"], ["in-policy", "policy"]]) {
   });
   el.addEventListener("keydown", (e) => { if (e.key === "Enter") saveSettings(); });
 }
+document.getElementById("in-pose-enabled").addEventListener("change", (e) => {
+  dirty.poseEnabled = (e.target.checked ? "1" : "0") !== saved.poseEnabled;
+  for (const id of ["in-lift", "in-head-yaw", "in-head-pitch"])
+    document.getElementById(id).disabled = !e.target.checked ||
+      document.getElementById(id).dataset.locked === "1";
+  renderSettings();
+});
 document.getElementById("modal").addEventListener("click", (e) => {
   if (e.target.id === "modal") closeModal();
 });

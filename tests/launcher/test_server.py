@@ -1,7 +1,7 @@
 """命令面与一键启动编排。
 
 用一个假的 SessionMonitor（状态机本身在 test_session.py 里测过）+ 真的设置文件，
-把 handle_ 命令面和五步编排走全。
+把 handle_ 命令面和六步编排走全。
 """
 
 import pytest
@@ -200,10 +200,46 @@ def run_flow(launcher):
 def test_start_all_order(launcher, monitor):
     flow = run_flow(launcher)
     assert not flow["failed"] and not flow["running"]
-    assert flow["step"] == 4
+    assert flow["step"] == 5
     started = [c[1] for c in monitor.calls if c[0] == "start"]
     # 主臂与从臂先起，scheduler 最后
     assert started[:2] == ["master", "robot"] and started[2] == "scheduler"
+
+
+def test_start_all_applies_enabled_pose_before_services(home, monitor):
+    settings_mod.write(settings_mod.derive_robot_pose(True, 0.52, -0.2, 0.35), home)
+    events = []
+
+    def apply_pose(pose, target, home=None):
+        events.append(("pose", pose.as_dict(), target))
+        assert [c for c in monitor.calls if c[0] == "start"] == []
+        return {"current": pose.as_dict()}
+
+    clock = Clock()
+    launcher = server_mod.Launcher(
+        repo_root=home, home=home, monitor=monitor,
+        policy_metadata=lambda url: {"reachable": True, "message": ""},
+        pose_applier=apply_pose, clock=clock, sleep=clock.sleep,
+    )
+    flow = run_flow(launcher)
+    assert not flow["failed"]
+    assert events == [("pose", {"lift": 0.52, "head_yaw": -0.2,
+                                "head_pitch": 0.35}, "xr@172.16.12.118")]
+
+
+def test_start_all_refuses_pose_change_while_robot_is_running(home, monitor):
+    settings_mod.write(settings_mod.derive_robot_pose(True, 0.5, 0, 0.3), home)
+    monitor.states["robot"] = "running"
+    clock = Clock()
+    launcher = server_mod.Launcher(
+        repo_root=home, home=home, monitor=monitor,
+        policy_metadata=lambda url: {"reachable": True, "message": ""},
+        pose_applier=lambda *a, **k: pytest.fail("must not move a running robot"),
+        clock=clock, sleep=clock.sleep,
+    )
+    flow = run_flow(launcher)
+    assert flow["failed"] and flow["step"] == 2
+    assert "先全部停止" in flow["message"]
 
 
 def test_start_all_stops_when_policy_is_down(home, monitor):
@@ -227,7 +263,7 @@ def test_start_all_skips_running_services(launcher, monitor):
 def test_start_all_stops_at_the_failing_step(launcher, monitor):
     monitor.starts_succeed = False
     flow = run_flow(launcher)
-    assert flow["failed"] and flow["step"] == 2
+    assert flow["failed"] and flow["step"] == 3
     assert "原始输出" in flow["message"]
     # 第 3 步没走到：scheduler 没被启动
     assert "scheduler" not in [c[1] for c in monitor.calls if c[0] == "start"]
@@ -260,6 +296,21 @@ def test_save_settings_writes_all_four_keys(launcher, home):
     assert s.value("RB_ROBOT_URL") == "ws://172.16.12.99:9946"
     assert s.value("RB_POLICY_URL") == "ws://172.16.12.22:8947"
     assert s.value("RB_MASTER_URL") == "ws://127.0.0.1:9948"
+
+
+def test_save_settings_writes_robot_initial_pose(launcher, home):
+    ok(launcher.handle({"cmd": "save_settings", "values": {
+        "robot_ssh": "xr@172.16.12.118",
+        "policy_url": "ws://172.16.12.22:8946",
+        "pose_enabled": True,
+        "lift": 0.51,
+        "head_yaw": -0.3,
+        "head_pitch": 0.25,
+    }}))
+    enabled, pose = settings_mod.robot_pose(settings_mod.read(home))
+    assert enabled is True
+    assert pose.as_dict() == {"lift": 0.51, "head_yaw": -0.3,
+                              "head_pitch": 0.25}
 
 
 def test_save_settings_is_allowed_while_running_and_flags_restart(launcher, monitor):

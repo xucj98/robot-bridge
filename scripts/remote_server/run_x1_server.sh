@@ -29,7 +29,7 @@ set -uo pipefail
 
 : "${RB_ROBOT_SSH:?RB_ROBOT_SSH is required (e.g. arm@192.168.31.206)}"
 
-tty_opt=()
+tty_opt=(-T)
 [ -t 0 ] && tty_opt=(-t)
 
 # 变量分两层：\${...} 由远端 host 的 bash -lc 展开（读 ~/.profile 的

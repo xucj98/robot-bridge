@@ -216,6 +216,10 @@ def test_control_serves_operator_page(control_stack):
         body = r.read().decode()
         assert r.headers["Content-Type"].startswith("text/html")
     assert "robot-bridge 控制台" in body
+    assert 'id="sec-controller-gains"' in body
+    assert "adjust_controller_gains" in body
+    assert "恢复厂商 100%" in body
+    assert "故障锁定" in body
 
     with pytest.raises(urllib.error.HTTPError) as exc_info:
         urllib.request.urlopen(f"http://127.0.0.1:{PORT + 2}/nope", timeout=5)

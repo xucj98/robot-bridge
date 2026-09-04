@@ -2,5 +2,20 @@ controller: x1pro
 params:
   sdk_url: x2://192.168.31.174:50051
   control_hz: 100.0
+  gain_tuning:
+    enabled: true
+    container: ex001-ex001_app-1
+    controller_manager: /controller_manager
+    controller: dual_arm_cartesian_controller
+    node: /dual_arm_cartesian_controller
+    # Factory references.  Runtime values are reported as a percentage
+    # of these arrays; the installed vendor YAML is never modified.
+    baseline_stiffness: [400.0, 400.0, 400.0, 66.0, 33.0, 30.0,
+                         400.0, 400.0, 400.0, 66.0, 33.0, 30.0]
+    baseline_damping: [20.0, 20.0, 20.0, 0.8, 0.8, 1.0,
+                       20.0, 20.0, 20.0, 0.8, 0.8, 1.0]
+    min_percent: 50
+    max_percent: 120
+    steps_percent: [1, 5, 10]
 env_map:
   params.sdk_url: RB_X1PRO_SDK_URL

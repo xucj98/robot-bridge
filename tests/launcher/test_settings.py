@@ -145,6 +145,40 @@ def test_derive():
     }
 
 
+def test_robot_pose_defaults_off_for_old_env_file(tmp_path):
+    write_env(tmp_path)
+    enabled, pose = st.robot_pose(st.read(tmp_path))
+    assert enabled is False
+    assert pose.as_dict() == {"lift": 0.4, "head_yaw": 0.0, "head_pitch": 0.3}
+
+
+def test_derive_and_read_robot_pose(tmp_path):
+    path = write_env(tmp_path)
+    updates = st.derive_robot_pose(True, "0.52", "-0.4", "0.25")
+    assert updates == {
+        "RB_ROBOT_INIT_POSE_ENABLED": "1",
+        "RB_ROBOT_LIFT_POSITION": "0.52",
+        "RB_ROBOT_HEAD_YAW": "-0.4",
+        "RB_ROBOT_HEAD_PITCH": "0.25",
+    }
+    st.write(updates, tmp_path)
+    enabled, pose = st.robot_pose(st.read(tmp_path))
+    assert enabled is True
+    assert pose.as_dict() == {"lift": 0.52, "head_yaw": -0.4, "head_pitch": 0.25}
+    assert "export RB_ROBOT_INIT_POSE_ENABLED=1" in path.read_text()
+
+
+@pytest.mark.parametrize("values", [
+    (True, -0.01, 0, 0.3),
+    (True, 0.4, 1.21, 0.3),
+    (True, 0.4, 0, 0.91),
+    (True, "nan", 0, 0.3),
+])
+def test_robot_pose_rejects_invalid_values(values):
+    with pytest.raises(st.SettingsError):
+        st.derive_robot_pose(*values)
+
+
 # ----------------------------------------------------------------------
 # 写入
 # ----------------------------------------------------------------------

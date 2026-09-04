@@ -16,6 +16,7 @@
 | [policy-server.md](tutorials/policy-server.md) | Policy server 部署（openpi 环境 + robot-bridge 安装、离线验证） |
 | [policy-manager.md](tutorials/policy-manager.md) | Policy manager 部署与使用（训练服务器增删、模型同步、多实例部署、开机自启、故障排查） |
 | [x1pro.md](tutorials/x1pro.md) | X1Pro 机器人侧部署细节（自动部署脚本、代理、手动步骤） |
+| [x1pro-kp-experiment.md](tutorials/x1pro-kp-experiment.md) | X1 Pro 从臂刚度参数实验：备份、修改、重启验证、恢复与持久化 |
 | [x1.md](tutorials/x1.md) | X1 (turtle2) 机器人侧部署（nics-x1 单机实录，暂无一键部署脚本）：容器内 ROS1 直控、Python 3.8 约束、diversity 挂载布局、WiFi 延迟注意 |
 
 ## reference/ — 接口参考

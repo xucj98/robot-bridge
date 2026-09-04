@@ -1,19 +1,23 @@
-"""现场设置 —— 本机 ``~/.robot_bridge_env.sh`` 里四个键的读写。
+"""现场设置 —— 本机 ``~/.robot_bridge_env.sh`` 里拓扑与初始姿态的读写。
 
-启动器不新造状态文件：要改的两样（从臂机地址、推理服务地址）就是 conventions §1
-的机器拓扑层，权威位置在这个文件里。于是重启保留、与手工路径
+启动器不新造状态文件：机器拓扑与部署初始姿态的权威位置都在这个文件里。
+于是重启保留、与手工路径
 （``run_*.sh``、``push_code.sh auto``）同源。
 
-四个管理键：
+管理键：
 
 ===================  ===========================================
 ``RB_ROBOT_SSH``     ``用户名@IP``，页面填
 ``RB_POLICY_URL``    ``ws://IP:PORT``，页面填
 ``RB_ROBOT_URL``     ``ws://<从臂IP>:9946``，由从臂机地址生成
 ``RB_MASTER_URL``    ``ws://127.0.0.1:9948``，常量（主臂与 scheduler 同机）
+``RB_ROBOT_INIT_POSE_ENABLED`` 是否在部署启动前应用初始姿态（0/1）
+``RB_ROBOT_LIFT_POSITION``     腰高（m）
+``RB_ROBOT_HEAD_YAW``          头部 yaw（rad）
+``RB_ROBOT_HEAD_PITCH``        头部 pitch（rad）
 ===================  ===========================================
 
-写入规则：只认这四个键，其余行一个字节不动；**只按键名定位，不依赖行位置**
+写入规则：只认上述管理键，其余行一个字节不动；**只按键名定位，不依赖行位置**
 （``x1pro_master.sh`` 重跑时会把它管理的键移到文件末尾）；原子写 + ``.bak``。
 
 某个键以非朴素形式出现（命令替换、变量展开、不带 export）或**出现多次**时标
@@ -28,6 +32,14 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
+from robot_bridge.robot.x1pro_pose import (
+    DEFAULT_HEAD_PITCH,
+    DEFAULT_HEAD_YAW,
+    DEFAULT_LIFT,
+    X1ProPose,
+    validate_pose,
+)
+
 logger = logging.getLogger(__name__)
 
 ENV_FILENAME = ".robot_bridge_env.sh"
@@ -39,10 +51,19 @@ ROBOT_PORT = 9946
 MASTER_PORT = 9948
 MASTER_URL = f"ws://127.0.0.1:{MASTER_PORT}"
 
-# 页面上可编辑的两个键 + 两个派生键。
-EDITABLE_KEYS = ("RB_ROBOT_SSH", "RB_POLICY_URL")
+# 页面上可编辑的拓扑键、初始姿态键，以及两个派生键。
+TOPOLOGY_KEYS = ("RB_ROBOT_SSH", "RB_POLICY_URL")
+POSE_KEYS = (
+    "RB_ROBOT_INIT_POSE_ENABLED",
+    "RB_ROBOT_LIFT_POSITION",
+    "RB_ROBOT_HEAD_YAW",
+    "RB_ROBOT_HEAD_PITCH",
+)
+EDITABLE_KEYS = TOPOLOGY_KEYS + POSE_KEYS
 DERIVED_KEYS = ("RB_ROBOT_URL", "RB_MASTER_URL")
 MANAGED_KEYS = EDITABLE_KEYS + DERIVED_KEYS
+# 启动服务必须具备的键；初始姿态是向后兼容的可选配置。
+REQUIRED_KEYS = TOPOLOGY_KEYS + DERIVED_KEYS
 
 MARKER = "# --- managed by launcher ---"
 
@@ -250,6 +271,45 @@ def derive(robot_ssh: str, policy_url: str,
         "RB_ROBOT_URL": robot_url_from_ssh(robot_ssh, resolver),
         "RB_MASTER_URL": MASTER_URL,
     }
+
+
+def _enabled(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off", "", "none"):
+        return False
+    raise SettingsError(f"初始姿态开关只能是 0/1，收到：{value!r}")
+
+
+def derive_robot_pose(enabled, lift, head_yaw, head_pitch) -> Dict[str, str]:
+    """页面输入 → 可安全写入 shell 环境文件的四个初始姿态键。"""
+    try:
+        pose = validate_pose(lift, head_yaw, head_pitch)
+    except ValueError as e:
+        raise SettingsError(str(e)) from e
+    return {
+        "RB_ROBOT_INIT_POSE_ENABLED": "1" if _enabled(enabled) else "0",
+        "RB_ROBOT_LIFT_POSITION": format(pose.lift, ".8g"),
+        "RB_ROBOT_HEAD_YAW": format(pose.head_yaw, ".8g"),
+        "RB_ROBOT_HEAD_PITCH": format(pose.head_pitch, ".8g"),
+    }
+
+
+def robot_pose(settings: Settings) -> tuple[bool, X1ProPose]:
+    """从设置读取初始姿态；旧环境文件默认关闭并使用无惊跳的推荐值。"""
+    enabled = _enabled(settings.value("RB_ROBOT_INIT_POSE_ENABLED") or "0")
+    values = (
+        settings.value("RB_ROBOT_LIFT_POSITION") or DEFAULT_LIFT,
+        settings.value("RB_ROBOT_HEAD_YAW") or DEFAULT_HEAD_YAW,
+        settings.value("RB_ROBOT_HEAD_PITCH") or DEFAULT_HEAD_PITCH,
+    )
+    try:
+        return enabled, validate_pose(*values)
+    except ValueError as e:
+        raise SettingsError(f"初始姿态配置无效：{e}") from e
 
 
 # ----------------------------------------------------------------------

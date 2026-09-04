@@ -36,7 +36,7 @@ CONFIG=${1:-configs/scheduler/openpi_takeover.yaml}
 # point); port from the target machine's RB_CONTROL_PORT, default 8088.
 # Only ask for a tty when we have one: the launcher is a daemon, and the
 # tmux session brings its own pty.
-tty_opt=()
+tty_opt=(-T)
 [ -t 0 ] && tty_opt=(-t)
 
 # RB_TMUX_DETACHED has to be spelled into the remote command — ssh does

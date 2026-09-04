@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from robot_bridge.launcher import probe as probe_mod
+from robot_bridge.launcher import robot_pose as robot_pose_mod
 from robot_bridge.launcher import services as services_mod
 from robot_bridge.launcher import session as session_mod
 from robot_bridge.launcher import settings as settings_mod
@@ -26,8 +27,9 @@ logger = logging.getLogger(__name__)
 _STATIC_DIR = Path(__file__).parent / "static"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# 一键启动的五步（页面按序显示）
-FLOW_STEPS = ("检查设置", "检查推理服务", "启动主臂与从臂", "启动调度", "完成")
+# 一键启动的六步（页面按序显示）
+FLOW_STEPS = ("检查设置", "检查推理服务", "设置机器人姿态",
+              "启动主臂与从臂", "启动调度", "完成")
 
 
 class Launcher:
@@ -37,6 +39,7 @@ class Launcher:
                  repo_root: Optional[Path] = None, home: Optional[Path] = None,
                  monitor: Optional[session_mod.SessionMonitor] = None,
                  policy_metadata: Optional[Callable[[str], Dict[str, Any]]] = None,
+                 pose_applier: Optional[Callable[..., Dict[str, Any]]] = None,
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep):
         config = config or {}
@@ -46,6 +49,7 @@ class Launcher:
         self._clock = clock
         self._sleep = sleep
         self._policy_metadata = policy_metadata or probe_mod.policy_metadata
+        self._pose_applier = pose_applier or robot_pose_mod.apply_remote
 
         self._monitor = monitor or session_mod.SessionMonitor(
             repo_root=self._repo_root, targets=self._targets,
@@ -219,7 +223,23 @@ class Launcher:
         policy_url = values.get("policy_url")
         if not robot_ssh or not policy_url:
             raise ValueError("从臂机地址与推理服务地址都要填")
-        settings_mod.write(settings_mod.derive(robot_ssh, policy_url), self._home)
+        pose_fields = ("pose_enabled", "lift", "head_yaw", "head_pitch")
+        # Backward compatibility for older launcher pages/API clients: if none
+        # of the new fields is present, leave any saved pose configuration alone.
+        pose_updates = {}
+        if any(key in values for key in pose_fields):
+            current = settings_mod.read(self._home)
+            old_enabled, old_pose = settings_mod.robot_pose(current)
+            pose_updates = settings_mod.derive_robot_pose(
+                values.get("pose_enabled", old_enabled),
+                values.get("lift", old_pose.lift),
+                values.get("head_yaw", old_pose.head_yaw),
+                values.get("head_pitch", old_pose.head_pitch),
+            )
+        settings_mod.write({
+            **settings_mod.derive(robot_ssh, policy_url),
+            **pose_updates,
+        }, self._home)
         live = [s for s in self._monitor.snapshot() if s["state"] != session_mod.IDLE]
         with self._lock:
             self._pending_restart = bool(live)
@@ -276,12 +296,15 @@ class Launcher:
                     + (f"（{info.get('message')}）" if info.get("message") else ""))
 
             self._flow_step(2)
-            self._start_wave(services_mod.FIRST_WAVE, env)
+            self._apply_initial_pose()
 
             self._flow_step(3)
+            self._start_wave(services_mod.FIRST_WAVE, env)
+
+            self._flow_step(4)
             self._start_wave((services_mod.LAST,), env)
 
-            self._flow_step(4, "全部就绪")
+            self._flow_step(5, "全部就绪")
         except Exception as e:
             logger.warning("一键启动失败：%s", e)
             with self._lock:
@@ -322,6 +345,23 @@ class Launcher:
         slow = [s.label for s in pending
                 if self._monitor.state_of(s.name) != session_mod.RUNNING]
         raise RuntimeError("、".join(slow) + f" 超过 {self._ready_timeout:.0f}s 还没就绪")
+
+    def _apply_initial_pose(self) -> Optional[Dict[str, Any]]:
+        settings = settings_mod.read(self._home)
+        enabled, pose = settings_mod.robot_pose(settings)
+        if not enabled:
+            self._flow_step(2, "未启用，跳过")
+            return None
+        if self._monitor.state_of("robot") != session_mod.IDLE:
+            raise RuntimeError(
+                "从臂服务正在运行，不能应用部署初始姿态；请先全部停止后再一键启动"
+            )
+        target = settings.value("RB_ROBOT_SSH")
+        if not target:
+            raise RuntimeError("还没设置从臂机地址")
+        result = self._pose_applier(pose, target, home=self._home)
+        self._flow_step(2, "机器人已到达配置姿态")
+        return result
 
     # ------------------------------------------------------------------
     # 辅助

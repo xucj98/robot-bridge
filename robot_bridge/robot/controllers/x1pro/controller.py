@@ -46,13 +46,14 @@ from robot_bridge.robot.controllers.base import RobotControllerBase
 
 from .buffers import TimestampedBuffer
 from .delay_estimator import DelayEstimator
+from .gains import ControllerGainManager
+from .helpers import (
+    decode_jpeg_bytes,
+)
 from .source_publisher import (
     ACTION_SOURCE_TOPIC,
     ActionSourcePublisher,
     spawn_in_container,
-)
-from .helpers import (
-    decode_jpeg_bytes,
 )
 from .stream_worker import (
     STREAM_GRIPPER_L,
@@ -84,6 +85,17 @@ class X1ProController(RobotControllerBase):
         super().__init__(config)
         self._config = config
         sdk_url = config.get("sdk_url", "x2://192.168.31.174:50051")
+        self._sdk_url = sdk_url
+        self._robot_pose_lock = threading.Lock()
+        self._robot_pose_client = None
+        self._controller_gain_lock = threading.Lock()
+        self._controller_gain_busy = False
+        self._controller_gain_fail_closed = False
+        self._controller_gain_udp_drop_logged = False
+        gain_config = config.get("gain_tuning") or {}
+        self._controller_gain_manager = (
+            ControllerGainManager(gain_config) if gain_config.get("enabled", False) else None
+        )
         state_buf_size = config.get("state_buffer_size", 1000)
         image_buf_size = config.get("image_buffer_size", 120)
         action_buf_size = config.get("action_buffer_size", 2000)
@@ -262,6 +274,42 @@ class X1ProController(RobotControllerBase):
             }
         return super().handle_configure(request)
 
+    def handle_capabilities(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        result = super().handle_capabilities(request)
+        # X1Pro implements the methods even when a deployment deliberately
+        # leaves the hazardous feature disabled.  Advertise runtime config,
+        # not merely method overriding, as the actual capability.
+        result["capabilities"]["controller_gains"] = (
+            self._controller_gain_manager is not None
+        )
+        return result
+
+    def handle_adjust_controller_gains(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return super().handle_adjust_controller_gains(request)
+        except Exception as exc:
+            manager = self._controller_gain_manager
+            if manager is not None and manager.fault:
+                return {
+                    "status": "error",
+                    "message": str(exc),
+                    "gains": {**manager.snapshot(), "reconfiguring": False},
+                }
+            raise
+
+    def handle_reset_controller_gains(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return super().handle_reset_controller_gains(request)
+        except Exception as exc:
+            manager = self._controller_gain_manager
+            if manager is not None and manager.fault:
+                return {
+                    "status": "error",
+                    "message": str(exc),
+                    "gains": {**manager.snapshot(), "reconfiguring": False},
+                }
+            raise
+
     def get_obs(self, slave_state_ts: Optional[List[float]] = None,
                 master_state_ts: Optional[List[float]] = None,
                 image_ts: Optional[List[float]] = None,
@@ -423,19 +471,29 @@ class X1ProController(RobotControllerBase):
             blocking: if True, wait until all queued actions have been
                 executed before returning.
         """
-        arms = np.asarray(actions["arms"], dtype=np.float32)
+        if not self._controller_gain_lock.acquire(blocking=False):
+            raise RuntimeError("controller gain reconfiguration is in progress")
+        try:
+            if self._controller_gain_fail_closed:
+                raise RuntimeError(
+                    "controller gain rollback failed; robot actions are locked "
+                    "until the bottom controller is recovered"
+                )
+            arms = np.asarray(actions["arms"], dtype=np.float32)
 
-        now = time.time()
-        last = self._action_queue.latest()
-        if last is not None:
-            base = max(now, last[0])
-        else:
-            base = now
+            now = time.time()
+            last = self._action_queue.latest()
+            if last is not None:
+                base = max(now, last[0])
+            else:
+                base = now
 
-        for i in range(len(arms)):
-            ts = base + (i + 1) * self._dt
-            self._action_queue.insert(ts, arms[i])
-            self._action_exec_queue.put((ts, arms[i]))
+            for i in range(len(arms)):
+                ts = base + (i + 1) * self._dt
+                self._action_queue.insert(ts, arms[i])
+                self._action_exec_queue.put((ts, arms[i]))
+        finally:
+            self._controller_gain_lock.release()
 
         if blocking:
             while not self._stop_event.is_set():
@@ -471,9 +529,99 @@ class X1ProController(RobotControllerBase):
         logger.info("clear_actions: dropped %d queued actions", dropped)
         return dropped
 
+    def _pose_client(self):
+        if self._robot_pose_client is None:
+            from x2robot import connect
+            self._robot_pose_client = connect(self._sdk_url)
+        return self._robot_pose_client
+
+    def get_robot_pose(self) -> Dict[str, float]:
+        from robot_bridge.robot.x1pro_pose import read_pose
+        with self._robot_pose_lock:
+            return read_pose(self._pose_client()).as_dict()
+
+    def set_robot_pose(self, lift, head_yaw, head_pitch) -> Dict[str, float]:
+        """Set lift/head after the scheduler has entered its safe paused state."""
+        if not self._controller_gain_lock.acquire(blocking=False):
+            raise RuntimeError("controller gain reconfiguration is in progress")
+        try:
+            if self._controller_gain_fail_closed:
+                raise RuntimeError(
+                    "controller gain rollback failed; robot actions are locked "
+                    "until the bottom controller is recovered"
+                )
+            from robot_bridge.robot.x1pro_pose import apply_pose, validate_pose
+            pose = validate_pose(lift, head_yaw, head_pitch)
+            # Protect direct API callers too: no stale arm target should survive the
+            # temporary switch to joint-position mode.
+            self.clear_actions()
+            with self._robot_pose_lock:
+                current = apply_pose(self._pose_client(), pose)
+            logger.info("Emergency robot pose applied: %s", current.as_dict())
+            return current.as_dict()
+        finally:
+            self._controller_gain_lock.release()
+
     def set_action_source(self, source: str):
         """Publish the current action source for the recorder."""
         self._source_pub.set(source)
+
+    # ------------------------------------------------------------------
+    # Closed-source bottom-controller gain tuning
+    # ------------------------------------------------------------------
+
+    def _require_gain_manager(self) -> ControllerGainManager:
+        if self._controller_gain_manager is None:
+            raise RuntimeError("controller gain tuning is disabled for this deployment")
+        return self._controller_gain_manager
+
+    def get_controller_gains(self) -> Dict[str, Any]:
+        manager = self._require_gain_manager()
+        if self._controller_gain_busy:
+            return {**manager.snapshot(), "reconfiguring": True}
+        status = manager.status()
+        return {**status, "reconfiguring": self._controller_gain_busy}
+
+    def _change_controller_gains(self, change) -> Dict[str, Any]:
+        manager = self._require_gain_manager()
+        if not self._controller_gain_lock.acquire(blocking=False):
+            raise RuntimeError("controller gain reconfiguration is already in progress")
+        self._controller_gain_busy = True
+        try:
+            if self._controller_gain_fail_closed or manager.fault:
+                self._controller_gain_fail_closed = True
+                raise RuntimeError(
+                    manager.fault or "controller gain rollback failed; actions remain locked"
+                )
+            if self._source_pub.current() != "idle":
+                raise RuntimeError("controller gains may only be changed while action source is idle")
+            if not self.is_idle():
+                raise RuntimeError("controller gains may only be changed when the action queue is empty")
+
+            # A second cut marker closes the tiny interval between the idle
+            # check and the start of the controller transaction.  The lock
+            # prevents TCP actions; push_action drops UDP while it is held.
+            self.clear_actions()
+            if not self.is_idle():
+                raise RuntimeError("action queue did not become idle")
+            result = change(manager)
+            self._controller_gain_udp_drop_logged = False
+            return {**result, "reconfiguring": False}
+        except Exception:
+            if manager.fault:
+                self._controller_gain_fail_closed = True
+            raise
+        finally:
+            self._controller_gain_busy = False
+            self._controller_gain_lock.release()
+
+    def adjust_controller_gains(self, gain: str, delta_percent: int) -> Dict[str, Any]:
+        return self._change_controller_gains(
+            lambda manager: manager.adjust(gain, delta_percent)
+        )
+
+    def reset_controller_gains(self) -> Dict[str, Any]:
+        return self._change_controller_gains(lambda manager: manager.reset())
 
     # ------------------------------------------------------------------
     # UDP teleop support
@@ -486,11 +634,25 @@ class X1ProController(RobotControllerBase):
         and adds the jitter buffer delay.  The resulting exec_ts is pushed
         to the exec worker's queue.
         """
-        slave_recv_ts = time.time()
-        exec_ts = self._delay_estimator.convert(master_ts, slave_recv_ts)
-        action = np.asarray(action, dtype=np.float32)
-        self._action_queue.insert(exec_ts, action)
-        self._action_exec_queue.put((exec_ts, action))
+        if not self._controller_gain_lock.acquire(blocking=False):
+            if not self._controller_gain_udp_drop_logged:
+                logger.warning("Dropping UDP action during controller gain reconfiguration")
+                self._controller_gain_udp_drop_logged = True
+            return False
+        try:
+            if self._controller_gain_fail_closed:
+                if not self._controller_gain_udp_drop_logged:
+                    logger.critical("Dropping UDP actions: controller gain rollback failed")
+                    self._controller_gain_udp_drop_logged = True
+                return False
+            slave_recv_ts = time.time()
+            exec_ts = self._delay_estimator.convert(master_ts, slave_recv_ts)
+            action = np.asarray(action, dtype=np.float32)
+            self._action_queue.insert(exec_ts, action)
+            self._action_exec_queue.put((exec_ts, action))
+            return True
+        finally:
+            self._controller_gain_lock.release()
 
     def on_udp(self, msg: dict, addr: tuple):
         """Handle a decoded UDP message from the server's UDP listener."""
@@ -784,6 +946,8 @@ class X1ProController(RobotControllerBase):
         # Close main-process SDK connection
         if hasattr(self, "_image_robot"):
             self._image_robot.close()
+        if self._robot_pose_client is not None:
+            self._robot_pose_client.close()
 
         self._source_pub.close()
 

@@ -96,7 +96,7 @@ def launch_env(robot_ssh: str, policy_url: str, robot_url: str,
 
 def launch_env_from_settings(s: "settings_mod.Settings",
                             user: Optional[str] = None) -> Dict[str, str]:
-    missing = [k for k in settings_mod.MANAGED_KEYS if not s.value(k)]
+    missing = [k for k in settings_mod.REQUIRED_KEYS if not s.value(k)]
     if missing:
         raise ValueError("设置还不完整，缺：" + "、".join(missing))
     return launch_env(

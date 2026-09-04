@@ -175,6 +175,13 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         if mode not in MODES:
             logger.warning("Unknown mode: %s", mode)
             return
+        gain_fault = getattr(self, "_controller_gain_fault", None)
+        if (self._controller_gain_busy or gain_fault) and mode != "idle":
+            logger.warning(
+                "Ignoring mode switch to %s while Kp/Kd control is %s",
+                mode, "fault-locked" if gain_fault else "reloading",
+            )
+            return
         if self._pending_mode == mode or (self._pending_mode is None and self._mode == mode):
             return
         self._pending_mode = mode

@@ -1,6 +1,6 @@
 # Scheduler 控制面与操作 Web UI
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+> 与代码同步维护的 as-built 文档；最后核对：2026-09-04。
 
 面向数据采集员的操作界面 + 面向开发者的远程调试通道。scheduler 进程内嵌一个
 control server（HTTP 页面 + JSON WebSocket 同端口），浏览器打开即用，无需在
@@ -36,6 +36,8 @@ http://<scheduler-host>:8088/
 | Prompt | 模型带 prompts | 任务指令列表选择 |
 | 执行控制 | openpi scheduler | latency_step 加减、单步模式、下一步 |
 | Gripper 映射 | openpi_takeover | teleop 夹爪映射 a/b 输入（停止输入 800ms 或 Enter/失焦自动应用） |
+| 突发姿态控制 | robot server 声明支持 | 读取并设置从臂腰高、头部 yaw/pitch；takeover 必须先进入空闲，普通 openpi 必须先开启单步暂停 |
+| Kp/Kd 实验调节 | robot server 声明支持 | idle 下以 ±1/±5/±10% 调整全部 12 轴；事务式重载、读回验证、失败回滚，不写厂商 YAML |
 | 调试 | 总是 | scheduler / policy / robot / master 四路日志查看 |
 
 UI 操作与终端快捷键调用**同一组方法**，两边可以混用；状态每 0.5s 刷新。
@@ -60,6 +62,12 @@ chunk，它会被丢弃（epoch 机制），旧 phase 的预测不会进入 phas
 **takeover 的模式切换保留 phase 与锁定**：teleop/idle → autonomous 时，
 接管前的 phase（或期间手动设置的值）作为新任务上下文的种子，锁定状态原样
 保留；与 homing 的"全量重置"语义区分。
+
+**突发姿态控制不会修改部署默认值**。页面先读取当前值，操作者确认后才下发；服务端
+再次校验腰高 `0～0.78 m`、yaw `-1.2～1.2 rad`、pitch `-0.06～0.9 rad`。
+下发前要求 action source 已暂停，并清空未执行动作；腰高命令期间控制器短暂切换为
+关节位置模式，到位或失败后都恢复末端位姿模式。要修改下一次启动姿态，应去启动器
+`:8200` 的“机器人初始状态”面板。
 
 ## JSON 协议
 
@@ -102,6 +110,11 @@ policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理�
 | `adjust_move_steps` | `{"delta": ±1}` | openpi scheduler（与 latency 共享 horizon 约束：latency + move ≤ action_horizon） |
 | `toggle_single_step` / `step` | — | openpi scheduler |
 | `set_gripper_map` | `{"scale": a, "offset": b}` | openpi_takeover（teleop 夹爪映射 `slave = a × master + b`，master 上报原始 0-1 行程，映射在 relay 转发时应用；默认 a=4.5, b=0） |
+| `get_robot_pose` | — | robot server 声明支持姿态能力时；返回 `pose` |
+| `set_robot_pose` | `{"lift": m, "head_yaw": rad, "head_pitch": rad}` | 同上；仅安全暂停状态可调用，返回实际到位 `pose` |
+| `get_controller_gains` | — | X1 Pro gain tuning；读取百分比、12 轴实际值和控制器状态 |
+| `adjust_controller_gains` | `{"gain":"kp"/"kd","delta_percent":±1/±5/±10}` | 仅稳定 idle；重载并读回验证 |
+| `reset_controller_gains` | — | 仅稳定 idle；Kp/Kd 恢复厂商基准 100%，不写 YAML |
 
 `status` 返回的 `actions` 字段是当前 scheduler 注册的动作名列表，UI 据此
 决定按钮显示与快捷键绑定。

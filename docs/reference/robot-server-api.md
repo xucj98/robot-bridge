@@ -1,6 +1,6 @@
 # Robot Server 接口文档
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+> 与代码同步维护的 as-built 文档；最后核对：2026-09-04。
 
 ## 概述
 
@@ -182,6 +182,45 @@ chunk 跑完（100 Hz 下约 1 秒），而且只截从臂会让主臂把镜像�
 x1pro 的 exec worker 在独立进程里持有自己的一份 buffer，所以截断以
 `(cut_ts, None)` 标记走同一条队列下发——FIFO 顺序保证截断前入队但尚未 drain
 的动作同样被丢弃。没有动作队列的 controller 返回 `dropped=0`。
+
+### `capabilities` / `get_robot_pose` / `set_robot_pose` — 可选整机姿态控制
+
+`{"cmd": "capabilities"}` 返回可选能力，例如 X1 Pro 从臂返回
+`{"status":"ok", "capabilities":{"robot_pose":true,"controller_gains":true}}`。
+不支持的 controller 返回对应能力为 `false`，scheduler 据此决定是否显示操作面板。
+
+X1 Pro 支持：
+
+```python
+{"cmd": "get_robot_pose"}
+{"cmd": "set_robot_pose", "lift": 0.4, "head_yaw": 0.0, "head_pitch": 0.3}
+```
+
+响应的 `pose` 含相同三个字段。范围分别为 `0～0.78 m`、`-1.2～1.2 rad`、
+`-0.06～0.9 rad`。`set_robot_pose` 会清空未执行动作，腰高调整时短暂切换到底层
+关节位置模式，结束时恢复末端位姿模式。正常操作必须通过 scheduler 控制面调用：
+takeover 先进入 `idle`，普通 openpi 先进入单步暂停，避免策略/遥操作同时写控制器。
+
+### `get/adjust/reset_controller_gains` — idle 下临时调整 Kp/Kd
+
+X1 Pro 的厂商控制器不支持动态参数回调，因此这里的“在线调整”实际是一次事务式
+控制器重载，通常中断 2～5 秒。正式 YAML 不会被修改。
+
+```python
+{"cmd": "get_controller_gains"}
+{"cmd": "adjust_controller_gains", "gain": "kp", "delta_percent": -5}
+{"cmd": "reset_controller_gains"}
+```
+
+Kp/Kd 分别对左右臂全部 12 轴同比缩放，允许步长为 `±1/±5/±10%`，范围为厂商
+基准的 `50%～120%`。若当前 12 轴不是同一缩放比例，增减请求会被拒绝，只允许
+reset 到 100%。响应的 `gains` 包含 `baseline`、`current`、`percent`、`custom`、
+`controller_state`、`reconfiguring` 和 `fault`。
+
+服务端要求 action source 为 `idle` 且动作队列为空。重载过程为：导出完整参数 →
+inactive → unload → 用 `/tmp` 候选参数 load(active) → 读回验证。失败会自动用原参数
+回滚；若回滚也失败，Robot Server 进入 fail-closed，拒绝 TCP/UDP 后续动作，必须人工
+恢复底层控制器。
 
 ### `set_action_source` — 声明动作来源（录制用）
 

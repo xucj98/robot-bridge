@@ -29,7 +29,14 @@ rsync_opts=(-az)
 if [[ "${dry_run}" -eq 1 ]]; then
   rsync_opts+=(-n --itemize-changes)
 else
-  rsync_opts+=(--itemize-changes --info=progress2)
+  # macOS ships openrsync/rsync 2.6.9, which doesn't implement
+  # ``--info=progress2``.  Keep the compact aggregate progress on newer
+  # rsync and fall back to the portable per-file progress display.
+  if rsync --help 2>&1 | grep -q -- '--info'; then
+    rsync_opts+=(--itemize-changes --info=progress2)
+  else
+    rsync_opts+=(--itemize-changes --progress)
+  fi
 fi
 
 excludes=(

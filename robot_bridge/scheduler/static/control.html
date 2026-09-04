@@ -46,6 +46,7 @@
   button:active { transform: translateY(1px); }
   button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.danger.active { background: var(--danger); border-color: var(--danger); }
+  button.danger { border-color: rgba(239,68,68,.7); color: #fecaca; }
   button.big { padding: 14px 22px; font-size: 17px; }
   button:disabled { opacity: .4; cursor: default; }
   .phase-btn { min-width: 52px; text-align: center; }
@@ -60,6 +61,16 @@
   input[type=text] { width: 160px; }
   input[type=number]:focus, input[type=text]:focus { outline: none; border-color: var(--accent); }
   .val { font-variant-numeric: tabular-nums; min-width: 2ch; display: inline-block; text-align: center; }
+  .pose-grid { display: grid; grid-template-columns: repeat(3, minmax(160px, 1fr)); gap: 12px; }
+  .pose-field label { display: block; color: var(--dim); font-size: 13px; margin-bottom: 6px; }
+  .pose-field input { width: 100%; }
+  .warning { margin-top: 10px; color: #fcd34d; font-size: 13px; line-height: 1.5; }
+  .gain-grid { display: grid; grid-template-columns: 52px 74px 1fr; gap: 10px; align-items: center; }
+  .gain-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+  .gain-buttons button { padding: 7px 10px; font-size: 13px; }
+  .gain-values { margin-top: 8px; color: var(--dim); font: 12px/1.5 ui-monospace, Consolas, monospace; word-break: break-all; }
+  .gain-fault { color: #fca5a5; }
+  @media (max-width: 620px) { .pose-grid { grid-template-columns: 1fr; } }
   #record-btn.active { animation: pulse 1.2s infinite; }
   @keyframes pulse { 50% { opacity: .65; } }
   kbd {
@@ -101,6 +112,23 @@
   <section id="sec-mode" style="display:none">
     <h2>模式</h2>
     <div class="row" id="mode-btns"></div>
+  </section>
+
+  <section id="sec-controller-gains" style="display:none">
+    <h2>Kp/Kd 实验调节 <span class="kv" id="gain-controller-state"></span></h2>
+    <div class="gain-grid">
+      <strong>Kp</strong><span class="val" id="gain-kp-percent">-</span>
+      <div class="gain-buttons" id="gain-kp-buttons"></div>
+      <strong>Kd</strong><span class="val" id="gain-kd-percent">-</span>
+      <div class="gain-buttons" id="gain-kd-buttons"></div>
+    </div>
+    <div class="gain-values" id="gain-kp-values"></div>
+    <div class="gain-values" id="gain-kd-values"></div>
+    <div class="row" style="margin-top:10px">
+      <button id="gain-read-btn" onclick="loadControllerGains(true)">重新读取</button>
+      <button id="gain-reset-btn" class="danger" onclick="resetControllerGains()">恢复厂商 100%</button>
+    </div>
+    <div class="warning" id="gain-warning"></div>
   </section>
 
   <section id="sec-record">
@@ -159,6 +187,31 @@
     </div>
   </section>
 
+  <section id="sec-robot-pose" style="display:none">
+    <h2>突发姿态控制 <span class="kv" id="pose-state"></span></h2>
+    <div class="pose-grid">
+      <div class="pose-field">
+        <label for="pose-lift">腰高（m，0.00 ～ 0.78）</label>
+        <input id="pose-lift" type="number" min="0" max="0.78" step="0.01">
+      </div>
+      <div class="pose-field">
+        <label for="pose-yaw">头部 yaw（rad，-1.20 ～ 1.20）</label>
+        <input id="pose-yaw" type="number" min="-1.2" max="1.2" step="0.01">
+      </div>
+      <div class="pose-field">
+        <label for="pose-pitch">头部 pitch（rad，-0.06 ～ 0.90）</label>
+        <input id="pose-pitch" type="number" min="-0.06" max="0.9" step="0.01">
+      </div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button id="pose-read-btn" onclick="loadRobotPose(true)">读取当前状态</button>
+      <button id="pose-apply-btn" class="danger" onclick="applyRobotPose()">应用姿态</button>
+    </div>
+    <div class="warning" id="pose-warning">
+      安全要求：先切换到“空闲”并等待完成。应用时会清空尚未执行的动作，腰高调整会短暂切换底层控制模式。
+    </div>
+  </section>
+
   <section>
     <h2>调试</h2>
     <div class="row">
@@ -177,11 +230,17 @@
 "use strict";
 let ws = null, nextId = 1, pending = {}, state = {};
 let debugOn = false, logTarget = "scheduler";
+let poseLoaded = false, poseLoadAttempted = false, poseBusy = false;
+let gainState = null, gainLoadAttempted = false, gainBusy = false;
 const LOG_TARGETS = ["scheduler", "policy", "robot", "master"];
 
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws`);
-  ws.onopen = () => { document.getElementById("conn-dot").classList.add("on"); pollStatus(); };
+  ws.onopen = () => {
+    gainLoadAttempted = false;
+    document.getElementById("conn-dot").classList.add("on");
+    pollStatus();
+  };
   ws.onclose = () => {
     document.getElementById("conn-dot").classList.remove("on");
     setTimeout(connect, 1500);
@@ -208,14 +267,125 @@ async function action(name, args) {
   refreshStatus();
 }
 
-function toast(msg) {
+function toast(msg, ok) {
   const el = document.getElementById("toast");
-  el.textContent = msg; el.style.display = "block";
+  el.textContent = msg;
+  el.style.background = ok ? "var(--ok)" : "var(--danger)";
+  el.style.display = "block";
   setTimeout(() => { el.style.display = "none"; }, 3000);
 }
 
 function homingConfirm() {
   if (confirm("确认执行 homing（机械臂回零）？")) action("homing");
+}
+
+async function loadControllerGains(showMessage) {
+  if (gainBusy) return;
+  gainLoadAttempted = true;
+  gainBusy = true;
+  renderControllerGains();
+  const resp = await call({cmd: "action", name: "get_controller_gains", args: {}});
+  gainBusy = false;
+  if (!resp || resp.status !== "ok") {
+    if (showMessage) toast((resp && resp.message) || "读取 Kp/Kd 失败");
+    renderControllerGains();
+    return;
+  }
+  gainState = resp.gains;
+  if (showMessage) toast("已读取底层控制器 Kp/Kd", true);
+  renderControllerGains();
+}
+
+async function adjustControllerGain(gain, delta) {
+  const label = gain === "kp" ? "Kp" : "Kd";
+  if (!confirm(`确认将 ${label} 调整 ${delta > 0 ? "+" : ""}${delta}%？\n\n` +
+               "操作仅允许在 idle 状态执行，会中断并重载底层控制器约 2～5 秒。")) return;
+  gainBusy = true;
+  renderControllerGains();
+  const resp = await call({cmd: "action", name: "adjust_controller_gains",
+                           args: {gain, delta_percent: delta}});
+  gainBusy = false;
+  if (!resp || resp.status !== "ok") {
+    if (resp && resp.gains) gainState = resp.gains;
+    toast((resp && resp.message) || `${label} 调整失败`);
+  } else {
+    gainState = resp.gains;
+    toast(`${label} 已更新并通过读回验证`, true);
+  }
+  renderControllerGains();
+  refreshStatus();
+}
+
+async function resetControllerGains() {
+  if (!confirm("确认把 Kp 和 Kd 都恢复为厂商基准 100%？\n\n" +
+               "这只影响当前运行，不会修改厂商 YAML。")) return;
+  gainBusy = true;
+  renderControllerGains();
+  const resp = await call({cmd: "action", name: "reset_controller_gains", args: {}});
+  gainBusy = false;
+  if (!resp || resp.status !== "ok") {
+    if (resp && resp.gains) gainState = resp.gains;
+    toast((resp && resp.message) || "恢复 Kp/Kd 失败");
+  } else {
+    gainState = resp.gains;
+    toast("Kp/Kd 已恢复为厂商基准 100%", true);
+  }
+  renderControllerGains();
+  refreshStatus();
+}
+
+async function loadRobotPose(showMessage) {
+  if (poseBusy) return;
+  poseLoadAttempted = true;
+  poseBusy = true;
+  renderRobotPose();
+  const resp = await call({cmd: "action", name: "get_robot_pose", args: {}});
+  poseBusy = false;
+  if (!resp || resp.status !== "ok") {
+    if (showMessage) toast((resp && resp.message) || "读取机器人姿态失败");
+    renderRobotPose();
+    return;
+  }
+  const p = resp.pose || {};
+  document.getElementById("pose-lift").value = Number(p.lift).toFixed(3);
+  document.getElementById("pose-yaw").value = Number(p.head_yaw).toFixed(3);
+  document.getElementById("pose-pitch").value = Number(p.head_pitch).toFixed(3);
+  poseLoaded = true;
+  document.getElementById("pose-state").textContent = "已读取当前状态";
+  renderRobotPose();
+}
+
+async function applyRobotPose() {
+  const liftText = document.getElementById("pose-lift").value.trim();
+  const yawText = document.getElementById("pose-yaw").value.trim();
+  const pitchText = document.getElementById("pose-pitch").value.trim();
+  const lift = Number(liftText), headYaw = Number(yawText), headPitch = Number(pitchText);
+  if (!liftText || !yawText || !pitchText ||
+      !Number.isFinite(lift) || lift < 0 || lift > 0.78 ||
+      !Number.isFinite(headYaw) || headYaw < -1.2 || headYaw > 1.2 ||
+      !Number.isFinite(headPitch) || headPitch < -0.06 || headPitch > 0.9) {
+    return toast("姿态值为空或超出标注范围");
+  }
+  if (!confirm("确认应用突发姿态？未执行的机械臂动作会被清空，机器人将立即运动。")) return;
+  poseBusy = true;
+  renderRobotPose();
+  const resp = await call({cmd: "action", name: "set_robot_pose", args: {
+    lift, head_yaw: headYaw, head_pitch: headPitch,
+  }});
+  poseBusy = false;
+  if (!resp || resp.status !== "ok") {
+    toast((resp && resp.message) || "姿态设置失败");
+    renderRobotPose();
+    return;
+  }
+  const p = resp.pose || {};
+  document.getElementById("pose-lift").value = Number(p.lift).toFixed(3);
+  document.getElementById("pose-yaw").value = Number(p.head_yaw).toFixed(3);
+  document.getElementById("pose-pitch").value = Number(p.head_pitch).toFixed(3);
+  document.getElementById("pose-state").textContent = "已到位";
+  poseLoaded = true;
+  toast("机器人姿态已应用", true);
+  refreshStatus();
 }
 
 // Gripper 输入自动应用：停止输入 800ms（或 Enter/失焦）后提交。
@@ -363,6 +533,8 @@ function render() {
     s.modes.forEach((m) => {
       const b = document.createElement("button");
       b.className = "big" + (s.mode === m ? " active" : "");
+      b.disabled = gainBusy || !!s.controller_gain_busy || !!s.controller_gain_fault ||
+                   !!(gainState && gainState.fault);
       let label = names[m] || m;
       if (s.pending_mode === m && s.mode !== m) label += " …";
       b.innerHTML = label + `<kbd>${keys[m] || ""}</kbd>`;
@@ -432,6 +604,89 @@ function render() {
     ss.innerHTML = (s.single_step ? "单步模式（开）" : "单步模式") + "<kbd>S</kbd>";
     document.getElementById("step-btn").disabled = !s.single_step;
   }
+
+  renderRobotPose();
+  renderControllerGains();
+}
+
+function renderControllerGains() {
+  const s = state || {}, actions = s.actions || [];
+  const supported = actions.includes("get_controller_gains") &&
+                    actions.includes("adjust_controller_gains") &&
+                    actions.includes("reset_controller_gains");
+  setShown("sec-controller-gains", supported);
+  if (!supported) return;
+  if (s.controller_gains && !gainBusy) gainState = s.controller_gains;
+  if (!gainLoadAttempted && !gainBusy) {
+    loadControllerGains(false);
+    return;
+  }
+
+  const g = gainState;
+  const safe = s.mode === "idle" && s.pending_mode == null &&
+               !s.controller_gain_busy && !gainBusy;
+  const fault = g && g.fault;
+  document.getElementById("gain-read-btn").disabled = gainBusy;
+  document.getElementById("gain-reset-btn").disabled = !safe || !g || !!fault;
+  document.getElementById("gain-controller-state").textContent = gainBusy || s.controller_gain_busy
+    ? "正在重载…" : (g ? `控制器: ${g.controller_state}` : "读取中…");
+
+  for (const name of ["kp", "kd"]) {
+    const percent = g && g.percent ? g.percent[name] : null;
+    const custom = g && g.custom && g.custom[name];
+    document.getElementById(`gain-${name}-percent`).textContent =
+      custom ? "自定义" : (percent == null ? "-" : `${Number(percent).toFixed(0)}%`);
+    const values = g && g.current ? g.current[name] : null;
+    document.getElementById(`gain-${name}-values`).textContent =
+      values ? `${name.toUpperCase()} 实际值: [${values.join(", ")}]` : "";
+
+    const box = document.getElementById(`gain-${name}-buttons`);
+    box.innerHTML = "";
+    const steps = g && g.steps_percent ? g.steps_percent : [1, 5, 10];
+    const range = g && g.range_percent ? g.range_percent : [50, 120];
+    for (const step of steps) {
+      for (const delta of [-step, step]) {
+        const b = document.createElement("button");
+        b.textContent = `${delta > 0 ? "+" : "−"}${step}%`;
+        const target = percent == null ? null : Number(percent) + delta;
+        b.disabled = !safe || !g || !!fault || !!custom ||
+                     target == null || target < range[0] || target > range[1];
+        b.onclick = () => adjustControllerGain(name, delta);
+        box.appendChild(b);
+      }
+    }
+  }
+
+  const warning = document.getElementById("gain-warning");
+  warning.classList.toggle("gain-fault", !!fault);
+  if (fault) {
+    warning.textContent = `故障锁定：${fault}。禁止继续发送动作，请人工恢复底层控制器。`;
+  } else if (!safe) {
+    warning.textContent = "请先切换到“空闲”并等待完成。每次调整都会卸载并重载控制器约 2～5 秒。";
+  } else if (g && (g.custom.kp || g.custom.kd)) {
+    warning.textContent = "检测到非同比自定义参数，增减已禁用；可恢复厂商 100%。";
+  } else {
+    warning.textContent = "已处于 idle。调整不会修改厂商 YAML，底层容器重启后恢复 YAML 配置。";
+  }
+}
+
+function renderRobotPose() {
+  const s = state || {}, actions = s.actions || [];
+  const supported = actions.includes("get_robot_pose") && actions.includes("set_robot_pose");
+  setShown("sec-robot-pose", supported);
+  if (!supported) return;
+  const hasModes = Array.isArray(s.modes);
+  const safe = hasModes
+    ? s.mode === "idle" && s.pending_mode == null
+    : s.single_step === true;
+  document.getElementById("pose-apply-btn").disabled = poseBusy || !safe || !poseLoaded;
+  document.getElementById("pose-read-btn").disabled = poseBusy;
+  document.getElementById("pose-warning").textContent = safe
+    ? "机器人已处于安全控制状态。应用时会清空尚未执行的动作，并立即移动腰部和头部。"
+    : (hasModes
+       ? "请先切换到“空闲”，并等待模式切换完成后再应用姿态。"
+       : "请先开启单步模式，使动作执行暂停后再应用姿态。")
+  if (!poseLoaded && !poseLoadAttempted && !poseBusy) loadRobotPose(false);
 }
 
 // ---- debug logs ----
