@@ -52,13 +52,13 @@ def test_clean_machine_passes(home):
 
 def test_missing_repo(tmp_path):
     code, text = pf.run(tmp_path, 8200)
-    assert code == pf.MISSING_PREREQ and "x1pro_master.sh" in text
+    assert code == pf.MISSING_PREREQ and "部署 robot-bridge" in text
 
 
 def test_missing_env_file(home):
     (home / ".robot_bridge_env.sh").unlink()
     code, text = pf.run(home, 8200)
-    assert code == pf.MISSING_PREREQ and "x1pro_master.sh" in text
+    assert code == pf.MISSING_PREREQ and ".robot_bridge_env.sh" in text
 
 
 def test_rb_py_not_executable(home):
@@ -81,14 +81,12 @@ def test_rb_py_unset_falls_back_to_the_default_venv(home):
     assert pf.run(home, 8200)[0] == pf.OK
 
 
-def test_robot_port_must_be_the_master_one(home):
-    """9946 说明这台机器跑过的是 x1pro.sh（从臂脚本），不是主臂机。"""
+def test_launcher_host_does_not_need_to_be_the_master_machine(home):
+    """All service targets are configurable, so the launcher may run anywhere."""
     text = (home / ".robot_bridge_env.sh").read_text()
     (home / ".robot_bridge_env.sh").write_text(
         text.replace("9948", "9946"), encoding="utf-8")
-    code, out = pf.run(home, 8200)
-    assert code == pf.MISSING_PREREQ
-    assert "9948" in out and "x1pro_master.sh" in out
+    assert pf.run(home, 8200)[0] == pf.OK
 
 
 # ----------------------------------------------------------------------

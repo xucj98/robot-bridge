@@ -418,6 +418,32 @@ def test_master_and_scheduler_share_one_host_query(monitor, world, monkeypatch):
     assert sorted(calls) == sorted({LOCAL.ssh, ROBOT_EP.ssh})
 
 
+def test_three_distinct_targets_are_queried_independently(world, tmp_path, monkeypatch):
+    calls = []
+
+    def inspect_host(target, home=None, timeout=20.0):
+        calls.append(target)
+        return sess.HostState(set(), set())
+    monkeypatch.setattr(sess, "inspect_host", inspect_host)
+    targets = {
+        "master": sess.Endpoint(ssh="master-x1pro"),
+        "robot": sess.Endpoint(ssh="slave-x1pro"),
+        "scheduler": sess.Endpoint(ssh="inference-host"),
+    }
+    separate = sess.SessionMonitor(
+        repo_root=tmp_path, targets=lambda: targets, home=tmp_path,
+        clock=world.clock, sleep=world.sleep,
+    )
+
+    separate.poll(force_sessions=True)
+
+    assert sorted(calls) == sorted(endpoint.ssh for endpoint in targets.values())
+    snapshot = {item["name"]: item for item in separate.snapshot()}
+    assert snapshot["master"]["location"] == "master-x1pro"
+    assert snapshot["robot"]["location"] == "slave-x1pro"
+    assert snapshot["scheduler"]["location"] == "inference-host"
+
+
 def test_readiness_is_passive_and_uses_the_ssh_target(monitor, world):
     """回归：状态检查只走 SSH 读监听表，不再 TCP 连接业务端口。"""
     world.sessions.add("rb_robot")

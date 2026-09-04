@@ -169,11 +169,25 @@
       <button class="small primary" onclick="saveSettings()">保存</button>
     </div>
     <div class="field">
+      <label>主臂机</label>
+      <input id="in-master" placeholder="master-x1pro" spellcheck="false">
+      <span class="hint" id="hint-master"></span>
+      <button class="small" onclick="testSsh('master')">测试</button>
+      <span id="ssh-actions-master"></span>
+    </div>
+    <div class="field">
       <label>从臂机</label>
       <input id="in-robot" placeholder="xr@172.16.12.118" spellcheck="false">
       <span class="hint" id="hint-robot"></span>
-      <button class="small" onclick="testSsh()">测试</button>
-      <span id="ssh-actions"></span>
+      <button class="small" onclick="testSsh('robot')">测试</button>
+      <span id="ssh-actions-robot"></span>
+    </div>
+    <div class="field">
+      <label>调度机</label>
+      <input id="in-scheduler" placeholder="user@127.0.0.1" spellcheck="false">
+      <span class="hint" id="hint-scheduler"></span>
+      <button class="small" onclick="testSsh('scheduler')">测试</button>
+      <span id="ssh-actions-scheduler"></span>
     </div>
     <div class="field">
       <label>推理服务</label>
@@ -211,8 +225,10 @@
 "use strict";
 let ws = null, nextId = 1, pending = {}, state = null;
 // 用户改过但还没保存的输入框 —— 1s 轮询绝不能覆盖它们
-const dirty = {robot: false, policy: false};
-const saved = {robot: "", policy: ""};         // 服务端当前的值
+const SSH_NAMES = ["master", "robot", "scheduler"];
+const SSH_LABELS = {master: "主臂机", robot: "从臂机", scheduler: "调度机"};
+const dirty = {master: false, robot: false, scheduler: false, policy: false};
+const saved = {master: "", robot: "", scheduler: "", policy: ""};
 const expanded = new Set();                    // 展开了全部输出的服务
 
 function connect() {
@@ -295,8 +311,9 @@ function render() {
 
 function renderHeader() {
   const port = state.control_port || 8088;
+  const schedulerHost = state.scheduler_host || location.hostname;
   document.getElementById("link-control").href =
-    `http://${location.hostname}:${port}/`;
+    `http://${schedulerHost}:${port}/`;
   const url = state.policy && state.policy.url;
   const host = url ? url.replace(/^ws:\/\//, "").split(":")[0] : null;
   const link = document.getElementById("link-manager");
@@ -413,23 +430,12 @@ function renderPolicy() {
 
 function renderSettings() {
   const s = state.settings || {};
+  setInput("in-master", "master", s.RB_MASTER_SSH);
   setInput("in-robot", "robot", s.RB_ROBOT_SSH);
+  setInput("in-scheduler", "scheduler", s.RB_SCHEDULER_SSH);
   setInput("in-policy", "policy", s.RB_POLICY_URL);
 
-  const ssh = (state.ssh || {}).robot;
-  const hint = document.getElementById("hint-robot");
-  const actions = document.getElementById("ssh-actions");
-  actions.innerHTML = "";
-  if (dirty.robot) { hint.textContent = "● 未保存"; hint.className = "hint warn"; }
-  else if (!ssh) { hint.textContent = ""; hint.className = "hint"; }
-  else if (ssh.status === "ok") { hint.textContent = "● 已授权 · 可连通"; hint.className = "hint ok"; }
-  else if (ssh.status === "auth_required") {
-    hint.textContent = "⚠ 需要授权"; hint.className = "hint warn";
-    actions.innerHTML = `<button class="small primary" onclick="askPassword()">授权</button>`;
-  } else if (ssh.status === "host_key_changed") {
-    hint.textContent = "⚠ 这个 IP 换过机器"; hint.className = "hint warn";
-    actions.innerHTML = `<button class="small" onclick="cmd({cmd:'forget_host_key',name:'robot'})">清除旧记录并重试</button>`;
-  } else { hint.textContent = "✕ " + (ssh.message || "连不上"); hint.className = "hint bad"; }
+  for (const name of SSH_NAMES) renderSshSetting(name);
 
   const p = state.policy || {};
   const ph = document.getElementById("hint-policy");
@@ -440,13 +446,30 @@ function renderSettings() {
     ph.className = "hint " + (p.reachable ? "ok" : "bad");
   }
   document.getElementById("save-hint").textContent =
-    (dirty.robot || dirty.policy) ? "有未保存的修改" : "";
+    Object.values(dirty).some(Boolean) ? "有未保存的修改" : "";
 
   const errEl = document.getElementById("settings-error");
   const notManaged = Object.entries(s)
     .filter(([k, v]) => v && v.editable === false)
     .map(([k, v]) => v.reason);
   errEl.textContent = state.settings_error || notManaged.join("；");
+}
+
+function renderSshSetting(name) {
+  const ssh = (state.ssh || {})[name];
+  const hint = document.getElementById(`hint-${name}`);
+  const actions = document.getElementById(`ssh-actions-${name}`);
+  actions.innerHTML = "";
+  if (dirty[name]) { hint.textContent = "● 未保存"; hint.className = "hint warn"; }
+  else if (!ssh) { hint.textContent = ""; hint.className = "hint"; }
+  else if (ssh.status === "ok") { hint.textContent = "● 已授权 · 可连通"; hint.className = "hint ok"; }
+  else if (ssh.status === "auth_required") {
+    hint.textContent = "⚠ 需要授权"; hint.className = "hint warn";
+    actions.innerHTML = `<button class="small primary" onclick="askPassword('${name}')">授权</button>`;
+  } else if (ssh.status === "host_key_changed") {
+    hint.textContent = "⚠ 这个 IP 换过机器"; hint.className = "hint warn";
+    actions.innerHTML = `<button class="small" onclick="cmd({cmd:'forget_host_key',name:'${name}'})">清除旧记录并重试</button>`;
+  } else { hint.textContent = "✕ " + (ssh.message || "连不上"); hint.className = "hint bad"; }
 }
 
 function setInput(id, key, entry) {
@@ -511,33 +534,35 @@ async function copyPane(name) {
 
 async function saveSettings() {
   const values = {
+    master_ssh: document.getElementById("in-master").value.trim(),
     robot_ssh: document.getElementById("in-robot").value.trim(),
+    scheduler_ssh: document.getElementById("in-scheduler").value.trim(),
     policy_url: document.getElementById("in-policy").value.trim(),
   };
   const resp = await cmd({cmd: "save_settings", values}, "设置已保存");
   // 保存失败时保留输入（还是脏的），别把用户刚打的东西冲掉
   if (resp && resp.status === "ok") {
-    dirty.robot = dirty.policy = false;
-    testSsh();
+    for (const key of Object.keys(dirty)) dirty[key] = false;
+    for (const name of SSH_NAMES) testSsh(name);
   }
 }
-function testSsh() {
-  cmd({cmd: "test_ssh", name: "robot",
-       target: document.getElementById("in-robot").value.trim() || undefined});
+function testSsh(name) {
+  return cmd({cmd: "test_ssh", name,
+       target: document.getElementById(`in-${name}`).value.trim() || undefined});
 }
 function testPolicy() {
   cmd({cmd: "test_policy",
        url: document.getElementById("in-policy").value.trim() || undefined});
 }
 
-function askPassword() {
-  const target = document.getElementById("in-robot").value.trim();
-  showModal("给从臂机授权", `输入 ${target} 的登录密码。密码只用来把启动器的密钥装到那台机器上，不会被保存。`,
+function askPassword(name) {
+  const target = document.getElementById(`in-${name}`).value.trim();
+  showModal(`给${SSH_LABELS[name]}授权`, `输入 ${target} 的登录密码。密码只用来把启动器的密钥装到那台机器上，不会被保存。`,
     async (password) => {
       if (!password) return toast("要填密码");
       closeModal();
       toast("正在授权…", true);
-      await cmd({cmd: "authorize_ssh", name: "robot", target, password}, "授权成功");
+      await cmd({cmd: "authorize_ssh", name, target, password}, "授权成功");
     });
 }
 
@@ -569,7 +594,10 @@ async function showLog(target) {
 }
 
 // 改过就标脏，直到保存成功为止轮询都不覆盖（点一下别处不该丢掉输入）
-for (const [id, key] of [["in-robot", "robot"], ["in-policy", "policy"]]) {
+for (const [id, key] of [
+  ["in-master", "master"], ["in-robot", "robot"],
+  ["in-scheduler", "scheduler"], ["in-policy", "policy"],
+]) {
   const el = document.getElementById(id);
   el.addEventListener("input", () => {
     dirty[key] = el.value.trim() !== saved[key];

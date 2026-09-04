@@ -1,19 +1,21 @@
-"""现场设置 —— 本机 ``~/.robot_bridge_env.sh`` 里四个键的读写。
+"""现场设置 —— 本机 ``~/.robot_bridge_env.sh`` 里六个键的读写。
 
-启动器不新造状态文件：要改的两样（从臂机地址、推理服务地址）就是 conventions §1
+启动器不新造状态文件：三个服务 SSH 目标与推理服务地址就是 conventions §1
 的机器拓扑层，权威位置在这个文件里。于是重启保留、与手工路径
 （``run_*.sh``、``push_code.sh auto``）同源。
 
-四个管理键：
+六个管理键：
 
 ===================  ===========================================
+``RB_MASTER_SSH``    主臂 server 所在机器，页面填
 ``RB_ROBOT_SSH``     ``用户名@IP``，页面填
+``RB_SCHEDULER_SSH`` scheduler 所在机器，页面填
 ``RB_POLICY_URL``    ``ws://IP:PORT``，页面填
 ``RB_ROBOT_URL``     ``ws://<从臂IP>:9946``，由从臂机地址生成
-``RB_MASTER_URL``    ``ws://127.0.0.1:9948``，常量（主臂与 scheduler 同机）
+``RB_MASTER_URL``    ``ws://<主臂IP>:9948``，由主臂机地址生成
 ===================  ===========================================
 
-写入规则：只认这四个键，其余行一个字节不动；**只按键名定位，不依赖行位置**
+写入规则：只认这六个键，其余行一个字节不动；**只按键名定位，不依赖行位置**
 （``x1pro_master.sh`` 重跑时会把它管理的键移到文件末尾）；原子写 + ``.bak``。
 
 某个键以非朴素形式出现（命令替换、变量展开、不带 export）或**出现多次**时标
@@ -35,12 +37,12 @@ ENV_FILENAME = ".robot_bridge_env.sh"
 # 从臂 server 的监听端口由**从臂机自己**的 RB_ROBOT_PORT 决定（部署脚本写死
 # 9946），启动器改本机的 URL 端口对它毫无作用 —— 所以这里定死，不给参数。
 ROBOT_PORT = 9946
-# 主臂 server 与 scheduler 同机，走回环。
 MASTER_PORT = 9948
-MASTER_URL = f"ws://127.0.0.1:{MASTER_PORT}"
 
-# 页面上可编辑的两个键 + 两个派生键。
-EDITABLE_KEYS = ("RB_ROBOT_SSH", "RB_POLICY_URL")
+# 页面上可编辑的四个键 + 两个派生键。
+EDITABLE_KEYS = (
+    "RB_MASTER_SSH", "RB_ROBOT_SSH", "RB_SCHEDULER_SSH", "RB_POLICY_URL",
+)
 DERIVED_KEYS = ("RB_ROBOT_URL", "RB_MASTER_URL")
 MANAGED_KEYS = EDITABLE_KEYS + DERIVED_KEYS
 
@@ -123,7 +125,7 @@ def expand_home(value: str, home: Optional[Path] = None) -> Optional[str]:
     """只读展示用：认 ``$HOME``/``${HOME}``（部署脚本写的就是这个形式）。
 
     展开后仍含 ``$`` 或反引号的（命令替换、别的变量）返回 None——那种值只有
-    shell 才知道结果，启动器不猜。被管理的四个键不走这条路：它们要能被改写，
+    shell 才知道结果，启动器不猜。被管理的六个键不走这条路：它们要能被改写，
     所以只接受朴素字面量（``_unquote``）。
     """
     if value is None:
@@ -194,7 +196,7 @@ def read(home: Optional[Path] = None) -> Settings:
     except FileNotFoundError:
         raise SettingsError(
             f"{path} 不存在 —— 这台机器还没部署完，"
-            "先跑 bash scripts/deployment/x1pro_master.sh <master-ssh>") from None
+            "先部署 robot-bridge 并创建 .robot_bridge_env.sh") from None
     except OSError as e:
         raise SettingsError(f"读不了 {path}：{e}") from e
     return parse(text, path, home=home)
@@ -203,8 +205,8 @@ def read(home: Optional[Path] = None) -> Settings:
 # ----------------------------------------------------------------------
 # 校验与派生
 # ----------------------------------------------------------------------
-def validate_robot_ssh(target: str) -> str:
-    """从臂机地址：``用户名@IP``，或 ``~/.ssh/config`` 里的别名。
+def validate_ssh_target(target: str, label: str = "机器") -> str:
+    """SSH 目标：``用户名@IP``，或 ``~/.ssh/config`` 里的别名。
 
     别名也接受——现场每台机器的 ``RB_ROBOT_SSH`` 都是别名。它不是 DNS 名，
     所以 ``RB_ROBOT_URL`` 里的 host 由 ``ssh -G`` 解析出来（见 ``robot_url_from_ssh``）。
@@ -212,8 +214,14 @@ def validate_robot_ssh(target: str) -> str:
     target = (target or "").strip()
     if not _SSH_TARGET_RE.match(target):
         raise SettingsError(
-            f"从臂机地址格式不对：{target!r}，要写成 用户名@IP，如 xr@172.16.12.118")
+            f"{label}地址格式不对：{target!r}，要写成 用户名@IP 或 SSH 别名，"
+            "如 xr@172.16.12.118")
     return target
+
+
+def validate_robot_ssh(target: str) -> str:
+    """Backward-compatible name for callers that validate the robot target."""
+    return validate_ssh_target(target, "从臂机")
 
 
 def validate_policy_url(url: str) -> str:
@@ -235,20 +243,43 @@ def robot_url_from_ssh(target: str, resolver: Optional[Callable[[str], str]] = N
     return f"ws://{host}:{ROBOT_PORT}"
 
 
+def master_url_from_ssh(target: str, resolver: Optional[Callable[[str], str]] = None
+                        ) -> str:
+    """主臂 SSH 目标 → scheduler 使用的主臂 WebSocket URL。"""
+    target = validate_ssh_target(target, "主臂机")
+    host = (resolver or _default_resolver)(target)
+    if not host or not _HOST_RE.match(host):
+        raise SettingsError(f"从 {target!r} 解析不出可用的地址（得到 {host!r}）")
+    return f"ws://{host}:{MASTER_PORT}"
+
+
+def ssh_host(target: str, resolver: Optional[Callable[[str], str]] = None) -> str:
+    """Resolve an SSH target to the host browsers/services can connect to."""
+    target = validate_ssh_target(target)
+    host = (resolver or _default_resolver)(target)
+    if not host or not _HOST_RE.match(host):
+        raise SettingsError(f"从 {target!r} 解析不出可用的地址（得到 {host!r}）")
+    return host
+
+
 def _default_resolver(target: str) -> str:
     from robot_bridge.launcher import ssh as ssh_mod
     return ssh_mod.resolve_host(target)
 
 
-def derive(robot_ssh: str, policy_url: str,
+def derive(master_ssh: str, robot_ssh: str, scheduler_ssh: str, policy_url: str,
            resolver: Optional[Callable[[str], str]] = None) -> Dict[str, str]:
-    """页面上的两个输入 → 四个键的值。"""
+    """页面上的四个输入 → 六个键的值。"""
+    master_ssh = validate_ssh_target(master_ssh, "主臂机")
     robot_ssh = validate_robot_ssh(robot_ssh)
+    scheduler_ssh = validate_ssh_target(scheduler_ssh, "调度机")
     return {
+        "RB_MASTER_SSH": master_ssh,
         "RB_ROBOT_SSH": robot_ssh,
+        "RB_SCHEDULER_SSH": scheduler_ssh,
         "RB_POLICY_URL": validate_policy_url(policy_url),
         "RB_ROBOT_URL": robot_url_from_ssh(robot_ssh, resolver),
-        "RB_MASTER_URL": MASTER_URL,
+        "RB_MASTER_URL": master_url_from_ssh(master_ssh, resolver),
     }
 
 

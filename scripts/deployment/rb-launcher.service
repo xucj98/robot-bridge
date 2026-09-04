@@ -16,8 +16,8 @@ After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/Projects/robot-bridge
-ExecStart=/bin/bash -lc 'exec "${RB_PY:-$HOME/Projects/sdk_robot/.venv/bin/python}" scripts/run_launcher.py --config configs/launcher.yaml'
+WorkingDirectory=%h
+ExecStart=/bin/bash -lc 'cd "${RB_REPO:-$HOME/Projects/robot-bridge}" && exec "${RB_PY:-$HOME/Projects/sdk_robot/.venv/bin/python}" scripts/run_launcher.py --config configs/launcher.yaml'
 Restart=on-failure
 RestartSec=5
 

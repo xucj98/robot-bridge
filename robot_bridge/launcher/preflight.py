@@ -29,7 +29,6 @@ ENTRY = "run_launcher.py"
 UNIT_NAME = "rb-launcher.service"
 # 与 rb-launcher.service 和 run_*.sh 里的兜底一致
 DEFAULT_PY = "Projects/sdk_robot/.venv/bin/python"
-MASTER_ROBOT_PORT = "9948"          # 主臂机的 RB_ROBOT_PORT（x1pro_master.sh 写入）
 SESSION_PREFIX = "rb_"
 
 
@@ -71,18 +70,18 @@ class Report:
 # 前置
 # ----------------------------------------------------------------------
 def check_prerequisites(home: Path, repo: Optional[Path] = None) -> Report:
-    """仓库、RB_PY、以及"跑过的是 master 部署脚本"。"""
+    """启动器所在机器只需仓库、环境文件与可执行的 Python。"""
     report = Report()
     repo = Path(repo) if repo else home / "Projects" / "robot-bridge"
     if not (repo / "scripts" / "run_launcher.py").exists():
         report.add("blocker", f"没找到 robot-bridge 仓库（{repo}）",
-                   fix="先跑 bash scripts/deployment/x1pro_master.sh <master-ssh>")
+                   fix="先在启动器所在机器部署 robot-bridge")
         return report
 
     env_path = home / ".robot_bridge_env.sh"
     if not env_path.exists():
         report.add("blocker", f"{env_path} 不存在",
-                   fix="先跑 bash scripts/deployment/x1pro_master.sh <master-ssh>")
+                   fix="先在启动器所在机器创建 .robot_bridge_env.sh")
         return report
 
     values = _plain_exports(env_path.read_text(encoding="utf-8"), home)
@@ -92,17 +91,7 @@ def check_prerequisites(home: Path, repo: Optional[Path] = None) -> Report:
     if not os.access(os.path.expanduser(py), os.X_OK):
         report.add("blocker", f"python 解释器不可执行：{py}",
                    where=str(env_path) if values.get("RB_PY") else "（RB_PY 未设置，用的是默认路径）",
-                   fix="先跑 bash scripts/deployment/x1pro_master.sh <master-ssh>")
-
-    port = values.get("RB_ROBOT_PORT")
-    if port != MASTER_ROBOT_PORT:
-        # 两个部署脚本写同名键、值不同（x1pro.sh 9946 / x1pro_master.sh 9948），
-        # 只查"存在"分不出这台机器上跑的是哪一个
-        report.add("blocker",
-                   f"RB_ROBOT_PORT={port or '未设置'}，主臂机应为 {MASTER_ROBOT_PORT}",
-                   where=str(env_path),
-                   fix="这台机器看起来不是主臂机（或跑过的是 x1pro.sh）；"
-                       "主臂机请跑 bash scripts/deployment/x1pro_master.sh <master-ssh>")
+                   fix="安装可用的 Python 环境，或设置 RB_PY")
     return report
 
 

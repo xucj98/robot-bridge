@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# launcher.sh — 在主臂机上装启动器并设为开机自启（幂等，可重复跑）。
+# launcher.sh — 在管理机上装启动器并设为开机自启（幂等，可重复跑）。
 #
-# 只装启动器与自启，不装仓库/venv/SDK —— 那是 x1pro_master.sh 的事。
+# 只装启动器与自启，不装仓库/venv/SDK；管理机可以是任意一台已部署机器。
 #
 # 重装不影响正在跑的服务：master/robot/scheduler 在各自的 tmux 会话里，
 # 不在这个 unit 的 control group 里。
@@ -11,7 +11,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: bash scripts/deployment/launcher.sh [选项] <master-ssh>
+Usage: bash scripts/deployment/launcher.sh [选项] <launcher-ssh>
 
   （无选项）        装/升级启动器 + 开机自启
   --check           只体检，不改动
@@ -58,6 +58,14 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 '
 
+# `ssh host "bash -se"` is non-login and doesn't reliably source .profile.
+# Load the topology file explicitly so non-default RB_REPO/RB_PY paths work.
+env_preamble='
+if [[ -r "$HOME/.robot_bridge_env.sh" ]]; then
+  source "$HOME/.robot_bridge_env.sh"
+fi
+'
+
 remote() { ssh -T "${host}" "bash -se" <<< "$1"; }
 
 # ----------------------------------------------------------------------
@@ -83,13 +91,14 @@ echo "== 体检 ${host} =="
 set +e
 remote "
 set -uo pipefail
+${env_preamble}
 cd \"\${RB_REPO:-\$HOME/Projects/robot-bridge}\" 2>/dev/null || {
   echo '✗ 没找到 robot-bridge 仓库'
-  echo '    处理：先跑 bash scripts/deployment/x1pro_master.sh ${host}'
+  echo '    处理：先在启动器所在机器部署 robot-bridge'
   exit 1
 }
 exec \"\${RB_PY:-\$HOME/Projects/sdk_robot/.venv/bin/python}\" \
-    -m robot_bridge.launcher.preflight ${port:+--port ${port}}
+    -m robot_bridge.launcher.preflight --repo "\$PWD" ${port:+--port ${port}}
 "
 preflight_code=$?
 set -e
@@ -121,11 +130,12 @@ unit_body="$(cat "${script_dir}/${unit}")"
 
 remote "
 set -euo pipefail
+${env_preamble}
 ${bus_preamble}
 cd \"\${RB_REPO:-\$HOME/Projects/robot-bridge}\"
 RB_PY_BIN=\"\${RB_PY:-\$HOME/Projects/sdk_robot/.venv/bin/python}\"
 
-# 2. 启动器自己的密钥 + 给本机授权（主臂 server 与 scheduler 走 ssh 到本机）
+# 2. 准备启动器专用密钥；本机授权用于任一目标配置为本机的场景
 \"\$RB_PY_BIN\" - <<'PY'
 from robot_bridge.launcher import ssh
 ssh.ensure_key()
@@ -168,6 +178,7 @@ echo
 echo "== 验证 =="
 remote "
 set -uo pipefail
+${env_preamble}
 ${bus_preamble}
 fail=0
 port=\${RB_LAUNCHER_PORT:-${port:-8200}}
@@ -200,4 +211,4 @@ exit \$fail
 ip=$(ssh -T "${host}" "hostname -I 2>/dev/null | awk '{print \$1}'" || true)
 echo
 echo "完成。页面：http://${ip:-<${host}的IP>}:${port:-8200}/"
-echo "下一步：在页面上填从臂机地址（用户名@IP）并点[授权]。"
+echo "下一步：在页面上分别填写主臂机、从臂机、调度机 SSH 地址并测试/授权。"

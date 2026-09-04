@@ -181,7 +181,7 @@ rb.dispatchEvent(new Event("input", {bubbles: true}));
 """,
 
     "授权对话框": """
-askPassword();
+askPassword("robot");
 await sleep(300);
 $("modal").style.display === "flex" ? ok("弹框打开") : bad("弹框没打开");
 $("modal-input").type === "password" ? ok("密码框是 password") : bad("密码框类型不对");
@@ -207,14 +207,16 @@ state = {
     {name:"scheduler",label:"调度",session:"rb_scheduler",port:8088,location:"local",
      state:"idle",since:null,message:"",pane_tail:[]}],
   policy:{url:"ws://1.2.3.4:8947",reachable:true,model:"/ckpt/39999",metadata:{},message:""},
-  settings:{RB_ROBOT_SSH:{value:"jx-x1pro-H1",editable:true},
+  settings:{RB_MASTER_SSH:{value:"master-x1pro",editable:true},
+            RB_ROBOT_SSH:{value:"jx-x1pro-H1",editable:true},
+            RB_SCHEDULER_SSH:{value:"scheduler-host",editable:true},
             RB_POLICY_URL:{value:"ws://1.2.3.4:8947",editable:true},
             readonly:{},path:"/home/xr/.robot_bridge_env.sh"},
   ssh:{robot:{status:"host_key_changed",message:"换过机器"}},
   system:"error",
   flow:{running:false,step:2,failed:true,message:"从臂 没起来（看卡片上的原始输出）",
         steps:["检查设置","检查推理服务","启动主臂与从臂","启动调度","完成"]},
-  pending_restart:true, control_port:8088, now:0, now_mono:1000,
+  pending_restart:true, control_port:8088, scheduler_host:"10.0.0.5", now:0, now_mono:1000,
 };
 render();
 const card = [...document.querySelectorAll("#services .svc")][1];
@@ -243,7 +245,7 @@ $("banner").style.display === "flex" ? ok("待重启横幅显示") : bad("横幅
 $("flow-msg").textContent.includes("从臂") ? ok("显示失败原因") : bad("没显示失败原因");
 [...document.querySelectorAll("#flow-steps .step")][2].classList.contains("failed")
   ? ok("失败步骤标红") : bad("失败步骤没标红");
-$("ssh-actions").textContent.includes("清除旧记录")
+$("ssh-actions-robot").textContent.includes("清除旧记录")
   ? ok("主机密钥变了给出下一步") : bad("没给下一步");
 """,
 }

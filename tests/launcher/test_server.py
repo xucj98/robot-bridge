@@ -11,9 +11,11 @@ from robot_bridge.launcher import session as session_mod
 from robot_bridge.launcher import settings as settings_mod
 from robot_bridge.launcher import ssh as ssh_mod
 
-ENV = ("export RB_ROBOT_SSH=xr@172.16.12.118\n"
+ENV = ("export RB_MASTER_SSH=master-x1pro\n"
+       "export RB_ROBOT_SSH=xr@172.16.12.118\n"
+       "export RB_SCHEDULER_SSH=scheduler-host\n"
        "export RB_ROBOT_URL=ws://172.16.12.118:9946\n"
-       "export RB_MASTER_URL=ws://127.0.0.1:9948\n"
+       "export RB_MASTER_URL=ws://master-x1pro:9948\n"
        "export RB_POLICY_URL=ws://172.16.12.22:8946\n"
        "export RB_ROBOT_PORT=9948\n"
        "export RB_PY=/home/xr/Projects/sdk_robot/.venv/bin/python\n")
@@ -112,7 +114,8 @@ def test_targets_accept_an_ssh_alias(home, monitor):
                                    policy_metadata=lambda url: {})
     targets = launcher._targets()
     assert targets["robot"].ssh == "jx-x1pro-369"
-    assert targets["master"].ssh.endswith("@127.0.0.1")
+    assert targets["master"].ssh == "master-x1pro"
+    assert targets["scheduler"].ssh == "scheduler-host"
 
 
 def test_targets_is_none_when_the_robot_machine_is_unset(tmp_path, monitor):
@@ -121,7 +124,9 @@ def test_targets_is_none_when_the_robot_machine_is_unset(tmp_path, monitor):
     launcher = server_mod.Launcher(repo_root=tmp_path, home=tmp_path,
                                    monitor=monitor, policy_metadata=lambda url: {})
     targets = launcher._targets()
-    assert targets["robot"] is None and targets["scheduler"] is not None
+    assert targets["robot"] is None
+    assert targets["master"].ssh.endswith("@127.0.0.1")
+    assert targets["scheduler"].ssh.endswith("@127.0.0.1")
 
 
 def test_unknown_and_private_commands_are_rejected(launcher):
@@ -136,9 +141,12 @@ def test_status_shape(launcher):
     assert [s["name"] for s in state["services"]] == ["master", "robot", "scheduler"]
     assert state["system"] == "idle"
     assert state["settings"]["RB_ROBOT_SSH"]["value"] == "xr@172.16.12.118"
+    assert state["settings"]["RB_MASTER_SSH"]["value"] == "master-x1pro"
+    assert state["settings"]["RB_SCHEDULER_SSH"]["value"] == "scheduler-host"
     assert state["settings"]["readonly"]["RB_ROBOT_PORT"] == "9948"
     assert state["policy"]["url"] == "ws://172.16.12.22:8946"
     assert state["control_port"] == 8088
+    assert state["scheduler_host"] == "scheduler-host"
     assert state["flow"]["steps"][0] == "检查设置"
 
 
@@ -147,7 +155,7 @@ def test_status_survives_a_missing_env_file(tmp_path, monitor):
                                    monitor=monitor, policy_metadata=lambda url: {})
     launcher.poll()
     state = ok(launcher.handle({"cmd": "status"}))["state"]
-    assert "x1pro_master.sh" in state["settings_error"]
+    assert ".robot_bridge_env.sh" in state["settings_error"]
     assert state["settings"] == {}
 
 
@@ -206,6 +214,14 @@ def test_start_all_order(launcher, monitor):
     assert started[:2] == ["master", "robot"] and started[2] == "scheduler"
 
 
+def test_launch_env_uses_three_independent_ssh_targets(launcher):
+    env = launcher._launch_env()
+    assert env["RB_MASTER_SSH"] == "master-x1pro"
+    assert env["RB_ROBOT_SSH"] == "xr@172.16.12.118"
+    assert env["RB_SCHEDULER_SSH"] == "scheduler-host"
+    assert env["RB_MASTER_URL"] == "ws://master-x1pro:9948"
+
+
 def test_start_all_stops_when_policy_is_down(home, monitor):
     clock = Clock()
     launcher = server_mod.Launcher(
@@ -252,14 +268,20 @@ def test_stop_all_refused_while_starting(launcher):
 # ----------------------------------------------------------------------
 # 设置
 # ----------------------------------------------------------------------
-def test_save_settings_writes_all_four_keys(launcher, home):
+def test_save_settings_writes_all_six_keys(launcher, home):
     ok(launcher.handle({"cmd": "save_settings", "values": {
-        "robot_ssh": "xr@172.16.12.99", "policy_url": "ws://172.16.12.22:8947"}}))
+        "master_ssh": "xr@172.16.12.97",
+        "robot_ssh": "xr@172.16.12.99",
+        "scheduler_ssh": "xr@172.16.12.98",
+        "policy_url": "ws://172.16.12.22:8947",
+    }}))
     s = settings_mod.read(home)
+    assert s.value("RB_MASTER_SSH") == "xr@172.16.12.97"
     assert s.value("RB_ROBOT_SSH") == "xr@172.16.12.99"
+    assert s.value("RB_SCHEDULER_SSH") == "xr@172.16.12.98"
     assert s.value("RB_ROBOT_URL") == "ws://172.16.12.99:9946"
     assert s.value("RB_POLICY_URL") == "ws://172.16.12.22:8947"
-    assert s.value("RB_MASTER_URL") == "ws://127.0.0.1:9948"
+    assert s.value("RB_MASTER_URL") == "ws://172.16.12.97:9948"
 
 
 def test_save_settings_is_allowed_while_running_and_flags_restart(launcher, monitor):
@@ -333,10 +355,18 @@ def test_test_ssh_accepts_a_not_yet_saved_target(launcher, monkeypatch):
                             "target": "bad target"})["status"] == "error"
 
 
-def test_only_the_robot_machine_needs_authorizing(launcher):
-    for cmd in ("test_ssh", "authorize_ssh"):
-        resp = launcher.handle({"cmd": cmd, "name": "master", "password": "x"})
-        assert resp["status"] == "error" and "本机" in resp["message"]
+def test_all_three_service_machines_can_be_authorized(launcher, monkeypatch):
+    seen = []
+    monkeypatch.setattr(ssh_mod, "authorize",
+                        lambda target, password, home=None: seen.append(target) or "")
+    monkeypatch.setattr(ssh_mod, "test_connection",
+                        lambda target, home=None: ssh_mod.Probe("ok", target))
+    for name in ("master", "robot", "scheduler"):
+        result = launcher.handle({
+            "cmd": "authorize_ssh", "name": name, "password": "x",
+        })
+        assert result["status"] == "ok"
+    assert seen == ["master-x1pro", "xr@172.16.12.118", "scheduler-host"]
 
 
 def test_authorize_requires_a_password(launcher):

@@ -15,8 +15,8 @@
 端口被非 RB 进程占着时会话查不到 → ``idle``；点启动后新起的 server 会
 EADDRINUSE 退出 → pane 里就是那条报错，走和别的启动失败完全一样的路径。
 
-``tmux ls`` 与 ``ss -ltn`` 按**机器**用一次 SSH 查完（主臂与 scheduler 同机，
-共用一次调用）。这里只读取内核监听表，不连接服务端口，所以不会在 WebSocket
+``tmux ls`` 与 ``ss -ltn`` 按**机器**用一次 SSH 查完；多个服务配置到同一机器时
+自动共用一次调用。这里只读取内核监听表，不连接服务端口，所以不会在 WebSocket
 服务端制造 ``connection closed``；``capture-pane`` 只在服务没就绪时抓。
 """
 
@@ -175,7 +175,7 @@ class ServiceStatus:
     def as_dict(self) -> Dict[str, object]:
         return {
             "name": self.name, "label": self.label, "session": self.session,
-            "port": self.port, "location": "local" if not self.remote else self.target,
+            "port": self.port, "location": self.target,
             "target": self.target, "state": self.state, "since": self.since,
             "message": self.message, "pane_tail": self.pane,
         }
@@ -253,7 +253,7 @@ class SessionMonitor:
                 self._endpoints[service.name] = endpoint
                 self._statuses[service.name].target = endpoint.ssh if endpoint else None
             if endpoint is None:
-                self._set_state(service.name, IDLE, "还没设置从臂机地址")
+                self._set_state(service.name, IDLE, f"还没设置{service.label}机地址")
                 continue
             self._evaluate(service, endpoint, refresh_sessions)
 
@@ -338,7 +338,7 @@ class SessionMonitor:
                 return "already running"
             endpoint = self._endpoints.get(name)
         if not endpoint:
-            raise ssh_mod.SshError("还没设置从臂机地址")
+            raise ssh_mod.SshError(f"还没设置{service.label}机地址")
         output = start(service, endpoint.ssh, env, self._repo_root, home=self._home)
         self._set_state(name, STARTING)
         self.poll(force_sessions=True)

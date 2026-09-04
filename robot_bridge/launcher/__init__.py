@@ -1,1 +1,1 @@
-"""Launcher — 主臂机上的常驻启动器（设计见 docs/design/launcher.md）。"""
+"""Launcher — 可管理三个独立 SSH 目标的常驻启动器。"""

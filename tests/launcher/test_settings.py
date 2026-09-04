@@ -9,13 +9,15 @@ SAMPLE = """\
 # 本机环境
 export RB_POLICY_SSH=jx-4090-2
 export RB_POLICY_URL=ws://172.16.12.22:8946
+export RB_MASTER_SSH=xr@172.16.12.117
+export RB_SCHEDULER_SSH=xr@172.16.12.119
 
 # export RB_ROBOT_SSH=jx-x1pro-H1
 # export RB_ROBOT_URL=ws://172.16.12.41:9946
 
 export RB_ROBOT_SSH=xr@172.16.12.118   # 369 那套
 export RB_ROBOT_URL=ws://172.16.12.118:9946
-export RB_MASTER_URL=ws://127.0.0.1:9948
+export RB_MASTER_URL=ws://172.16.12.117:9948
 
 export RB_REPO=$HOME/Projects/robot-bridge
 export RB_ROBOT_PORT=9948
@@ -37,12 +39,14 @@ def test_reads_managed_keys_and_ignores_comments(tmp_path):
     s = st.read(tmp_path)
 
     assert s.value("RB_ROBOT_SSH") == "xr@172.16.12.118"   # 行尾注释被剥掉
+    assert s.value("RB_MASTER_SSH") == "xr@172.16.12.117"
+    assert s.value("RB_SCHEDULER_SSH") == "xr@172.16.12.119"
     assert s.value("RB_POLICY_URL") == "ws://172.16.12.22:8946"
     assert s.value("RB_ROBOT_URL") == "ws://172.16.12.118:9946"
-    assert s.value("RB_MASTER_URL") == "ws://127.0.0.1:9948"
+    assert s.value("RB_MASTER_URL") == "ws://172.16.12.117:9948"
     assert all(e.editable for e in s.entries.values())
     # 注释掉的旧机器不算出现过
-    assert s.entries["RB_ROBOT_SSH"].lines == [8]
+    assert s.entries["RB_ROBOT_SSH"].lines == [10]
 
 
 def test_other_rb_keys_are_readonly_context(tmp_path):
@@ -102,7 +106,7 @@ def test_quoted_values(tmp_path):
 
 
 def test_missing_file_raises_and_creates_nothing(tmp_path):
-    with pytest.raises(st.SettingsError, match="x1pro_master.sh"):
+    with pytest.raises(st.SettingsError, match=".robot_bridge_env.sh"):
         st.read(tmp_path)
     assert list(tmp_path.iterdir()) == []
 
@@ -136,12 +140,17 @@ def test_validate_policy_url():
 
 
 def test_derive():
-    values = st.derive("xr@172.16.12.118", "ws://172.16.12.22:8947")
+    values = st.derive(
+        "xr@172.16.12.117", "xr@172.16.12.118", "xr@172.16.12.119",
+        "ws://172.16.12.22:8947",
+    )
     assert values == {
+        "RB_MASTER_SSH": "xr@172.16.12.117",
         "RB_ROBOT_SSH": "xr@172.16.12.118",
+        "RB_SCHEDULER_SSH": "xr@172.16.12.119",
         "RB_POLICY_URL": "ws://172.16.12.22:8947",
         "RB_ROBOT_URL": "ws://172.16.12.118:9946",
-        "RB_MASTER_URL": "ws://127.0.0.1:9948",
+        "RB_MASTER_URL": "ws://172.16.12.117:9948",
     }
 
 
@@ -152,16 +161,19 @@ def test_write_touches_only_managed_lines(tmp_path):
     path = write_env(tmp_path)
     before = path.read_text(encoding="utf-8").splitlines()
 
-    st.write(st.derive("xr@172.16.12.99", "ws://172.16.12.22:8947"), tmp_path)
+    st.write(st.derive(
+        "xr@172.16.12.117", "xr@172.16.12.99", "xr@172.16.12.119",
+        "ws://172.16.12.22:8947",
+    ), tmp_path)
 
     after = path.read_text(encoding="utf-8").splitlines()
     assert len(after) == len(before)
     changed = {i for i, (a, b) in enumerate(zip(before, after)) if a != b}
     # 只有 RB_POLICY_URL(第 3 行)、RB_ROBOT_SSH(8)、RB_ROBOT_URL(9) 变了
     # （RB_MASTER_URL 的值没变），行号 1-based → 索引 -1
-    assert changed == {2, 7, 8}
-    assert after[7] == "export RB_ROBOT_SSH=xr@172.16.12.99"
-    assert after[8] == "export RB_ROBOT_URL=ws://172.16.12.99:9946"
+    assert changed == {2, 9, 10}
+    assert after[9] == "export RB_ROBOT_SSH=xr@172.16.12.99"
+    assert after[10] == "export RB_ROBOT_URL=ws://172.16.12.99:9946"
     # 注释、空行、alias、含 $ 的行原样保留
     assert "# export RB_ROBOT_SSH=jx-x1pro-H1" in after
     assert "alias rb='cd $RB_REPO'" in after
@@ -170,7 +182,10 @@ def test_write_touches_only_managed_lines(tmp_path):
 
 def test_write_appends_missing_keys_under_marker(tmp_path):
     path = write_env(tmp_path, "export RB_PY=/usr/bin/python3\n")
-    st.write(st.derive("xr@172.16.12.99", "ws://1.2.3.4:8946"), tmp_path)
+    st.write(st.derive(
+        "xr@1.2.3.3", "xr@172.16.12.99", "xr@1.2.3.5",
+        "ws://1.2.3.4:8946",
+    ), tmp_path)
     text = path.read_text(encoding="utf-8")
     assert st.MARKER in text
     assert "export RB_ROBOT_SSH=xr@172.16.12.99" in text
@@ -187,12 +202,19 @@ def test_write_locates_by_key_not_position(tmp_path):
                      "export RB_ROBOT_URL=ws://1.1.1.1:9946\n"
                      "export RB_MASTER_URL=ws://127.0.0.1:9948\n"
                      "export RB_PY=/usr/bin/python3\n")
-    st.write(st.derive("xr@2.2.2.2", "ws://3.3.3.3:8946"), tmp_path)
+    st.write(st.derive(
+        "xr@127.0.0.1", "xr@2.2.2.2", "xr@127.0.0.1",
+        "ws://3.3.3.3:8946",
+    ), tmp_path)
     lines = path.read_text(encoding="utf-8").splitlines()
     assert lines[0] == "export RB_ROBOT_SSH=xr@2.2.2.2"
     assert lines[2] == "export RB_POLICY_URL=ws://3.3.3.3:8946"
     assert lines[4] == "export RB_ROBOT_URL=ws://2.2.2.2:9946"
-    assert lines[-1] == "export RB_PY=/usr/bin/python3"   # 没被挪动
+    assert lines[6] == "export RB_PY=/usr/bin/python3"   # 原有行没被挪动
+    assert lines[-2:] == [
+        "export RB_MASTER_SSH=xr@127.0.0.1",
+        "export RB_SCHEDULER_SSH=xr@127.0.0.1",
+    ]
 
 
 def test_write_keeps_backup(tmp_path):

@@ -4,8 +4,8 @@
 把设置里的值作为环境变量传进去。于是服务命令定义只有一份，启动器路径与手工
 tmux 路径逐字相同。
 
-主臂 server 与 scheduler 也走 ssh 到本机（``$USER@127.0.0.1``），不做"本机直接
-跑"的分支：三个服务一套代码路径。
+三个服务各自使用页面配置的 SSH 目标；即使目标是本机，也走同一套 ssh + tmux
+路径，不做特殊分支。
 """
 
 import getpass
@@ -31,7 +31,7 @@ class Service:
     script: str          # scripts/remote_server/ 下的启动脚本
     port: int            # 就绪判定用的端口
     ssh_var: str         # run_*.sh 从哪个变量取 ssh 目标
-    remote: bool         # False = 本机（ssh 到 127.0.0.1）
+    remote: bool         # Kept in the status schema; targets are all configurable.
     args: Tuple[str, ...] = ()
 
     @property
@@ -42,7 +42,7 @@ class Service:
 MASTER = Service(
     name="master", label="主臂", session="rb_master",
     script="run_x1pro_master_server.sh", port=settings_mod.MASTER_PORT,
-    ssh_var="RB_MASTER_SSH", remote=False,
+    ssh_var="RB_MASTER_SSH", remote=True,
 )
 ROBOT = Service(
     name="robot", label="从臂", session="rb_robot",
@@ -52,7 +52,7 @@ ROBOT = Service(
 SCHEDULER = Service(
     name="scheduler", label="调度", session="rb_scheduler",
     script="run_scheduler.sh", port=CONTROL_PORT,
-    ssh_var="RB_SCHEDULER_SSH", remote=False, args=(SCHEDULER_CONFIG,),
+    ssh_var="RB_SCHEDULER_SSH", remote=True, args=(SCHEDULER_CONFIG,),
 )
 
 # 顺序即启动顺序的依据：主臂/从臂先起，scheduler 最后（它构造时要连上前两个）
@@ -70,23 +70,27 @@ def get(name: str) -> Service:
         raise KeyError(f"没有这个服务：{name}") from None
 
 
-def ssh_target(service: Service, robot_ssh: Optional[str],
-               user: Optional[str] = None) -> str:
+def ssh_target(service: Service, master_ssh: Optional[str], robot_ssh: Optional[str],
+               scheduler_ssh: Optional[str]) -> str:
     """服务跑在哪台机器上（run_*.sh 的 ssh 目标）。"""
-    if not service.remote:
-        return local_target(user)
-    if not robot_ssh:
-        raise ValueError("还没设置从臂机地址")
-    return robot_ssh
+    targets = {
+        "master": master_ssh,
+        "robot": robot_ssh,
+        "scheduler": scheduler_ssh,
+    }
+    target = targets.get(service.name)
+    if not target:
+        raise ValueError(f"还没设置{service.label}机地址")
+    return target
 
 
-def launch_env(robot_ssh: str, policy_url: str, robot_url: str,
-               master_url: str, user: Optional[str] = None) -> Dict[str, str]:
+def launch_env(master_ssh: str, robot_ssh: str, scheduler_ssh: str,
+               policy_url: str, robot_url: str, master_url: str) -> Dict[str, str]:
     """传给 run_*.sh 的环境变量（页面上显示的值就是这里用的值）。"""
     return {
         "RB_ROBOT_SSH": robot_ssh,
-        "RB_MASTER_SSH": local_target(user),
-        "RB_SCHEDULER_SSH": local_target(user),
+        "RB_MASTER_SSH": master_ssh,
+        "RB_SCHEDULER_SSH": scheduler_ssh,
         "RB_POLICY_URL": policy_url,
         "RB_ROBOT_URL": robot_url,
         "RB_MASTER_URL": master_url,
@@ -96,13 +100,20 @@ def launch_env(robot_ssh: str, policy_url: str, robot_url: str,
 
 def launch_env_from_settings(s: "settings_mod.Settings",
                             user: Optional[str] = None) -> Dict[str, str]:
-    missing = [k for k in settings_mod.MANAGED_KEYS if not s.value(k)]
+    # Old launcher deployments did not persist these two keys because both
+    # services were fixed to localhost. Keep that environment working until
+    # the operator saves the new fields once.
+    master_ssh = s.value("RB_MASTER_SSH") or local_target(user)
+    scheduler_ssh = s.value("RB_SCHEDULER_SSH") or local_target(user)
+    required = ("RB_ROBOT_SSH", "RB_POLICY_URL", "RB_ROBOT_URL", "RB_MASTER_URL")
+    missing = [k for k in required if not s.value(k)]
     if missing:
         raise ValueError("设置还不完整，缺：" + "、".join(missing))
     return launch_env(
+        master_ssh=master_ssh,
         robot_ssh=s.value("RB_ROBOT_SSH"),
+        scheduler_ssh=scheduler_ssh,
         policy_url=s.value("RB_POLICY_URL"),
         robot_url=s.value("RB_ROBOT_URL"),
         master_url=s.value("RB_MASTER_URL"),
-        user=user,
     )

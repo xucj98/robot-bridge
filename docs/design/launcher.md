@@ -1,6 +1,6 @@
 # Launcher（启动器）设计与实现方案
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-08-25（已在 jx-x1pro-m-H1 上部署
+> 与代码同步维护的 as-built 文档；最后核对：2026-09-03（已在 jx-x1pro-m-H1 上部署
 > 验证，代码在 `robot_bridge/launcher/`）。参考实现见
 > [policy-manager.md](policy-manager.md)，规范见 [conventions.md](conventions.md)。
 > 待办：按 policy manager 的方式拆成交互设计 + 实现设计 + `reference/launcher-api.md`
@@ -8,11 +8,11 @@
 
 ## 1. 定位与边界
 
-运行在**主臂机**上的常驻进程（systemd user unit 开机自启），提供 Web 页面，
+运行在任意一台管理机上的常驻进程（systemd user unit 开机自启），提供 Web 页面，
 本质是**给非程序员用的 `scripts/launch/x1pro_takeover.sh`**。只做三件事：
 
-1. **接入从臂机**：ssh 密钥授权与连通性检查；
-2. **两个设置**：从臂机地址、推理服务地址；
+1. **接入服务机器**：分别配置主臂、从臂、scheduler 的 SSH 目标并检查/授权；
+2. **四个设置**：三个 SSH 目标、推理服务地址；
 3. **一键启动**：主臂 server / 从臂 server / scheduler。
 
 **三个服务跑在 tmux 会话里常驻，启动器不是它们的父进程**——沿用
@@ -29,8 +29,8 @@
   显示当前模型并提供跳转链接；
 - **不碰任务语义**（phase/prompt/录制/接管在 scheduler 控制台 `:8088`）；
 - **不做代码同步**（`push_code.sh` 仍是开发者的事）；
-- **主臂 server 与 scheduler 固定在启动器本机**。别的拓扑（如自主模式 scheduler
-  跑在 policy 机）继续用 `scripts/launch/*.sh`；
+- **主臂、从臂、scheduler 的 SSH 目标相互独立**，可分布在三台机器，也可填相同
+  目标放在同一台；
 - **三个服务不开机自启**，只有启动器自启；
 - **不自动拉起**崩溃的服务，[重启]是操作者的显式动作。
 
@@ -38,30 +38,32 @@
                         浏览器
                              │ http/ws  (RB_LAUNCHER_PORT, 默认 8200)
                              ▼
-                   Launcher（主臂机，常驻）
+                   Launcher（任意管理机，常驻）
                        │ ssh + tmux（启动/停止/重启/抓 pane）
                        │ ssh + ss（被动读取监听表）
       ┌────────────────┼──────────────────┬───────────────────┐
       ▼                ▼                  ▼                   │ 显式 get_metadata
  tmux rb_master   tmux rb_scheduler   tmux rb_robot           ▼
  主臂 server:9948  scheduler:8088     从臂机 robot:9946   policy server（部署约定 :8946）
- （本机）          （本机）                                （policy manager 托管）
+ （可独立 SSH）     （可独立 SSH）       （可独立 SSH）       （policy manager 托管）
 ```
 
 ## 2. 设置存放：`~/.robot_bridge_env.sh`
 
-启动器是本机 `~/.robot_bridge_env.sh` 的编辑器，不新造状态文件——要改的两样就是
+启动器是本机 `~/.robot_bridge_env.sh` 的编辑器，不新造状态文件——要改的四项就是
 [conventions §1](conventions.md) 的机器拓扑层，权威位置在那里。于是重启保留、
 与手工路径（`run_*.sh`、`push_code.sh auto`）同源。
 
-管理四个键：
+管理六个键：
 
 | 页面项 | 键 | 值 |
 |--------|----|----|
-| 从臂机 | `RB_ROBOT_SSH` | `用户名@IP`（页面填） |
+| 主臂机 | `RB_MASTER_SSH` | `用户名@IP` 或 SSH 别名（页面填） |
+| 从臂机 | `RB_ROBOT_SSH` | `用户名@IP` 或 SSH 别名（页面填） |
+| 调度机 | `RB_SCHEDULER_SSH` | `用户名@IP` 或 SSH 别名（页面填） |
 | 推理服务 | `RB_POLICY_URL` | `ws://IP:PORT`（页面填） |
 | —（不显示） | `RB_ROBOT_URL` | `ws://<从臂IP>:9946`，由从臂机地址生成 |
-| —（不显示） | `RB_MASTER_URL` | `ws://127.0.0.1:9948`，常量 |
+| —（不显示） | `RB_MASTER_URL` | `ws://<主臂IP>:9948`，由主臂机地址生成 |
 
 **启动器把该文件当数据解析**（永不读自己进程的 `RB_*`——那是 systemd 拉起时的
 快照），解析出的值显式作为环境变量传给 `run_*.sh`。远端机器自己的
@@ -71,7 +73,7 @@
 
 写法：
 
-- 只认这四个键，其余行一个字节不动（含注释与空行）；
+- 只认这六个键，其余行一个字节不动（含注释与空行）；
 - 逐键 upsert `export KEY=VALUE`，**只按键名定位，不依赖行位置**——
   `x1pro_master.sh:222-223` 重跑时会把它管理的键移到文件末尾；
 - 原子写（`.tmp` + `replace`），写前留 `.bak`；
@@ -93,14 +95,16 @@
 │ ● 机器人启动器        [刷新状态] [操作界面 ⧉] [模型管理 ⧉]         │
 ├──────────────────────────────────────────────────────────────────────┤
 │  系统未启动                                        [ ▶ 一键启动 ]     │
-│  ○ 主臂    本机                          未启动          [启动][日志] │
+│  ○ 主臂    master-x1pro                  未启动          [启动][日志] │
 │  ○ 从臂    xr@192.168.31.174             未启动          [启动][日志] │
-│  ○ 调度    本机                          未启动          [启动][日志] │
+│  ○ 调度    inference-host                未启动          [启动][日志] │
 │  ◇ 推理    ws://192.168.31.51:8946   ● 可用 · table_clean_…/39999     │
 │                                          （由「模型管理」启动）        │
 ├──────────────────────────────────────────────────────────────────────┤
 │  现场设置                                        [ 保存 ]             │
+│   主臂机       [ master-x1pro         ]  ● 已授权 · 可连通  [测试]    │
 │   从臂机       [ xr@192.168.31.174    ]  ● 已授权 · 可连通  [测试]    │
+│   调度机       [ inference-host       ]  ● 已授权 · 可连通  [测试]    │
 │   推理服务     [ ws://192.168.31.51:8946 ]  ● 可用          [测试]    │
 ├──────────────────────────────────────────────────────────────────────┤
 │  ▸ 高级：变量与命令 · 会话名 · 日志路径 · 启动器日志                  │
@@ -147,8 +151,8 @@
 `ssh-copy-id -i ~/.ssh/id_rb_launcher.pub -o StrictHostKeyChecking=accept-new <target>`，
 用 stdlib `pty` 在 `password:` 提示处写入密码。密码不落盘、不进日志、不进 status。
 
-**本机也要授权自己**（`$(whoami)@127.0.0.1`）——主臂 server 与 scheduler 走同一套
-ssh + tmux 路径（§5.2）。由 `launcher.sh` 部署时自动完成（本机 copy-id 无需密码）。
+目标填本机时也要授权自己（`$(whoami)@127.0.0.1`）；`launcher.sh` 部署时会自动
+完成本机授权。远端三个目标都可在各输入框旁独立测试和授权。
 
 **不管理 `~/.ssh/config`**：目标字符串原样交给 ssh（写别名照样能用）。
 
@@ -211,15 +215,15 @@ launcher/
   static/launcher.html
 ```
 
-运行环境：主臂机的 `RB_PY`，依赖仅 `websockets`/`yaml`。线程 + 锁，不引入 asyncio。
+运行环境：管理机的 `RB_PY`，依赖仅 `websockets`/`yaml`。线程 + 锁，不引入 asyncio。
 
 ### 5.2 服务托管：复用 `run_*.sh` + tmux
 
 | 服务 | 会话 | 启动脚本 | ssh 目标 |
 |------|------|---------|---------|
-| 主臂 | `rb_master` | `run_x1pro_master_server.sh` | `RB_MASTER_SSH` = `$(whoami)@127.0.0.1` |
+| 主臂 | `rb_master` | `run_x1pro_master_server.sh` | `RB_MASTER_SSH`（设置项） |
 | 从臂 | `rb_robot` | `run_x1pro_server.sh` | `RB_ROBOT_SSH`（设置项） |
-| 调度 | `rb_scheduler` | `run_scheduler.sh configs/scheduler/openpi_takeover.yaml` | `RB_SCHEDULER_SSH` = `$(whoami)@127.0.0.1` |
+| 调度 | `rb_scheduler` | `run_scheduler.sh configs/scheduler/openpi_takeover.yaml` | `RB_SCHEDULER_SSH`（设置项） |
 
 **启动器不自己拼服务命令，直接调这三个脚本**（在
 `scripts/remote_server/` 下），把解析出的值作为环境变量传进去
@@ -227,8 +231,8 @@ launcher/
 `RB_ROBOT_URL`、`RB_MASTER_URL`、`RB_CONTROL_PORT=8088`）。服务命令定义只有一份，
 启动器路径与手工路径逐字相同。
 
-**本机两个服务也走 ssh 到自己**，不做"本机直接跑"的分支：三个服务一套代码路径。
-主臂机上 sshd 必然在跑（部署脚本就是 ssh 进去的）。
+三个服务都走各自配置的 SSH 目标；目标相同时状态查询会按机器去重。操作界面的链接
+由 `RB_SCHEDULER_SSH` 解析出的 host 生成，不再假设 scheduler 与 Launcher 同机。
 
 既有脚本要加三处，**未设时行为完全不变**：
 
@@ -381,24 +385,24 @@ SIGINT）、把 episode 打成 tar——是之后才在 `run_robot_server.py` �
 
 ### 7.1 `scripts/deployment/launcher.sh`
 
-与 `x1pro.sh` / `x1pro_master.sh` 同形状：本机执行、ssh 到目标、幂等。
+与 `x1pro.sh` / `x1pro_master.sh` 同形状：本机执行、ssh 到管理机、幂等。
 
 ```bash
-bash scripts/deployment/launcher.sh <master-ssh>              # 装/升级 + 开机自启
-bash scripts/deployment/launcher.sh --check <master-ssh>      # 只体检
-bash scripts/deployment/launcher.sh --force <master-ssh>      # 明知有冲突自启，继续
-bash scripts/deployment/launcher.sh --uninstall <master-ssh>
-bash scripts/deployment/launcher.sh --port 8201 <master-ssh>
+bash scripts/deployment/launcher.sh <launcher-ssh>              # 装/升级 + 开机自启
+bash scripts/deployment/launcher.sh --check <launcher-ssh>      # 只体检
+bash scripts/deployment/launcher.sh --force <launcher-ssh>      # 明知有冲突自启，继续
+bash scripts/deployment/launcher.sh --uninstall <launcher-ssh>
+bash scripts/deployment/launcher.sh --port 8201 <launcher-ssh>
 ```
 
-只装启动器与自启，不装仓库/venv/SDK。前置三项，不满足则报错指向 `x1pro_master.sh`：
+只装启动器与自启，不装仓库/venv/SDK。前置三项：
 
 - 仓库存在；
 - **实际会用的那个 python 可执行**——即 `${RB_PY:-~/Projects/sdk_robot/.venv/bin/python}`，
   与 unit 和 `run_*.sh` 用同一个兜底。查"RB_PY 设没设"是问错了问题：现场有机器
   就没设，靠的正是这个默认值；
-- `~/.robot_bridge_env.sh` 里 **`RB_ROBOT_PORT` == 9948**（两个部署脚本写同名键、
-  值不同——`x1pro.sh` 写 9946、`x1pro_master.sh` 写 9948，只查"存在"分不出跑的是哪个）。
+- `~/.robot_bridge_env.sh` 存在。管理机无需承担主臂或从臂服务，因此不再限制
+  `RB_ROBOT_PORT` 的值。
 
 七步：
 
@@ -425,7 +429,7 @@ export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNT
 **不写 `RB_LAUNCHER_PORT`**（代码默认 8200），只有显式 `--port` 时才写。
 
 `scripts/deployment/rb-launcher.service`（形状与 `rb-policy-manager.service` 逐项
-一致，`RB_PY` 默认值换成主臂机的 sdk_robot venv）：
+一致，`RB_PY` 默认使用 sdk_robot venv）：
 
 ```ini
 [Unit]
@@ -434,8 +438,8 @@ After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/Projects/robot-bridge
-ExecStart=/bin/bash -lc 'exec "${RB_PY:-$HOME/Projects/sdk_robot/.venv/bin/python}" scripts/run_launcher.py --config configs/launcher.yaml'
+WorkingDirectory=%h
+ExecStart=/bin/bash -lc 'cd "${RB_REPO:-$HOME/Projects/robot-bridge}" && exec "${RB_PY:-$HOME/Projects/sdk_robot/.venv/bin/python}" scripts/run_launcher.py --config configs/launcher.yaml'
 Restart=on-failure
 RestartSec=5
 
@@ -542,7 +546,7 @@ WantedBy=default.target
 | 3 | `server.py` 命令面 + 编排 + `probe.py` + 单测 |
 | 4 | `static/launcher.html` |
 | 5 | `scripts/run_launcher.py`、`configs/launcher.yaml`、`rb-launcher.service`、`preflight.py`、`scripts/deployment/launcher.sh`、`x1pro_master.sh` 末尾调用 |
-| 6 | 真机验证；文档：本文拆成 `launcher-ux.md` + `launcher.md` + `reference/launcher-api.md`，`docs/README.md` 补索引；`development.md` 补 `RB_LAUNCHER_PORT`（主臂机，默认 8200）与"主臂机接管场景的日常入口改为启动器页面"（`x1pro_takeover.sh` **保留**作开发者兜底） |
+| 6 | 真机验证；文档：本文拆成 `launcher-ux.md` + `launcher.md` + `reference/launcher-api.md`，`docs/README.md` 补索引；`development.md` 补 `RB_LAUNCHER_PORT`（管理机，默认 8200）与日常入口（`x1pro_takeover.sh` **保留**作开发者兜底） |
 | 7（可选） | 抽 HTTP+WS 底座到 `robot_bridge/utils/webui.py`，三处共用 |
 
 阶段 7 放最后：三份实现都在手上再抽，才不会按想象定签名（conventions §6）。

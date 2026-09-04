@@ -57,6 +57,7 @@ class Launcher:
         self._policy: Dict[str, Any] = {"url": None, "reachable": False,
                                         "model": None, "metadata": {},
                                         "message": "", "checked_at": None}
+        self._scheduler_host: Optional[str] = None
         self._pending_restart = False
         self._flow: Dict[str, Any] = {"running": False, "step": 0,
                                       "steps": list(FLOW_STEPS), "message": "",
@@ -78,6 +79,7 @@ class Launcher:
         settings = self._read_settings()
         self._monitor.poll(force_sessions=True)
         self._sync_policy_settings(settings)
+        self._sync_scheduler_settings(settings)
         with self._lock:
             if all(s["state"] == session_mod.IDLE for s in self._monitor.snapshot()):
                 self._pending_restart = False
@@ -96,11 +98,36 @@ class Launcher:
     def _targets(self) -> Dict[str, Optional[session_mod.Endpoint]]:
         """每个服务所在机器；状态通过这些机器的 SSH 被动读取。"""
         settings = settings_mod.read(self._home)
-        robot_ssh = settings.value("RB_ROBOT_SSH")
-        local = session_mod.Endpoint(ssh=services_mod.local_target())
-        robot = session_mod.Endpoint(ssh=robot_ssh) if robot_ssh else None
-        return {s.name: (robot if s.remote else local)
-                for s in services_mod.SERVICES}
+        return {
+            name: (session_mod.Endpoint(ssh=target) if target else None)
+            for name, target in self._effective_ssh_targets(settings).items()
+        }
+
+    def _effective_ssh_targets(self, settings) -> Dict[str, Optional[str]]:
+        """Configured targets, with localhost fallbacks for old deployments."""
+        local = services_mod.local_target()
+        return {
+            "master": settings.value("RB_MASTER_SSH") or local,
+            "robot": settings.value("RB_ROBOT_SSH"),
+            "scheduler": settings.value("RB_SCHEDULER_SSH") or local,
+        }
+
+    def _sync_scheduler_settings(self, settings) -> None:
+        if settings is None:
+            with self._lock:
+                self._scheduler_host = None
+            return
+        target = self._effective_ssh_targets(settings)["scheduler"]
+        try:
+            host = settings_mod.ssh_host(target) if target else None
+        except settings_mod.SettingsError:
+            host = None
+        # A browser must use the launcher's visible hostname rather than its
+        # own 127.0.0.1 when scheduler uses the backward-compatible local target.
+        if host in ("127.0.0.1", "localhost", "::1"):
+            host = None
+        with self._lock:
+            self._scheduler_host = host
 
     def _sync_policy_settings(self, settings) -> None:
         """同步配置到快照，不为探活连接推理服务。
@@ -162,6 +189,7 @@ class Launcher:
                 "flow": dict(self._flow),
                 "pending_restart": self._pending_restart,
                 "control_port": services_mod.CONTROL_PORT,
+                "scheduler_host": self._scheduler_host,
                 "now": time.time(),
                 # 服务的 since 用的是单调时钟，页面算时长要跟它同源
                 "now_mono": self._clock(),
@@ -215,15 +243,21 @@ class Launcher:
 
     def handle_save_settings(self, request: Dict[str, Any]) -> Dict[str, Any]:
         values = request.get("values") or {}
+        current = settings_mod.read(self._home)
+        effective = self._effective_ssh_targets(current)
+        master_ssh = values.get("master_ssh") or effective["master"]
         robot_ssh = values.get("robot_ssh")
+        scheduler_ssh = values.get("scheduler_ssh") or effective["scheduler"]
         policy_url = values.get("policy_url")
-        if not robot_ssh or not policy_url:
-            raise ValueError("从臂机地址与推理服务地址都要填")
-        settings_mod.write(settings_mod.derive(robot_ssh, policy_url), self._home)
+        if not master_ssh or not robot_ssh or not scheduler_ssh or not policy_url:
+            raise ValueError("主臂机、从臂机、调度机与推理服务地址都要填")
+        settings_mod.write(settings_mod.derive(
+            master_ssh, robot_ssh, scheduler_ssh, policy_url,
+        ), self._home)
         live = [s for s in self._monitor.snapshot() if s["state"] != session_mod.IDLE]
         with self._lock:
             self._pending_restart = bool(live)
-            self._ssh_probe.pop("robot", None)
+            self._ssh_probe.clear()
         self.poll()
         return {"status": "ok", "pending_restart": bool(live)}
 
@@ -331,15 +365,16 @@ class Launcher:
 
     def _ssh_target(self, request: Dict[str, Any]) -> str:
         name = request.get("name", "robot")
-        if name != "robot":
-            raise ValueError("只有从臂机需要授权（主臂与调度在本机）")
+        if name not in ("master", "robot", "scheduler"):
+            raise ValueError(f"没有这个 SSH 目标：{name}")
+        labels = {"master": "主臂机", "robot": "从臂机", "scheduler": "调度机"}
         target = request.get("target")
         if target:
-            return settings_mod.validate_robot_ssh(target)
+            return settings_mod.validate_ssh_target(target, labels[name])
         settings = settings_mod.read(self._home)
-        saved = settings.value("RB_ROBOT_SSH")
+        saved = self._effective_ssh_targets(settings)[name]
         if not saved:
-            raise ValueError("还没设置从臂机地址")
+            raise ValueError(f"还没设置{labels[name]}地址")
         return saved
 
     def _launch_env(self) -> Dict[str, str]:
@@ -352,8 +387,14 @@ class Launcher:
         except settings_mod.SettingsError:
             return {}
         out: Dict[str, Any] = {}
+        effective = self._effective_ssh_targets(settings)
         for key, entry in settings.entries.items():
-            out[key] = {"value": entry.value, "editable": entry.editable,
+            value = entry.value
+            if value is None and key == "RB_MASTER_SSH":
+                value = effective["master"]
+            elif value is None and key == "RB_SCHEDULER_SSH":
+                value = effective["scheduler"]
+            out[key] = {"value": value, "editable": entry.editable,
                         "reason": entry.reason, "lines": entry.lines}
         out["readonly"] = dict(settings.others)
         out["path"] = str(settings.path)
