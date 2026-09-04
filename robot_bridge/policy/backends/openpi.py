@@ -21,6 +21,60 @@ from robot_bridge.policy.backends.base import PolicyBackend
 logger = logging.getLogger(__name__)
 
 
+def _parse_prompt_catalogs(value: Any) -> Dict[str, list[str]]:
+    """Validate deployment fallbacks keyed by LeRobot dataset repo_id."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("prompt_catalogs must be a mapping of repo_id to prompt lists")
+    catalogs: Dict[str, list[str]] = {}
+    for raw_repo_id, raw_prompts in value.items():
+        if not isinstance(raw_repo_id, str) or not raw_repo_id.strip():
+            raise ValueError("prompt_catalogs repo_id keys must be non-empty strings")
+        if not isinstance(raw_prompts, list) or not raw_prompts:
+            raise ValueError(f"prompt_catalogs[{raw_repo_id!r}] must be a non-empty list")
+        prompts = []
+        for prompt in raw_prompts:
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise ValueError(
+                    f"prompt_catalogs[{raw_repo_id!r}] must contain non-empty strings"
+                )
+            if prompt in prompts:
+                raise ValueError(f"prompt_catalogs[{raw_repo_id!r}] contains duplicates")
+            prompts.append(prompt)
+        catalogs[raw_repo_id.strip()] = prompts
+    return catalogs
+
+
+def _prompts_from_datasets(
+    datasets: list[Dict[str, Any]], catalogs: Dict[str, list[str]]
+) -> list[str]:
+    """Resolve prompts from checkpoint metadata, then deployment fallbacks."""
+    prompts: list[str] = []
+
+    def append(prompt: Any) -> None:
+        if isinstance(prompt, str) and prompt and prompt not in prompts:
+            prompts.append(prompt)
+
+    # New checkpoints snapshot LeRobot's ordered task list directly.  Older
+    # phase-annotated checkpoints only carry prompts on key-state episodes.
+    for dataset in datasets:
+        for prompt in dataset.get("tasks") or []:
+            append(prompt)
+        for episode in (dataset.get("key_state") or {}).get("episodes") or []:
+            append(episode.get("prompt"))
+    if prompts:
+        return prompts
+
+    # Checkpoints written before task-list capture need a deployment-side
+    # catalog.  Match by repo_id so switching models cannot leak prompts from
+    # one task family into another.
+    for dataset in datasets:
+        for prompt in catalogs.get(dataset.get("repo_id"), []):
+            append(prompt)
+    return prompts
+
+
 class OpenPiBackend(PolicyBackend):
     """Loads an openpi policy checkpoint and calls ``policy.infer()`` directly.
 
@@ -33,6 +87,9 @@ class OpenPiBackend(PolicyBackend):
             checkpoints without dataset metadata.  Ignored (with a
             warning) when it conflicts with the checkpoint metadata.
         default_prompt: Optional default prompt string.
+        prompt_catalogs: Optional mapping from dataset repo_id to the exact
+            ordered training prompts.  Used only when checkpoint metadata
+            predates direct task-list capture.
         attention_maps: Optional JAX attention-map configuration.  When
             enabled, ``layer`` and ``head`` select the transformer layer/head
             whose action-to-image attention is returned by a patched openpi.
@@ -42,6 +99,7 @@ class OpenPiBackend(PolicyBackend):
         policy_dir = config["policy_dir"]
         policy_config = config.get("policy_config")
         default_prompt = config.get("default_prompt")
+        self._prompt_catalogs = _parse_prompt_catalogs(config.get("prompt_catalogs"))
         # Manual fallback for legacy checkpoints whose metadata lacks
         # the training fps (no datasets.json).
         self._policy_hz_override = config.get("policy_hz")
@@ -222,18 +280,12 @@ class OpenPiBackend(PolicyBackend):
                 meta["image_resolutions"] = resolutions
             key_state = datasets[0].get("key_state")
             if key_state is not None:
-                # Distinct training prompts in first-appearance order —
-                # the scheduler's 0-9 prompt selection indexes this list.
-                prompts = []
-                for ep in key_state.get("episodes") or []:
-                    prompt = ep.get("prompt")
-                    if prompt and prompt not in prompts:
-                        prompts.append(prompt)
-                if prompts:
-                    meta["prompts"] = prompts
                 # Drop the bulky per-episode list — schedulers/controllers
                 # resolve episodes from raw annotations instead.
                 meta["key_state"] = {k: v for k, v in key_state.items() if k != "episodes"}
+            prompts = _prompts_from_datasets(datasets, self._prompt_catalogs)
+            if prompts:
+                meta["prompts"] = prompts
         if self._policy_hz_override is not None:
             override = float(self._policy_hz_override)
             if "policy_hz" not in meta:

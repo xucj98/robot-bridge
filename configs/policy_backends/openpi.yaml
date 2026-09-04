@@ -6,6 +6,31 @@ params:
   policy_hz: 20.0
   # policy_config: training config name, only for legacy checkpoints
   default_prompt: ""
+  attention_maps:
+    enabled: true
+    layer: 12
+    head: 3
+  # Checkpoints produced before LeRobot task-list capture don't contain the
+  # prompt strings in metadata. Match fallbacks by dataset repo_id so changing
+  # the deployed checkpoint also changes the Scheduler prompt list.
+  prompt_catalogs:
+    cook_noodles_x1pro_multitask_sm2sm_15hz:
+      - "Place the noodles into the pot."
+      - "Sprinkle the chili seasoning into the bowl."
+      - "Sprinkle the chopped green onions into the bowl."
+      - "Sprinkle salt into the bowl."
+      - "Transfer the noodles from the pot to the bowl."
+    sushi_x1pro_multitask_sm2sm_15hz:
+      - "Place the eel sushi on the plate in the center."
+      - "Place the fish roe gunkan sushi on the plate in the center."
+      - "Place the Japanese omelet sushi on the plate in the center."
+      - "Place the mackerel sushi on the plate in the center."
+      - "Place the Sakhalin surf clam sushi on the plate in the center."
+      - "Place the salmon sushi on the plate in the center."
+      - "Place the scallop sushi on the plate in the center."
+      - "Place the shrimp sushi on the plate in the center."
+      - "Place the squid sushi on the plate in the center."
+      - "Place the tuna sushi on the plate in the center."
 env_map:
   params.policy_config: RB_OPENPI_POLICY_CONFIG
   params.policy_dir: RB_OPENPI_POLICY_DIR
