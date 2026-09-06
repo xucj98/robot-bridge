@@ -250,6 +250,29 @@ class RobotControllerBase:
             applied["control_hz"] = self.control_hz
         return {"status": "ok", "applied": applied}
 
+    def handle_capabilities(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Report optional wire features without invoking a mutating command."""
+        return {
+            "status": "ok",
+            "capabilities": {
+                "robot_pose": (
+                    self.supports("get_robot_pose")
+                    and self.supports("set_robot_pose")
+                ),
+            },
+        }
+
+    def handle_get_robot_pose(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        return {"status": "ok", "pose": self.get_robot_pose()}
+
+    def handle_set_robot_pose(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        pose = self.set_robot_pose(
+            lift=request.get("lift"),
+            head_yaw=request.get("head_yaw"),
+            head_pitch=request.get("head_pitch"),
+        )
+        return {"status": "ok", "pose": pose}
+
     def get_obs(
         self,
         slave_state_ts: Optional[List[float]] = None,
@@ -325,6 +348,14 @@ class RobotControllerBase:
         provenance of every frame.  Controllers that do not record
         ignore it; the default is a no-op.
         """
+
+    def get_robot_pose(self) -> Dict[str, float]:
+        """Read optional whole-robot posture controls (lift/head)."""
+        raise NotImplementedError("This controller does not support robot pose control")
+
+    def set_robot_pose(self, lift, head_yaw, head_pitch) -> Dict[str, float]:
+        """Set optional whole-robot posture controls (lift/head)."""
+        raise NotImplementedError("This controller does not support robot pose control")
 
     def start_recording(self, episode_name=None, record_dir=None, prompt=None) -> str:
         """Start recording a new episode.  Returns the episode directory path.

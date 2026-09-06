@@ -65,7 +65,11 @@ class ControlServer:
             actions = self._scheduler.control_actions()
             if name not in actions:
                 return {"status": "error", "message": f"unknown action: {name}"}
-            actions[name](request.get("args") or {})
+            result = actions[name](request.get("args") or {})
+            if isinstance(result, dict):
+                if "status" in result:
+                    return result
+                return {"status": "ok", **result}
             return {"status": "ok"}
 
         if cmd == "get_log":

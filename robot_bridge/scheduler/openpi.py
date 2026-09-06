@@ -641,7 +641,12 @@ class OpenPiScheduler(SchedulerBase):
             actions["toggle_attention_video_recording"] = (
                 lambda args: self._toggle_attention_video_recording()
             )
-        if self._lift_head_pose is not None:
+        # Keep the legacy configured action for older robot servers.  New X1Pro
+        # servers expose the generic capability through SchedulerBase instead.
+        if (
+            self._lift_head_pose is not None
+            and not self._robot_capabilities.get("robot_pose")
+        ):
             actions["set_lift_head_pose"] = self._set_lift_head_pose
         if self._has_phase:
             actions["set_phase"] = lambda args: self._set_phase(int(args["phase"]))

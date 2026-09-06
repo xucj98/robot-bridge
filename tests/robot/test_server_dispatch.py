@@ -74,6 +74,16 @@ def test_unsupported_capability_reports_error(robot_client):
     assert resp["status"] == "error"
     assert "recording" in resp["message"]
 
+    for cmd in ("get_robot_pose", "set_robot_pose"):
+        resp = robot_client.call({"cmd": cmd})
+        assert resp["status"] == "error"
+        assert "pose control" in resp["message"]
+
+
+def test_capabilities_hide_unsupported_robot_pose(robot_client):
+    resp = robot_client.call({"cmd": "capabilities"})
+    assert resp == {"status": "ok", "capabilities": {"robot_pose": False}}
+
 
 def test_unknown_get_obs_param_fails_loudly(robot_client):
     resp = robot_client.call({"cmd": "get_obs", "slave_state_ts": [0.0], "phase_ts": [0.0]})

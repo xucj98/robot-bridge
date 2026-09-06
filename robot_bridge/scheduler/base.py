@@ -127,6 +127,7 @@ class SchedulerBase:
         )
 
         self._policy_meta = self._fetch_policy_metadata()
+        self._robot_capabilities = self._fetch_robot_capabilities()
 
         self.init_state()
 
@@ -148,6 +149,20 @@ class SchedulerBase:
         if meta:
             logger.info("Policy metadata: %s", meta)
         return meta
+
+    def _fetch_robot_capabilities(self) -> Dict[str, Any]:
+        """Discover optional robot controls; older servers safely expose none."""
+        try:
+            resp = self._robot_client.call({"cmd": "capabilities"})
+        except Exception as e:
+            logger.warning("robot capabilities query failed: %s", e)
+            return {}
+        if resp.get("status") != "ok":
+            logger.info("robot capabilities unavailable: %s", resp)
+            return {}
+        capabilities = dict(resp.get("capabilities") or {})
+        logger.info("Robot capabilities: %s", capabilities)
+        return capabilities
 
     def resolve_param(self, name: str, config_value):
         """Resolve a model-structure parameter: CLI override > metadata > yaml.
@@ -291,6 +306,7 @@ class SchedulerBase:
             "person": self._person,
             "model_name": self._model_name(),
             "actions": sorted(self.control_actions().keys()),
+            "robot_capabilities": dict(self._robot_capabilities),
         }
 
     def control_actions(self) -> Dict[str, Any]:
@@ -300,10 +316,43 @@ class SchedulerBase:
         must be the same methods the keyboard shortcuts call, so both
         interfaces drive one code path.  Extend in subclass.
         """
-        return {
+        actions = {
             "toggle_recording": lambda args: self._toggle_recording(),
             "set_person": lambda args: self._set_person(str(args.get("person", ""))),
         }
+        if self._robot_capabilities.get("robot_pose"):
+            actions.update({
+                "get_robot_pose": lambda args: self._get_robot_pose(),
+                "set_robot_pose": lambda args: self._set_robot_pose(args),
+            })
+        return actions
+
+    def _pose_control_safe(self) -> None:
+        """Reject posture changes while an action source can still command arms."""
+        status = self.get_status()
+        if status.get("modes") is not None:
+            if status.get("mode") != "idle" or status.get("pending_mode") is not None:
+                raise RuntimeError("请先切换到“空闲”并等待模式切换完成")
+        elif status.get("single_step") is not True:
+            raise RuntimeError("请先开启单步模式，使动作执行暂停")
+
+    def _get_robot_pose(self) -> Dict[str, Any]:
+        resp = self._robot_client.call({"cmd": "get_robot_pose"})
+        if resp.get("status") != "ok":
+            raise RuntimeError(str(resp.get("message", resp)))
+        return resp
+
+    def _set_robot_pose(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        self._pose_control_safe()
+        resp = self._robot_client.call({
+            "cmd": "set_robot_pose",
+            "lift": args.get("lift"),
+            "head_yaw": args.get("head_yaw"),
+            "head_pitch": args.get("head_pitch"),
+        })
+        if resp.get("status") != "ok":
+            raise RuntimeError(str(resp.get("message", resp)))
+        return resp
 
     def _set_person(self, person: str):
         self._person = _sanitize_name_part(person)[:64]

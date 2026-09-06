@@ -198,6 +198,22 @@ bag record --topics` 需要 topic 在录制开始时已存在；第一次切换�
 值），初值 `unknown`。纯遥测：失败只 log，不影响控制。不录制的 controller
 忽略该命令。
 
+### `capabilities` / `get_robot_pose` / `set_robot_pose` — 可选整机姿态控制
+
+`{"cmd": "capabilities"}` 返回 controller 实际实现的可选能力。X1Pro 从臂会
+声明 `{"robot_pose": true}`；旧 server 或其他 controller 不声明时，Scheduler
+不会显示通用姿态入口。
+
+```python
+{"cmd": "get_robot_pose"}
+{"cmd": "set_robot_pose", "lift": 0.4, "head_yaw": 0.0, "head_pitch": 0.3}
+```
+
+单位分别为米和弧度，范围为 lift `0.00～0.78 m`、yaw `-1.20～1.20 rad`、
+pitch `-0.06～0.90 rad`。下发会先清空未执行动作；腰高调整期间临时切换到底层
+关节位置模式，结束或异常时都会恢复末端位姿模式。旧命令
+`set_lift_head_pose` 继续保留为兼容别名。
+
 ### `homing` — 回零位（任务复位）
 
 **请求**：`{"cmd": "homing"}`　　**响应**：`{"status": "ok"}`

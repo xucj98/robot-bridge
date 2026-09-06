@@ -424,6 +424,10 @@ def test_control_serves_operator_page(control_stack):
     assert 'id="head-pitch"' in body
     assert 'id="head-yaw"' in body
     assert "set_lift_head_pose" in body
+    assert 'id="pose-lift"' in body
+    assert 'id="pose-pitch"' in body
+    assert 'id="pose-yaw"' in body
+    assert "set_robot_pose" in body
 
     with pytest.raises(urllib.error.HTTPError) as exc_info:
         urllib.request.urlopen(f"http://127.0.0.1:{PORT + 2}/nope", timeout=5)

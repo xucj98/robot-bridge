@@ -36,7 +36,7 @@ http://<scheduler-host>:8088/
 | Prompt | 模型带 prompts | 任务指令列表选择 |
 | 执行控制 | openpi scheduler | latency_step 加减、单步模式、下一步 |
 | Gripper 映射 | openpi_takeover | teleop 夹爪映射 a/b 输入（停止输入 800ms 或 Enter/失焦自动应用） |
-| Lift / 头部姿态 | scheduler 配置了 `lift_head_pose` | 三个输入框设置 lift（m）、pitch/yaw（rad），点击独立“下发姿态”按钮发送；不触发 homing，不重置 scheduler 状态 |
+| Lift / 头部姿态 | robot server 声明 `robot_pose` 能力；旧 server 则要求 scheduler 配置 `lift_head_pose` | 三个输入框设置 lift（m）、pitch/yaw（rad），点击独立“下发姿态”按钮发送；不触发 homing。takeover 必须处于 idle，普通 openpi 必须处于单步暂停 |
 | Action Attention | policy metadata 中启用了 `attention_maps` | 显示三路相机各自的 `RGB 60% + JET 40%` 叠加图，图内标注相机；首次推理完成后出现，独立每 1s 更新 |
 | Attention 录像 | policy metadata 中启用了 `attention_maps` | 独立按钮开始/停止；每个推理 chunk 只写一帧，不由定时器补帧或重复帧，三路叠加图横向拼成视频帧，输出固定为 5 FPS |
 | 调试 | 总是 | scheduler / policy / robot / master 四路日志查看 |
@@ -112,6 +112,8 @@ policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理�
 | `toggle_single_step` / `step` | — | openpi scheduler |
 | `toggle_attention_video_recording` | — | 启用了 Attention 的 openpi scheduler；独立开始/停止本机叠加视频录像 |
 | `set_gripper_map` | `{"scale": a, "offset": b}` | openpi_takeover（teleop 夹爪映射 `slave = a × master + b`，master 上报原始 0-1 行程，映射在 relay 转发时应用；默认 a=4.5, b=0） |
+| `get_robot_pose` | — | robot server 声明 `robot_pose` 能力；读取实际 lift/yaw/pitch |
+| `set_robot_pose` | `{"lift": m, "head_yaw": rad, "head_pitch": rad}` | 同上；只允许 idle 或单步暂停状态，不触发 homing |
 | `set_lift_head_pose` | `{"lift_position_m": m, "head_pitch_rad": rad, "head_yaw_rad": rad}` | 配置了 `lift_head_pose` 的 openpi scheduler；独立下发，不改变 homing/phase/动作队列/单步状态 |
 
 `status` 返回的 `actions` 字段是当前 scheduler 注册的动作名列表，UI 据此
