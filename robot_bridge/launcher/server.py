@@ -179,6 +179,16 @@ class Launcher:
     # ------------------------------------------------------------------
     def handle_status(self, request: Dict[str, Any]) -> Dict[str, Any]:
         services = self._monitor.snapshot()
+        # A single-service start checks readiness once immediately after
+        # creating its tmux session. The TCP listener commonly appears a
+        # fraction of a second later. Keep advancing only transitional states
+        # while the page polls; stable snapshots create no background SSH.
+        if any(
+            service["state"] in (session_mod.STARTING, session_mod.STOPPING)
+            for service in services
+        ):
+            self._monitor.poll()
+            services = self._monitor.snapshot()
         with self._lock:
             state = {
                 "services": services,

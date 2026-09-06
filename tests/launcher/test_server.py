@@ -426,6 +426,14 @@ def test_status_is_cached_and_refresh_is_explicit(launcher, monitor):
     assert monitor.calls == [("poll", True)]
 
 
+def test_status_advances_transitional_services(launcher, monitor):
+    launcher.start()
+    monitor.calls.clear()
+    monitor.states["robot"] = "starting"
+    launcher.handle({"cmd": "status"})
+    assert monitor.calls == [("poll", False)]
+
+
 # ----------------------------------------------------------------------
 # 日志
 # ----------------------------------------------------------------------

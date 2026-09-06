@@ -186,7 +186,8 @@ class SessionMonitor:
 
     动作（启动/停止/重启/关闭）都在一把锁里串行化，并且在动作前后立刻刷新状态，
     所以页面不会看到"点了没反应"的窗口。每轮刷新按机器用一次 SSH 同时读取
-    tmux 会话与内核监听表；启动完成后 Launcher 不再后台轮询。
+    tmux 会话与内核监听表；``starting``/``stopping`` 期间页面 status 会继续推动
+    检查，进入稳定状态后 Launcher 不再轮询。
     """
 
     def __init__(self, repo_root, targets: Callable[[], Dict[str, "Endpoint"]],
