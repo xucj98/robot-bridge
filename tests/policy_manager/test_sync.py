@@ -8,7 +8,6 @@ from robot_bridge.policy_manager.backends import BackendSpec
 from robot_bridge.policy_manager.sources import TrainSource
 from robot_bridge.policy_manager.store import LocalStore
 from robot_bridge.policy_manager.sync import SyncJob, SyncManager
-
 from tests.policy_manager.conftest import make_step
 
 
@@ -103,6 +102,29 @@ def test_resync_complete_model_is_idempotent(spec, source):
         job = sm.submit(spec, source, "g1/run_a/20000", size=None)
         wait_state(job, ("done", "failed"))
         assert job.state == "done", job.error
+
+
+def test_metadata_only_refresh_does_not_touch_weights(spec, source):
+    sm = SyncManager(max_concurrent=2)
+    full = sm.submit(spec, source, "g1/run_a/10000", size=8192)
+    wait_state(full, ("done", "failed"))
+    assert full.state == "done", full.error
+
+    store = LocalStore(spec)
+    dst = store.step_dir("local", "g1/run_a/10000")
+    weights = dst / "params" / "weights.bin"
+    before = weights.stat().st_mtime_ns
+    remote_metadata = source.root + "/g1/run_a/10000/metadata/deployment.json"
+    from pathlib import Path
+    Path(remote_metadata).write_text('{"schema_version": 1, "model": {}, "data": {}}')
+
+    refresh = sm.submit_metadata(spec, source, "g1/run_a/10000")
+    wait_state(refresh, ("done", "failed"))
+    assert refresh.state == "done", refresh.error
+    assert refresh.kind == "metadata"
+    assert (dst / "metadata" / "deployment.json").exists()
+    assert weights.stat().st_mtime_ns == before
+    assert store.read_sidecar(dst) is not None
 
 
 def test_progress_parsing():

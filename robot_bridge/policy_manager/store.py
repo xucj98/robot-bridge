@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from robot_bridge.policy.deployment_metadata import load_manifest, summary
 from robot_bridge.policy_manager.backends import (
     SIDECAR_SUFFIX,
     BackendSpec,
@@ -33,6 +34,8 @@ class LocalModel:
     synced_at: Optional[float]
     complete: bool
     legacy: bool
+    deployment: Optional[Dict[str, Any]] = None
+    metadata_error: Optional[str] = None
 
     @property
     def path(self) -> str:
@@ -44,6 +47,8 @@ class LocalModel:
             "step": self.step, "path": self.path, "size": self.size,
             "synced_at": self.synced_at, "complete": self.complete,
             "legacy": self.legacy,
+            "deployment": self.deployment,
+            "metadata_error": self.metadata_error,
         }
 
 
@@ -91,6 +96,14 @@ class LocalStore:
         except (json.JSONDecodeError, OSError):
             return None  # corrupt sidecar = incomplete, resync to fix
 
+    def inspect_deployment(self, step_dir: Path) -> tuple[Optional[Dict[str, Any]], Optional[str]]:
+        """Return the lightweight card summary and any contract error."""
+        try:
+            manifest = load_manifest(step_dir)
+            return (summary(manifest), None) if manifest is not None else (None, None)
+        except (TypeError, ValueError) as exc:
+            return None, str(exc)
+
     # ------------------------------------------------------------------
     # Scan / delete / disk
     # ------------------------------------------------------------------
@@ -105,6 +118,7 @@ class LocalStore:
                 if not (step_dir.is_dir() and step_dir.name.isdigit()):
                     continue
                 meta = self.read_sidecar(step_dir)
+                deployment, metadata_error = self.inspect_deployment(step_dir)
                 group, run = step_dir.parts[-3], step_dir.parts[-2]
                 models.append(LocalModel(
                     host=host_dir.name, group=group, run=run, step=step_dir.name,
@@ -112,6 +126,8 @@ class LocalStore:
                     synced_at=meta.get("completed_at") if meta else None,
                     complete=meta is not None,
                     legacy=is_legacy_step_dir(step_dir),
+                    deployment=deployment,
+                    metadata_error=metadata_error,
                 ))
         return models
 

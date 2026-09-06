@@ -65,6 +65,7 @@ from typing import Any, Dict
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
+from robot_bridge.policy.deployment_metadata import mode_requires_phase, normalize_phase
 from robot_bridge.scheduler.base import SchedulerBase
 from robot_bridge.utils.keyboard import KeyboardListener
 
@@ -236,13 +237,27 @@ class OpenPiScheduler(SchedulerBase):
         self._slave_dim = self._policy_meta.get("slave_state_dim", 14)
         self._state_width = self._policy_meta.get("model_action_dim", 32)
 
-        key_state = self._policy_meta.get("key_state")
-        self._has_phase = key_state is not None
+        phase = self._policy_meta.get("phase")
+        if phase is None and self._policy_meta.get("key_state") is not None:
+            phase = normalize_phase(self._policy_meta["key_state"])
+        self._has_phase = phase is not None
+        mode = self._policy_meta.get("mode")
+        if mode_requires_phase(mode) and not self._has_phase:
+            raise ValueError(
+                f"Checkpoint mode {mode!r} requires phase metadata; refusing to "
+                "run with an implicit zero phase. Refresh or backfill the checkpoint metadata."
+            )
         if self._has_phase:
-            self._phase_col = int(key_state["phase_dim_index"])
-            self._master_end = int(key_state.get("base_sm2sm_dim", 2 * self._slave_dim))
-            self._phase_labels = key_state.get("phase_labels") or {}
+            phase = normalize_phase(phase)
+            self._phase_input_col = int(phase["input_dim_index"])
+            self._phase_output_col = int(phase["output_dim_index"])
+            self._phase_col = self._phase_input_col  # compatibility for extensions
+            self._master_end = int(phase.get("base_sm2sm_dim", 2 * self._slave_dim))
+            self._phase_labels = phase.get("labels") or {}
+            self._initial_phase = float(phase.get("initial_value", self._initial_phase))
         else:
+            self._phase_input_col = None
+            self._phase_output_col = None
             self._phase_col = None
             self._master_end = 2 * self._slave_dim
             self._phase_labels = {}
@@ -765,7 +780,7 @@ class OpenPiScheduler(SchedulerBase):
 
         if self._has_phase:
             # One phase for the whole window.
-            state[:, self._phase_col] = self._phase
+            state[:, self._phase_input_col] = self._phase
             self._log_phase_transition(self._phase)
 
         images = robot_obs["images"]
@@ -1184,7 +1199,7 @@ class OpenPiScheduler(SchedulerBase):
         # touches the phase.  While locked, the manual value stays.
         if self._has_phase and not self._phase_locked:
             cur_at_next_obs = max(end - self._iter_latency - 1, start)
-            self._phase = float(actions[cur_at_next_obs, self._phase_col])
+            self._phase = float(actions[cur_at_next_obs, self._phase_output_col])
 
         self._auto_starting = False
 

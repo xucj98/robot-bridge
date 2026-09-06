@@ -395,6 +395,8 @@ function instCard(i) {
     if (m.policy_hz) meta.push(`${m.policy_hz}Hz`);
     if (m.action_horizon) meta.push(`horizon ${m.action_horizon}`);
     if (m.prompts) meta.push(`prompts ×${m.prompts.length}`);
+    if (m.phase) meta.push(`phase${Object.keys(m.phase.labels || {}).length
+      ? ` ×${Object.keys(m.phase.labels).length}` : ""}`);
   }
   const url = `ws://${location.hostname}:${i.port}`;
   const live = i.state === "running" || i.state === "starting";
@@ -595,6 +597,7 @@ function renderJobs() {
       return `<div class="job ${j.state}">
         <div class="path">${j.state === "running" ? "⬇" : j.state === "queued" ? "⏸" : ""}
           ${esc(j.host)}/${esc(j.path)}
+          ${j.kind === "metadata" ? '<span class="tag">仅元数据</span>' : ""}
           ${j.state === "queued" ? '<span class="tag">排队中（并发上限）</span>' : ""}</div>
         <div class="stats">
           <div class="bar"><div style="width:${j.state === "done" ? 100 : pct}%"></div></div>
@@ -671,11 +674,22 @@ function localStepRow(m) {
       inst && inst.gpu !== null && inst.gpu !== "" ? " GPU" + esc(inst.gpu) : ""}</span>`);
   }
   if (m.legacy) badges.push('<span class="tag warn">legacy</span>');
+  if (m.deployment) {
+    const d = m.deployment;
+    if (d.family) badges.push(`<span class="tag">${esc(d.family)}</span>`);
+    if (d.mode) badges.push(`<span class="tag">${esc(d.mode)}</span>`);
+    if (d.policy_hz) badges.push(`<span class="tag">${esc(d.policy_hz)}Hz</span>`);
+    if (d.action_horizon) badges.push(`<span class="tag">horizon ${esc(d.action_horizon)}</span>`);
+    if (d.prompt_count) badges.push(`<span class="tag">prompts ×${esc(d.prompt_count)}</span>`);
+    if (d.has_phase) badges.push(`<span class="tag ok">phase${d.phase_count ? ` ×${esc(d.phase_count)}` : ""}</span>`);
+  }
+  if (m.metadata_error) badges.push(`<span class="tag danger" title="${att(m.metadata_error)}">元数据错误</span>`);
   if (m.syncing) badges.push('<span class="tag">同步中</span>');
   else if (!m.complete) badges.push('<span class="tag danger">不完整</span>');
   const deployed = (m.instances || []).length > 0;
-  const canDeploy = m.complete && !m.syncing;
+  const canDeploy = m.complete && !m.syncing && !m.metadata_error;
   const canDelete = !deployed && !m.syncing;
+  const canRefresh = m.complete && !deployed && !m.syncing;
   return `<div class="step-row${deployed ? " active" : ""}${
       !m.complete && !m.syncing ? " dimmed" : ""}">
     <span class="name">${esc(m.step)}</span>
@@ -683,9 +697,13 @@ function localStepRow(m) {
     <span class="info">${m.synced_at ? "已同步 " + fmtDate(m.synced_at) : ""}</span>
     ${badges.join("")}
     <span class="grow"></span>
+    ${canRefresh ? `<button class="small" onclick="refreshMetadata(${arg})">刷新元数据</button>` : ""}
     ${canDeploy ? `<button class="small primary" onclick="openDeploy(${arg},${m.legacy})">部署</button>` : ""}
     ${canDelete ? `<button class="small danger" onclick="deleteModel(${arg},${m.size ?? "null"})">删除</button>` : ""}
   </div>`;
+}
+function refreshMetadata(backend, host, path) {
+  cmd({cmd: "refresh_metadata", backend, host, path}, "元数据刷新已开始");
 }
 function deleteModel(backend, host, path, size) {
   if (!confirm(`删除本地模型\n  ${host}/${path}\n${size ? "将释放 " + fmtBytes(size) + "。" : ""}此操作不可恢复。`))

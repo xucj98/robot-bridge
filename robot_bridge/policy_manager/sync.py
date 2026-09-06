@@ -43,6 +43,7 @@ class SyncJob:
     host: str
     path: str                       # <group>/<run>/<step>
     size: Optional[int]             # from the submission-time du
+    kind: str = "checkpoint"       # checkpoint | metadata
     state: str = "queued"
     progress: float = 0.0
     rate_bps: float = 0.0
@@ -55,6 +56,7 @@ class SyncJob:
         return {
             "id": self.id, "backend": self.backend, "host": self.host,
             "path": self.path, "size": self.size, "state": self.state,
+            "kind": self.kind,
             "progress": self.progress, "rate_bps": self.rate_bps,
             "eta_s": self.eta_s, "error": self.error,
             "created_at": self.created_at, "finished_at": self.finished_at,
@@ -90,6 +92,31 @@ class SyncManager:
         threading.Thread(
             target=self._worker, args=(job, spec, source, store, dst),
             name=f"sync-{job.id}", daemon=True,
+        ).start()
+        return job
+
+    def submit_metadata(self, spec: BackendSpec, source: TrainSource, path: str) -> SyncJob:
+        """Refresh only ``metadata/`` for an already complete local model."""
+        store = LocalStore(spec)
+        dst = store.step_dir(source.alias, path)
+        with self._lock:
+            if self._active_on(spec.name, source.alias, path):
+                raise ValueError(f"already syncing: {source.alias}/{path}")
+            job = SyncJob(
+                id=self._next_id,
+                backend=spec.name,
+                host=source.alias,
+                path=path,
+                size=None,
+                kind="metadata",
+            )
+            self._next_id += 1
+            self._jobs.append(job)
+        threading.Thread(
+            target=self._worker,
+            args=(job, spec, source, store, dst),
+            name=f"metadata-sync-{job.id}",
+            daemon=True,
         ).start()
         return job
 
@@ -210,13 +237,26 @@ class SyncManager:
                         "--no-inc-recursive"]
                 if self._bwlimit_kbps:
                     argv += [f"--bwlimit={self._bwlimit_kbps}"]
-                rc = self._rsync(job, argv + [self._src(source, job.path) + "/",
-                                              str(dst) + "/"], parse_progress=True)
+                if job.kind == "metadata":
+                    (dst / "metadata").mkdir(parents=True, exist_ok=True)
+                    src = self._src(source, job.path + "/metadata") + "/"
+                    target = str(dst / "metadata") + "/"
+                    rc = self._rsync(job, argv + [src, target], parse_progress=False)
+                else:
+                    rc = self._rsync(
+                        job,
+                        argv + [self._src(source, job.path) + "/", str(dst) + "/"],
+                        parse_progress=True,
+                    )
                 if job.id in self._cancelled:
                     job.state = "cancelled"
                 elif rc == 0:
-                    store.write_sidecar(dst, source=f"{source.alias}:{source.root}",
-                                        nbytes=job.size)
+                    if job.kind == "checkpoint":
+                        store.write_sidecar(
+                            dst,
+                            source=f"{source.alias}:{source.root}",
+                            nbytes=job.size,
+                        )
                     job.progress, job.eta_s, job.state = 1.0, 0.0, "done"
                 else:
                     job.state = "failed"

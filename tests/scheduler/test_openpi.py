@@ -41,6 +41,15 @@ KEY_STATE = {
     "phase_labels": {"0": "a", "1": "b"},
 }
 
+PHASE = {
+    "type": "autoregressive_scalar",
+    "input_dim_index": 28,
+    "output_dim_index": 28,
+    "base_sm2sm_dim": 28,
+    "initial_value": 0,
+    "labels": {"0": "a", "1": "b"},
+}
+
 TRAINING_PROMPTS = ["pour tea", "observe and pour tea"]
 
 
@@ -89,13 +98,13 @@ class FakePhaseBackend(PolicyBackend):
 
     def get_metadata(self):
         return {
-            "mode": "sm2sm",
+            "mode": "smp2smp",
             "state_history_size": H, "state_future_size": F, "state_step": STEP,
             "slave_state_dim": 14, "action_dim": 29,
             "action_horizon": HORIZON, "model_action_dim": 32,
             "policy_hz": SOURCE_FPS,
             "prompts": TRAINING_PROMPTS,
-            "key_state": KEY_STATE,
+            "phase": PHASE,
         }
 
     def infer(self, obs):
@@ -116,7 +125,8 @@ class FakePlainSm2SmBackend(FakePhaseBackend):
 
     def get_metadata(self):
         meta = super().get_metadata()
-        del meta["key_state"]
+        del meta["phase"]
+        meta["mode"] = "sm2sm"
         meta["action_dim"] = 28
         return meta
 

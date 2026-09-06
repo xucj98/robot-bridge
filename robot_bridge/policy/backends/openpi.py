@@ -17,6 +17,12 @@ from typing import Any, Dict
 import numpy as np
 
 from robot_bridge.policy.backends.base import PolicyBackend
+from robot_bridge.policy.deployment_metadata import (
+    load_manifest,
+    mode_requires_phase,
+    normalize_phase,
+    runtime_metadata,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +118,10 @@ class OpenPiBackend(PolicyBackend):
         if self._attention_config["layer"] < 0 or self._attention_config["head"] < 0:
             raise ValueError("attention_maps layer/head must be non-negative")
         self._attention_missing_logged = False
+
+        # Read and validate the lightweight deployment contract before JAX
+        # allocates GPU memory or the large parameter tree is loaded.
+        self._deployment_manifest = load_manifest(policy_dir)
 
         from openpi.policies import policy_config as _policy_config
 
@@ -286,6 +296,30 @@ class OpenPiBackend(PolicyBackend):
             prompts = _prompts_from_datasets(datasets, self._prompt_catalogs)
             if prompts:
                 meta["prompts"] = prompts
+
+        # New checkpoints carry one portable manifest that both Policy Manager
+        # and this backend can consume without guessing from directory names.
+        # It is generated from the resolved training config, so it wins over
+        # redundant legacy fields while mismatches remain visible in logs.
+        if self._deployment_manifest is not None:
+            for key, value in runtime_metadata(self._deployment_manifest).items():
+                if key in meta and meta[key] != value:
+                    logger.warning(
+                        "Checkpoint deployment metadata %s=%r differs from legacy "
+                        "metadata %r — using deployment.json.", key, value, meta[key]
+                    )
+                meta[key] = value
+
+        # A phase is exposed independently from prompts.  Legacy key_state
+        # metadata is normalized into the new runtime shape so old checkpoints
+        # remain usable during migration.
+        if "phase" not in meta and "key_state" in meta:
+            meta["phase"] = normalize_phase(meta["key_state"])
+        if mode_requires_phase(meta.get("mode")) and "phase" not in meta:
+            raise ValueError(
+                f"Checkpoint mode {meta.get('mode')!r} requires phase metadata, "
+                "but metadata/deployment.json (or legacy key_state) does not define it."
+            )
         if self._policy_hz_override is not None:
             override = float(self._policy_hz_override)
             if "policy_hz" not in meta:

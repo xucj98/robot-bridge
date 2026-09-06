@@ -16,7 +16,6 @@ from robot_bridge.policy_manager.sources import TrainSource
 from robot_bridge.policy_manager.store import LocalStore
 from robot_bridge.policy_manager.sync import SyncManager
 from robot_bridge.utils.logging import configure_logging
-
 from tests.policy_manager.conftest import make_step
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -119,6 +118,14 @@ def test_full_flow(stack):
                        what="both syncs done")
         assert {m["path"] for m in state["local"]} == {"g1/run_a/10000", "g1/run_a/20000"}
 
+        # Existing weights can receive a metadata-only backfill.
+        refresh = c.call({"cmd": "refresh_metadata", "backend": "mock", "host": "local",
+                          "path": "g1/run_a/10000"})
+        assert refresh["status"] == "ok"
+        state = c.wait(lambda s: len(s["jobs"]) == 3 and s["jobs"][-1]["state"] == "done",
+                       what="metadata refresh done")
+        assert state["jobs"][-1]["kind"] == "metadata"
+
         # deploy both — two instances side by side on consecutive ports
         r1 = c.call({"cmd": "deploy", "backend": "mock", "host": "local",
                      "path": "g1/run_a/10000"})
@@ -140,6 +147,8 @@ def test_full_flow(stack):
             {"cmd": "delete_local", "backend": "mock", "host": "local",
              "path": "g1/run_a/10000"})["message"]
         assert c.call({"cmd": "sync", "backend": "mock", "host": "local",
+                       "path": "g1/run_a/10000"})["status"] == "error"
+        assert c.call({"cmd": "refresh_metadata", "backend": "mock", "host": "local",
                        "path": "g1/run_a/10000"})["status"] == "error"
 
         # per-instance logs

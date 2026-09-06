@@ -97,9 +97,20 @@ metadata 内容取决于 backend；openpi backend 从 checkpoint 的 `metadata/`
         "Use the right arm ...",      # 出现排序）；scheduler 键盘 0-9 按此索引
         "Move the left arm ...",      # 选择。无 prompt 模型时省略
     ],
-    "key_state": {...},               # phase 标注 spec（无 phase 模型时省略）
+    "phase": {                        # 与 prompt 独立的自回归 phase 合同
+        "type": "autoregressive_scalar",
+        "input_dim_index": 28,        # 写入推理 state 的列
+        "output_dim_index": 28,       # 从预测 action 读取的列
+        "initial_value": 0.0,
+        "labels": {"0": "...", "1": "..."},
+    },
+    "key_state": {...},               # 旧 checkpoint/offline 标注兼容字段
 }
 ```
+
+新 checkpoint 优先读取 `metadata/deployment.json`。`smp2smp` 等 mode 名中含
+phase 通道时必须提供 `phase`；缺失会拒绝启动，避免把 phase 静默固定为 0。
+旧 checkpoint 的 `key_state` 会在 Policy Server 内归一化为独立的 `phase`。
 
 ---
 

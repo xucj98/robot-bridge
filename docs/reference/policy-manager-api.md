@@ -26,6 +26,7 @@ HTTP GET 发操作页面，JSON WebSocket 文本帧走命令。第三方工具�
 | `add_source` | `backend`, `url`, `alias?` | 添加训练服务器。`url` = `ssh_host:/绝对路径`；`alias` 缺省取 ssh host（兼作本地镜像目录名）。**先扫描一次作为可达性检查**，失败则不落盘；成功返回 `alias`、`models`（checkpoint 数）|
 | `remove_source` | `backend`, `host`(=alias) | 移除训练服务器。**不删本地镜像**，返回 `orphaned_local`（仍在本地、不可再同步的模型数）|
 | `sync` | `backend`, `host`, `path` | 提交同步任务。提交时先对该 step 做一次远端 `du`（体积用于磁盘预检与展示）。返回 `job_id`、`size` |
+| `refresh_metadata` | `backend`, `host`, `path` | 只同步已完整本地模型的 `metadata/`，不重传 params；模型运行中拒绝。用于给旧 checkpoint 补部署清单 |
 | `cancel_sync` | `job_id` | 取消排队/进行中的任务（排队任务立即终态；进行中终止 rsync，已传部分保留可续传）|
 | `deploy` | `backend`, `host`, `path`, `port?`, `gpu?`, `memory_gb?`, `replace?`, `policy_config?` | 启动一个实例。`port` 缺省 = ≥ 基准端口的最小空闲端口；指向已有活跃实例时需 `replace: true`（先停再起，[重启] 走这条）。立即返回 `port`/`gpu`，进度经 `status` 观察 |
 | `stop_instance` | `port` | 停止该实例：结束进程、移除条目、释放端口。对 `error` 态实例即"关闭"（进程已死，只清记录）|
@@ -78,7 +79,8 @@ HTTP GET 发操作页面，JSON WebSocket 文本帧走命令。第三方工具�
   "suggested_gpu": "1",             // 剩余显存最多的卡
   "jobs": [{                        // 同步任务（含已结束的，倒序显示）
     "id": 3, "backend": "openpi", "host": "zx-data", "path": "g/r/30000",
-    "size": 12100000000, "state": "queued|running|done|failed|cancelled",
+    "size": 12100000000, "kind": "checkpoint|metadata",
+    "state": "queued|running|done|failed|cancelled",
     "progress": 0.64, "rate_bps": 9800000.0, "eta_s": 420.0,
     "error": null, "created_at": …, "finished_at": …
   }],
@@ -87,6 +89,12 @@ HTTP GET 发操作页面，JSON WebSocket 文本帧走命令。第三方工具�
     "step": "30000", "path": "g/r/30000",
     "size": 12100000000,            // sidecar 记录的 bytes；不完整为 null
     "synced_at": …, "complete": true, "legacy": false,
+    "deployment": {                  // deployment.json 的卡片摘要；旧模型为 null
+      "family": "pi05", "mode": "smp2smp", "policy_hz": 15,
+      "action_horizon": 20, "prompt_count": 3,
+      "has_phase": true, "phase_count": 4
+    },
+    "metadata_error": null,          // 清单损坏/缺必要 phase 时不可部署
     "instances": [8946],            // 正在服务该模型的端口（可多个）
     "syncing": false
   }],

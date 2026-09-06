@@ -47,6 +47,7 @@ from typing import Any, Dict
 
 import numpy as np
 
+from robot_bridge.policy.deployment_metadata import mode_requires_phase, normalize_phase
 from robot_bridge.scheduler.base import SchedulerBase
 
 logger = logging.getLogger(__name__)
@@ -130,11 +131,25 @@ class OpenPiOfflineScheduler(SchedulerBase):
         self._state_width = self._policy_meta.get("model_action_dim", 32)
 
         key_state = self._policy_meta.get("key_state")
-        self._has_phase = key_state is not None
+        phase = self._policy_meta.get("phase")
+        if phase is None and key_state is not None:
+            phase = normalize_phase(key_state)
+        self._has_phase = phase is not None
+        mode = self._policy_meta.get("mode")
+        if mode_requires_phase(mode) and not self._has_phase:
+            raise ValueError(
+                f"Checkpoint mode {mode!r} requires phase metadata; refresh or "
+                "backfill the checkpoint metadata."
+            )
         if self._has_phase:
-            self._phase_col = int(key_state["phase_dim_index"])
-            self._master_end = int(key_state.get("base_sm2sm_dim", 2 * self._slave_dim))
+            phase = normalize_phase(phase)
+            self._phase_input_col = int(phase["input_dim_index"])
+            self._phase_output_col = int(phase["output_dim_index"])
+            self._phase_col = self._phase_input_col
+            self._master_end = int(phase.get("base_sm2sm_dim", 2 * self._slave_dim))
         else:
+            self._phase_input_col = None
+            self._phase_output_col = None
             self._phase_col = None
             self._master_end = 2 * self._slave_dim
 
@@ -229,7 +244,7 @@ class OpenPiOfflineScheduler(SchedulerBase):
         if self._has_phase:
             # Single scalar filled into every row, matching training.
             phase = float(np.asarray(robot_obs["phase"]).reshape(-1)[0])
-            state[:, self._phase_col] = phase
+            state[:, self._phase_input_col] = phase
 
         # Mask padded (inpainting) master frames
         if master_pad > 0:
@@ -264,7 +279,7 @@ class OpenPiOfflineScheduler(SchedulerBase):
 
         exec_actions: Dict[str, Any] = {"arms": master_actions}
         if self._has_phase:
-            exec_actions["phase"] = actions[start:end, self._phase_col]
+            exec_actions["phase"] = actions[start:end, self._phase_output_col]
 
         self._auto_starting = False
 

@@ -1,10 +1,11 @@
 """Local store: layout scan, sidecar semantics, delete safety, disk."""
 
+import json
+
 import pytest
 
 from robot_bridge.policy_manager.backends import BackendSpec
 from robot_bridge.policy_manager.store import LocalStore
-
 from tests.policy_manager.conftest import make_step
 
 
@@ -46,6 +47,30 @@ def test_corrupt_sidecar_means_incomplete(store, tmp_path):
     store.sidecar(d).write_text("{not json")
     (m,) = store.scan()
     assert not m.complete
+
+
+def test_scan_exposes_deployment_summary_and_errors(store, tmp_path):
+    d = make_step(tmp_path / "ckpts" / "h" / "g" / "r", "1")
+    store.write_sidecar(d, source="s", nbytes=1)
+    deployment = {
+        "schema_version": 1,
+        "model": {"family": "pi05", "action_horizon": 20, "model_action_dim": 32},
+        "data": {"mode": "smp2smp", "action_dim": 29, "policy_hz": 15},
+        "prompts": {"values": ["salt", "chili"]},
+        "phase": {"input_dim_index": 28, "output_dim_index": 28},
+    }
+    (d / "metadata" / "deployment.json").write_text(json.dumps(deployment))
+    (model,) = store.scan()
+    assert model.metadata_error is None
+    assert model.deployment["family"] == "pi05"
+    assert model.deployment["prompt_count"] == 2
+    assert model.deployment["has_phase"] is True
+
+    del deployment["phase"]
+    (d / "metadata" / "deployment.json").write_text(json.dumps(deployment))
+    (model,) = store.scan()
+    assert model.deployment is None
+    assert "requires phase" in model.metadata_error
 
 
 def test_delete(store, tmp_path):

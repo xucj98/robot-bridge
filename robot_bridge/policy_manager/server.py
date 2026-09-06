@@ -9,7 +9,8 @@ the static page (plain HTTP GET) and the JSON WebSocket protocol::
               "alias": null}
     {"id": 10, "cmd": "remove_source", "backend": ..., "host": "zx-data"}
     {"id": 3, "cmd": "sync",   "backend": ..., "host": ..., "path": "g/r/s"}
-    {"id": 4, "cmd": "cancel_sync", "job_id": 3}
+    {"id": 4, "cmd": "refresh_metadata", "backend": ..., "host": ..., "path": ...}
+    {"id": 5, "cmd": "cancel_sync", "job_id": 3}
     {"id": 5, "cmd": "deploy", "backend": ..., "host": ..., "path": ...,
               "port": 8947, "gpu": "1", "memory_gb": 8, "replace": false,
               "policy_config": null}
@@ -278,6 +279,24 @@ class PolicyManager:
         self._sync.cancel(int(request["job_id"]))
         return {"status": "ok"}
 
+    def handle_refresh_metadata(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Pull only a checkpoint's small deployment metadata directory."""
+        spec = self._spec(request)
+        source = spec.source(request["host"])
+        path = request["path"]
+        store = self._stores[spec.name]
+        step_dir = store.step_dir(source.alias, path)
+        if not step_dir.is_dir() or store.read_sidecar(step_dir) is None:
+            raise RuntimeError("metadata refresh requires a complete local model")
+        ports = self._registry.ports_of(spec.name, source.alias, path)
+        if ports:
+            raise RuntimeError(
+                f"model is deployed on {', '.join(f':{p}' for p in ports)}; "
+                "stop the instance before refreshing metadata"
+            )
+        job = self._sync.submit_metadata(spec, source, path)
+        return {"status": "ok", "job_id": job.id}
+
     def handle_deploy(self, request: Dict[str, Any]) -> Dict[str, Any]:
         spec = self._spec(request)
         host, path = request["host"], request["path"]
@@ -289,6 +308,9 @@ class PolicyManager:
             raise RuntimeError("model is still syncing")
         if store.read_sidecar(step_dir) is None:
             raise RuntimeError("model is incomplete (no sync marker); resync it first")
+        _, metadata_error = store.inspect_deployment(step_dir)
+        if metadata_error:
+            raise RuntimeError(f"invalid deployment metadata: {metadata_error}")
         policy_config = request.get("policy_config") or None
         if is_legacy_step_dir(step_dir) and not policy_config:
             raise RuntimeError(
