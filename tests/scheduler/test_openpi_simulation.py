@@ -1,0 +1,299 @@
+"""Unit coverage for the RM-only simulation scheduler."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from robot_bridge.scheduler.openpi_simulation import OpenPiSimulationScheduler
+
+
+def _field(name: str, labels: list[str], start: int | None = None, stop: int | None = None) -> dict:
+    field = {"name": name, "labels": labels, "initial_value": labels[0]}
+    if start is not None and stop is not None:
+        field["dim"] = [start, stop]
+    return field
+
+
+def _metadata(representation: str) -> dict:
+    memory: dict = {
+        "representation": representation,
+        "fields": [_field("phase", ["start", "middle", "end"], 14, 17)],
+        "initial_ids": [0],
+    }
+    if representation == "full_state":
+        memory["dense_layout"] = {"robot_dim": 14, "memory_dim": [14, 17]}
+    return {
+        "model_action_dim": 32,
+        "action_horizon": 4,
+        "query_stride": 2,
+        "memory": memory,
+    }
+
+
+def _scheduler(representation: str) -> OpenPiSimulationScheduler:
+    scheduler = object.__new__(OpenPiSimulationScheduler)
+    scheduler._policy_meta = _metadata(representation)
+    scheduler._move_steps_config = None
+    scheduler._prompt_config = None
+    scheduler.init_state()
+    return scheduler
+
+
+def _obs(logical_step: int, *, terminal: bool = False, prompt: str | None = "move the blocks") -> dict:
+    info = {} if prompt is None else {"prompt": prompt}
+    return {
+        "qpos": np.arange(14, dtype=np.float32),
+        "images": {
+            "head_camera": np.full((4, 5, 3), 11, dtype=np.uint8),
+            "left_camera": np.full((3, 4, 5), 22, dtype=np.uint8),
+            "right_camera": [np.full((4, 5, 3), 33, dtype=np.uint8)],
+        },
+        "logical_step": logical_step,
+        "episode_status": {
+            "state": "terminal" if terminal else "running",
+            "terminal": terminal,
+            "success": terminal,
+            "logical_step": logical_step,
+            "step_limit": 100,
+        },
+        "episode_info": info,
+        "diagnostics": {"controller": "test"},
+    }
+
+
+def test_full_state_scheduler_uses_executed_tail_and_controller_wire_format() -> None:
+    scheduler = _scheduler("full_state")
+    first_obs = _obs(10)
+
+    policy_obs = scheduler.build_policy_obs(first_obs)
+
+    assert policy_obs["state"].dtype == np.float32
+    assert policy_obs["state"].shape == (32,)
+    np.testing.assert_array_equal(policy_obs["state"][:14], np.arange(14, dtype=np.float32))
+    np.testing.assert_array_equal(policy_obs["state"][14:17], [1.0, 0.0, 0.0])
+    assert policy_obs["prompt"] == "move the blocks"
+    assert policy_obs["images"]["cam_high"].shape == (3, 4, 5)
+    assert policy_obs["images"]["cam_left_wrist"].shape == (3, 4, 5)
+    assert policy_obs["images"]["cam_right_wrist"].shape == (3, 4, 5)
+
+    actions = np.arange(4 * 32, dtype=np.float32).reshape(4, 32)
+    actions[:2, 14:17] = [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    request = scheduler.build_act_request({"actions": actions}, first_obs)
+
+    assert request is not None
+    assert request["cmd"] == "execute"
+    assert request["blocking"] is False
+    assert request["actions"]["arms"].dtype == np.float32
+    assert request["actions"]["arms"].shape == (2, 14)
+    np.testing.assert_array_equal(request["actions"]["arms"], actions[:2, :14])
+
+    scheduler.after_execute(request)
+    assert scheduler.build_obs_request() == {
+        "cmd": "get_obs",
+        "image_ts": [0.0],
+        "wait_condition": {"action_queue_remaining": 0},
+    }
+
+    next_policy_obs = scheduler.build_policy_obs(_obs(12))
+    np.testing.assert_array_equal(next_policy_obs["state"][14:17], [0.0, 0.0, 1.0])
+
+
+def test_full_state_scheduler_projects_executed_tail_to_ordinary_one_hot_fields() -> None:
+    scheduler = _scheduler("full_state")
+    scheduler._policy_meta["memory"]["fields"] = [
+        _field("phase", ["start", "middle", "end"], 14, 17),
+        _field("side", ["unknown", "left", "right"], 17, 20),
+        _field("button", ["idle", "pending", "done"], 20, 23),
+    ]
+    scheduler._policy_meta["memory"]["initial_ids"] = [0, 0, 0]
+    scheduler._policy_meta["memory"]["dense_layout"]["memory_dim"] = [14, 23]
+    scheduler.init_state()
+    first_obs = _obs(10)
+    scheduler.build_policy_obs(first_obs)
+
+    actions = np.zeros((4, 32), dtype=np.float32)
+    actions[0, 14:23] = [0.7, 0.2, 0.1, 0.2, 0.1, 0.7, 0.1, 0.8, 0.1]
+    actions[1, 14:23] = [0.2, 0.7, 0.1, 0.8, 0.1, 0.1, 0.2, 0.1, 0.7]
+
+    request = scheduler.build_act_request({"actions": actions}, first_obs)
+    assert request is not None
+    scheduler.after_execute(request)
+
+    feedback_obs = scheduler.build_policy_obs(_obs(12))
+    np.testing.assert_array_equal(
+        feedback_obs["state"][14:23],
+        [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+    )
+
+    second_actions = np.zeros((4, 32), dtype=np.float32)
+    second_actions[1, 14:23] = [0.1, 0.2, 0.7, 0.1, 0.8, 0.1, 0.9, 0.05, 0.05]
+    second_request = scheduler.build_act_request({"actions": second_actions}, _obs(12))
+    assert second_request is not None
+    scheduler.after_execute(second_request)
+
+    second_feedback_obs = scheduler.build_policy_obs(_obs(14))
+    np.testing.assert_array_equal(
+        second_feedback_obs["state"][14:23],
+        [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0],
+    )
+
+
+def test_full_state_scheduler_keeps_implicit_zero_tail_encoding() -> None:
+    scheduler = _scheduler("full_state")
+    scheduler._policy_meta["memory"]["fields"] = [
+        {
+            **_field("drawer_target", ["observe", "item_1", "item_2", "item_3"], 14, 17),
+            "dense_encoding": {"type": "implicit_zero_one_hot", "dims": [14, 17]},
+        }
+    ]
+    scheduler.init_state()
+    first_obs = _obs(0)
+    scheduler.build_policy_obs(first_obs)
+    actions = np.zeros((4, 32), dtype=np.float32)
+    actions[1, 14:17] = [0.2, 0.7, 0.1]
+
+    request = scheduler.build_act_request({"actions": actions}, first_obs)
+    assert request is not None
+    scheduler.after_execute(request)
+
+    feedback_obs = scheduler.build_policy_obs(_obs(2))
+    np.testing.assert_array_equal(
+        feedback_obs["state"][14:17], np.asarray([0.2, 0.7, 0.1], dtype=np.float32)
+    )
+
+
+def test_serial_scheduler_commits_prediction_only_after_execute() -> None:
+    scheduler = _scheduler("state_token_serial_soft")
+    robot_obs = _obs(0)
+    policy_obs = scheduler.build_policy_obs(robot_obs)
+    np.testing.assert_array_equal(policy_obs["key_state_input_ids"], [0])
+
+    result = {
+        "actions": np.zeros((4, 14), dtype=np.float32),
+        "key_state_prediction": np.asarray([2], dtype=np.int32),
+    }
+    request = scheduler.build_act_request(result, robot_obs)
+
+    assert request is not None
+    np.testing.assert_array_equal(scheduler._memory_ids, [0])
+    scheduler.after_execute(request)
+    np.testing.assert_array_equal(scheduler._memory_ids, [2])
+    np.testing.assert_array_equal(scheduler.build_policy_obs(_obs(2))["key_state_input_ids"], [2])
+
+
+def test_terminal_observation_does_not_enqueue_actions() -> None:
+    scheduler = _scheduler("full_state")
+    terminal_obs = _obs(5, terminal=True)
+    scheduler.build_policy_obs(terminal_obs)
+
+    assert scheduler.build_act_request({"actions": np.zeros((4, 32), dtype=np.float32)}, terminal_obs) is None
+
+
+def test_reset_request_carries_simulation_contract_fields() -> None:
+    class RobotClient:
+        def __init__(self) -> None:
+            self.requests: list[dict] = []
+
+        def call(self, request: dict) -> dict:
+            self.requests.append(request)
+            return {"status": "ok"}
+
+    scheduler = _scheduler("full_state")
+    client = RobotClient()
+    scheduler._robot_client = client
+    scheduler._reset_args = {
+        "task": "rearrange_blocks",
+        "task_config": {"variant": "full"},
+        "overrides": {"step_limit": 3},
+        "seed": 7,
+        "episode_id": 11,
+        "video": False,
+    }
+
+    scheduler._reset_simulation_if_configured()
+
+    assert client.requests == [
+        {
+            "cmd": "reset",
+            "task": "rearrange_blocks",
+            "config": {"task_config": {"variant": "full"}, "overrides": {"step_limit": 3}},
+            "seed": 7,
+            "episode_id": 11,
+            "video": False,
+        }
+    ]
+
+
+def test_real_controller_images_through_scheduler_loop() -> None:
+    """Use the controller's request-dependent image capture and wire envelope."""
+    from types import SimpleNamespace
+
+    from robot_bridge.robot.controllers.rmbench_sim_worker import RMBenchSimWorker
+    from robot_bridge.robot.controllers.rmbench_simulation import RMBenchSimulationController
+    from robot_bridge.transport.codec import packb, unpackb
+
+    class Env:
+        take_action_cnt = 0
+        step_lim = 100
+        eval_success = False
+        rendered = 0
+
+        def get_obs_for_policy(self):
+            return {"joint_action": {"vector": np.arange(14, dtype=np.float32)}}
+
+        def get_obs(self):
+            self.rendered += 1
+            return {
+                **self.get_obs_for_policy(),
+                "observation": {
+                    name: {"rgb": np.full((4, 5, 3), index, dtype=np.uint8)}
+                    for index, name in enumerate(("head_camera", "left_camera", "right_camera"))
+                },
+            }
+
+        def take_action(self, action, action_type):
+            assert action.shape == (14,) and action_type == "qpos"
+            self.take_action_cnt += 1
+
+        def get_eval_diagnostics(self, success):
+            return {"metrics": {"episode_length": self.take_action_cnt}}
+
+    worker = RMBenchSimWorker()
+    worker._env = env = Env()
+    worker._set_state("ready", terminal=False, success=False, reason=None)
+    worker._episode_info = {"prompt": "move the blocks"}
+    controller = object.__new__(RMBenchSimulationController)
+    controller._call = lambda method, params: getattr(worker, method)(**params)
+    requests, observations, inputs = [], [], []
+
+    def robot_call(request):
+        request = unpackb(packb(request))
+        requests.append(request)
+        response = getattr(controller, "handle_" + request["cmd"])(request)
+        response = unpackb(packb(response))
+        if request["cmd"] == "get_obs":
+            observations.append(response["obs"])
+        return response
+
+    def infer(request):
+        inputs.append(request)
+        return {"status": "ok", "actions": np.zeros((4, 32), dtype=np.float32)}
+
+    # The actual worker deliberately omits images when the request omits image_ts.
+    assert "images" not in controller.handle_get_obs({"cmd": "get_obs"})["obs"]
+    scheduler = _scheduler("full_state")
+    scheduler._iteration = 0
+    scheduler._robot_client = SimpleNamespace(call=robot_call)
+    scheduler._policy_client = SimpleNamespace(call=infer)
+    assert scheduler.run_iteration() == "ok"
+    assert env.take_action_cnt == 0  # Nonblocking execution only queues.
+    assert scheduler.run_iteration() == "ok"
+    assert env.take_action_cnt == 2 and env.rendered == 2
+    assert [obs["logical_step"] for obs in observations] == [0, 2]
+    assert requests[0] == {"cmd": "get_obs", "image_ts": [0.0]}
+    assert requests[2]["wait_condition"] == {"action_queue_remaining": 0}
+    for policy_input in inputs:
+        assert policy_input["state"].shape == (32,)
+        np.testing.assert_array_equal(policy_input["state"][:14], np.arange(14, dtype=np.float32))
+        for index, name in enumerate(("cam_high", "cam_left_wrist", "cam_right_wrist")):
+            np.testing.assert_array_equal(policy_input["images"][name], np.full((3, 4, 5), index, np.uint8))

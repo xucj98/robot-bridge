@@ -180,6 +180,9 @@ class OpenPiScheduler(SchedulerBase):
         )
 
     def init_state(self):
+        # A reset discards any prediction staged for a prior episode but
+        # not yet committed by the successful-execute hook.
+        self._pending_feedback = None
         self._state_history_size = self.resolve_param("state_history_size", self._state_history_size)
         self._state_future_size = self.resolve_param("state_future_size", self._state_future_size)
         self._state_step = self.resolve_param("state_step", self._state_step)
@@ -578,6 +581,7 @@ class OpenPiScheduler(SchedulerBase):
         self._auto_starting = True
         self._last_logged_phase = None
         self._homing_requested = False
+        self._policy_reset_pending = True
         logger.info("Task reset — paused; press Enter / UI 下一步 to start")
 
     def _call_homing(self):
@@ -818,6 +822,10 @@ class OpenPiScheduler(SchedulerBase):
         Non-blocking: the next get_obs's wait_condition provides the
         pipeline timing.
         """
+        # The main loop is synchronous, so one staged prediction is
+        # sufficient. Clear a manual caller's unconsumed value before
+        # constructing the next chunk.
+        self._pending_feedback = None
         actions = np.asarray(policy_result["actions"], dtype=np.float32)
 
         # The returned width must match the checkpoint's declared
@@ -905,16 +913,17 @@ class OpenPiScheduler(SchedulerBase):
                 logger.info("Dropping computed chunk (stale context)")
                 return None
 
-        # Advance query-level shared memory only for a chunk that will
-        # execute.  In particular, a homing/mode/context invalidation
-        # above must not commit a prediction from stale inputs.
+        # Stage feedback with this action chunk. It is committed only
+        # after the robot accepts execute (``after_execute``); a failed
+        # action RPC must not advance phase or recurrent memory.
+        feedback = {"context_epoch": self._iter_context_epoch}
         if self._memory_representation == "full_state":
             if actions.shape[-1] < self._memory_slice.stop:
                 raise ValueError(
                     f"Full-state actions width {actions.shape[-1]} does not "
                     f"contain {self._memory_slice}"
                 )
-            self._dense_memory = np.array(
+            feedback["dense_memory"] = np.array(
                 actions[0, self._memory_slice], dtype=np.float32, copy=True
             )
         elif self._memory_ids is not None:
@@ -931,7 +940,7 @@ class OpenPiScheduler(SchedulerBase):
                     f"key_state_prediction shape {predicted.shape} does not "
                     f"match memory {self._memory_ids.shape}"
                 )
-            self._memory_ids = predicted.copy()
+            feedback["memory_ids"] = predicted.copy()
 
         # Advance the phase to the prediction of the step that will be
         # executing at the next observation (end - latency - 1); only
@@ -939,8 +948,34 @@ class OpenPiScheduler(SchedulerBase):
         # touches the phase.  While locked, the manual value stays.
         if self._has_phase and not self._phase_locked:
             cur_at_next_obs = max(end - self._iter_latency - 1, start)
-            self._phase = float(actions[cur_at_next_obs, self._phase_col])
+            feedback["phase"] = float(actions[cur_at_next_obs, self._phase_col])
 
-        self._auto_starting = False
+        self._pending_feedback = feedback
 
         return {"cmd": "execute", "actions": {"arms": exec_actions}, "blocking": False}
+
+    def after_execute(self, act_req: Dict[str, Any]):
+        """Commit feedback for a chunk the robot accepted.
+
+        ``SchedulerBase`` calls this only after a successful action RPC.
+        A manual context change may race that RPC, so an old feedback
+        snapshot never overwrites newer local context. The action itself
+        did enter the queue, therefore its fresh-auto boundary is still
+        consumed.
+        """
+        feedback = self._pending_feedback
+        self._pending_feedback = None
+        if feedback is None:
+            return
+
+        self._auto_starting = False
+        if feedback["context_epoch"] != self._context_epoch:
+            logger.info("Skipping feedback from stale context")
+            return
+
+        if "dense_memory" in feedback:
+            self._dense_memory = feedback["dense_memory"]
+        if "memory_ids" in feedback:
+            self._memory_ids = feedback["memory_ids"]
+        if "phase" in feedback:
+            self._phase = feedback["phase"]

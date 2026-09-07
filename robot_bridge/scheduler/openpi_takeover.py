@@ -178,6 +178,9 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
             return
         if self._pending_mode == mode or (self._pending_mode is None and self._mode == mode):
             return
+        # Invalidate feedback even when the request arrives inside execute.
+        # Committed phase and recurrent memory survive a temporary takeover.
+        self._context_epoch += 1
         self._pending_mode = mode
         logger.info("Pending mode switch: %s → %s (takes effect at next iteration)",
                     self._mode, mode)
@@ -374,6 +377,13 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         the master is auxiliary; the residual gate re-aligns on the
         next mode transition if follow silently lagged.
         """
+        if self._pending_mode is not None and self._pending_mode != "autonomous":
+            self._pending_feedback = None
+            return
+        feedback = self._pending_feedback
+        super().after_execute(act_req)
+        if feedback is not None and feedback["context_epoch"] != self._context_epoch:
+            return
         if self._mode != "autonomous":
             return
         try:

@@ -1,0 +1,8 @@
+backend: dm05
+params:
+  base_url: http://127.0.0.1:7891/v1/infer
+  request_timeout: 120.0
+  camera_keys: [head_camera, left_camera, right_camera]
+  camera_prompts: [Head, Left wrist, Right wrist]
+env_map:
+  params.base_url: RB_DM05_BASE_URL

@@ -51,6 +51,7 @@ _CONTROLLERS = {
     "x1pro": "robot_bridge.robot.controllers.x1pro:X1ProController",
     "x1pro_master": "robot_bridge.robot.controllers.x1pro_master:X1ProMasterController",
     "x2robot_offline": "robot_bridge.robot.controllers.x2robot_offline:X2RobotOfflineController",
+    "rmbench_sim": "robot_bridge.robot.controllers.rmbench_simulation:RMBenchSimulationController",
     "mock": "robot_bridge.robot.controllers.mock:MockRobotController",
 }
 

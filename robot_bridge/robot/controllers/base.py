@@ -176,6 +176,24 @@ class RobotControllerBase:
         kwargs = {k: v for k, v in request.items() if k != "cmd"}
         return {"status": "ok", "obs": self.get_obs(**kwargs)}
 
+    def handle_get_metadata(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Serve controller capabilities and field metadata.
+
+        Controllers without a metadata contract remain compatible and return
+        an empty mapping.  This keeps capability discovery in controller code;
+        the generic Robot Server still only dispatches ``handle_*`` methods.
+        """
+        return {"status": "ok", "metadata": self.get_metadata()}
+
+    def handle_reset(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Serve an episode reset implemented by controllers that support it."""
+        kwargs = {k: v for k, v in request.items() if k != "cmd"}
+        return {"status": "ok", **self.reset(**kwargs)}
+
+    def handle_get_episode_status(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Serve status for controllers with explicit episode lifecycles."""
+        return {"status": "ok", "episode_status": self.get_episode_status()}
+
     def handle_execute(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """Serve ``{"cmd": "execute", "actions": dict, "blocking": bool}``."""
         actions = request["actions"]
@@ -277,6 +295,22 @@ class RobotControllerBase:
             corresponding ``*_ts`` parameter was provided.
         """
         raise NotImplementedError
+
+    def get_metadata(self) -> Dict[str, Any]:
+        """Describe controller fields and capabilities for scheduler checks.
+
+        Existing physical and offline controllers predate the metadata
+        handshake, so the safe default is an empty mapping.
+        """
+        return {}
+
+    def reset(self, **kwargs) -> Dict[str, Any]:
+        """Create a new episode when supported by a controller."""
+        raise NotImplementedError("This controller does not support reset")
+
+    def get_episode_status(self) -> Dict[str, Any]:
+        """Return the current episode state when supported."""
+        raise NotImplementedError("This controller does not support episode status")
 
     def execute(self, actions: Dict[str, np.ndarray], blocking: bool = False):
         """Push an action sequence into the internal execution queue.

@@ -1,0 +1,15 @@
+backend: mem0
+params:
+  policy_root: ""
+  deployment_config: ""
+  policy_python: ""
+  device: cuda:0
+  attn_implementation: sdpa
+  camera_key: head_camera
+  environment_action_dim: 14
+  action_strip: null
+env_map:
+  params.policy_root: RB_MEM0_POLICY_ROOT
+  params.deployment_config: RB_MEM0_DEPLOYMENT_CONFIG
+  params.policy_python: RB_MEM0_PYTHON
+  params.device: RB_MEM0_DEVICE

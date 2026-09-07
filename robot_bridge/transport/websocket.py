@@ -21,7 +21,7 @@ duck typing) must satisfy:
 import logging
 import threading
 import time
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 
 from robot_bridge.transport.codec import packb, unpackb
 
@@ -105,12 +105,17 @@ class WebSocketClient:
     Args:
         url: WebSocket URL, e.g. ``ws://localhost:9000``.
         timeout: Receive timeout in seconds. Also used as the total
-            time budget for connection retries on startup.
+            time budget for connection retries on startup unless connect_timeout is set.
+        connect_timeout: Optional separate startup budget; does not change receive timeout.
+        check_connect: Optional fail-fast check before each connection attempt.
     """
 
-    def __init__(self, url: str = "ws://localhost:9000", timeout: float = 30.0):
+    def __init__(self, url: str = "ws://localhost:9000", timeout: float = 30.0, *,
+                 connect_timeout: Optional[float] = None, check_connect: Optional[Callable[[], None]] = None):  # noqa: UP045 - transport also serves Python 3.8 ROS profiles
         self._url = url
         self._timeout = timeout
+        self._connect_timeout = timeout if connect_timeout is None else connect_timeout
+        self._check_connect = check_connect
         self._ws = None
         self._lock = threading.Lock()
         self._connect()
@@ -118,18 +123,22 @@ class WebSocketClient:
     def _connect(self):
         import websockets.sync.client
 
-        deadline = time.monotonic() + self._timeout
+        deadline = time.monotonic() + self._connect_timeout
         attempt = 0
         while True:
+            if self._check_connect is not None:
+                self._check_connect()
             attempt += 1
             try:
                 logger.info("Connecting to %s ...", self._url)
                 self._ws = websockets.sync.client.connect(
-                    self._url, compression=None, max_size=None, open_timeout=10.0
+                    self._url, compression=None, max_size=None, open_timeout=max(.001, min(10.0, deadline - time.monotonic()))
                 )
                 logger.info("Connected to %s", self._url)
                 return
             except Exception as e:
+                if self._check_connect is not None:
+                    self._check_connect()
                 remaining = deadline - time.monotonic()
                 if remaining > 2.0:
                     logger.warning("Connect attempt %d failed: %s, retrying in 2.0s", attempt, e)
@@ -137,11 +146,25 @@ class WebSocketClient:
                 else:
                     raise
 
-    def call(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    def call(self, request: Dict[str, Any], *, timeout: Optional[float] = None,  # noqa: UP045 - Python 3.8 ROS profiles
+             check_wait: Optional[Callable[[], None]] = None) -> Dict[str, Any]:  # noqa: UP045 - Python 3.8 ROS profiles
         data = packb(request)
         with self._lock:
             self._ws.send(data)
-            raw = self._ws.recv(timeout=self._timeout)
+            budget = self._timeout if timeout is None else timeout
+            deadline = time.monotonic() + budget
+            while True:
+                if check_wait is not None:
+                    check_wait()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"RPC timed out in {budget}s")
+                try:
+                    raw = self._ws.recv(timeout=min(1.0, remaining) if check_wait else remaining)
+                    break
+                except TimeoutError:
+                    if check_wait is None:
+                        raise
         if isinstance(raw, str):
             raise RuntimeError(f"Server error: {raw}")
         return unpackb(raw)

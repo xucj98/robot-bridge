@@ -56,9 +56,9 @@ Control-plane extension points (consumed by ControlServer)::
         Extend (with super()) in subclasses.
 
 Data-source status protocol: a robot obs may carry
-``offline_dataset_status`` — ``"ep_init"`` makes run_iteration re-call
-``init_state()`` (episode boundary), ``"dataset_done"`` stops the loop.
-Only the offline controller emits it today.
+``offline_dataset_status`` — ``"ep_init"`` resets scheduler context and
+the policy backend before this first frame is inferred; ``"dataset_done"``
+stops the loop. Only the offline controller emits it today.
 """
 
 import logging
@@ -118,6 +118,10 @@ class SchedulerBase:
 
         self._policy_client = WebSocketClient(url=policy_url)
         self._robot_client = WebSocketClient(url=robot_url)
+
+        # ``init_state`` establishes the first local episode context;
+        # the matching backend reset is performed before its first infer.
+        self._policy_reset_pending = True
 
         self._keyboard: KeyboardListener | None = None
 
@@ -224,6 +228,29 @@ class SchedulerBase:
     def init_state(self):
         """Initialise policy-specific state.  Override in subclass."""
         pass
+
+    def _begin_episode(self):
+        """Reset scheduler-owned context for a new episode.
+
+        The backend reset is deferred to the iteration path, where a
+        transport failure can return ``retry`` before any inference or
+        action execution occurs.
+        """
+        self.init_state()
+        self._policy_reset_pending = True
+
+    def _reset_policy_backend(self) -> bool:
+        """Reset backend episode state and report whether it succeeded."""
+        try:
+            resp = self._policy_client.call({"cmd": "reset"})
+        except Exception as e:
+            logger.error("Policy reset error: %s", e)
+            return False
+        if resp.get("status") != "ok":
+            logger.error("Policy reset failed: %s", resp)
+            return False
+        self._policy_reset_pending = False
+        return True
 
     def build_obs_request(self) -> Dict[str, Any]:
         """Build the ``get_obs`` request dict.
@@ -467,8 +494,14 @@ class SchedulerBase:
                 logger.info("Dataset exhausted, stopping.")
                 return "stop"
             if ds_status == "ep_init":
-                logger.info("Episode boundary detected, reinitializing scheduler state.")
-                self.init_state()
+                logger.info("Episode boundary detected, resetting scheduler and policy state.")
+                self._begin_episode()
+
+        # The initial scheduler context and every offline episode
+        # boundary must be paired with a successful backend reset before
+        # their observation reaches inference.
+        if self._policy_reset_pending and not self._reset_policy_backend():
+            return "retry"
 
         # 2. Build policy input
         policy_obs = self.build_policy_obs(robot_obs)
@@ -506,7 +539,7 @@ class SchedulerBase:
             t_infer_end - t_infer,
             t_exec_end - t_exec,
             elapsed,
-            {k: v.shape for k, v in act_req.get("actions", {}).items()},
+            {k: getattr(v, "shape", None) for k, v in act_req.get("actions", {}).items()},
         )
         return "ok"
 

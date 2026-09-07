@@ -1,0 +1,7 @@
+scheduler: mem0_simulation
+params:
+  prompt: ""
+  action_strip: null
+  debug_iterations: 0
+env_map:
+  params.prompt: RB_POLICY_PROMPT

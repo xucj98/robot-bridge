@@ -1,0 +1,12 @@
+controller: rmbench_sim
+params:
+  # Machine-specific locations are injected through env_map.  The bridge
+  # process remains Python >=3.11; worker_python points at RMBench's Python
+  # 3.10 profile.
+  rmbench_root: /path/to/RMBench
+  worker_python: /path/to/RMBench/.venv/bin/python
+  rpc_timeout: 300.0
+  worker_log_path: logs/rmbench_sim_worker.log
+env_map:
+  params.rmbench_root: RB_RMBENCH_ROOT
+  params.worker_python: RB_RMBENCH_PY

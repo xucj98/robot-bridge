@@ -5,6 +5,8 @@ Commands (explicit ``cmd`` required; anything else is an error):
 * ``{"cmd": "infer", ...obs...}`` -> ``backend.infer(obs)`` result.
 * ``{"cmd": "get_metadata"}`` -> checkpoint metadata for scheduler
   auto-configuration.
+* ``{"cmd": "reset"}`` -> clear backend state scoped to the current
+  episode.
 * ``{"cmd": "get_log", "lines": int?}`` -> recent server log lines.
 
 The server is stateless and contains no business logic; it works with
@@ -25,6 +27,8 @@ _BACKENDS = {
     "openpi": "robot_bridge.policy.backends.openpi:OpenPiBackend",
     "mock": "robot_bridge.policy.backends.mock:MockPolicyBackend",
     "move": "robot_bridge.policy.backends.move:MovePolicyBackend",
+    "dm05": "robot_bridge.policy.backends.dm05:DM05Backend",
+    "mem0": "robot_bridge.policy.backends.mem0:Mem0Backend",
 }
 
 
@@ -68,6 +72,9 @@ def create_policy_server(
             cmd = request.get("cmd")
             if cmd == "get_metadata":
                 return {"status": "ok", "metadata": backend.get_metadata()}
+            if cmd == "reset":
+                backend.reset()
+                return {"status": "ok"}
             if cmd == "get_log":
                 from robot_bridge.utils.logging import get_recent_logs
                 return {"status": "ok", "lines": get_recent_logs(request.get("lines", 200))}

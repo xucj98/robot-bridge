@@ -144,6 +144,48 @@ def _load_phase_boundaries(
     return tuple(boundaries)
 
 
+def _drawer_memory_targets(ep_path: Path, memory: dict, source_indices: np.ndarray):
+    """Reproduce drawer v2 supervision; annotations are evaluation-only."""
+    fields = memory["fields"]
+    if [f["name"] for f in fields] != ["completed_layers", "drawer_target"]:
+        raise ValueError("S2M offline evaluation requires drawer v2 memory fields")
+    spec = fields[1]["annotation"]
+    if spec["range_semantics"] != "half_open":
+        raise ValueError("Drawer annotations must use half-open source-frame intervals")
+    annotation = json.loads((ep_path / spec["relative_path"]).read_text())
+    intervals = []
+    for kind in ("observe", "execution"):
+        for key, label in spec[f"{kind}_labels"].items():
+            if key in annotation:
+                start, end = annotation[key]
+                if not 0 <= start < end:
+                    raise ValueError(f"Invalid drawer interval: {key}")
+                intervals.append((start, end, kind, fields[1]["labels"].index(label)))
+    executions = sorted(i for i in intervals if i[2] == "execution")
+    targets = np.zeros((int(source_indices[-1]) + 1, 2), dtype=np.int32)
+    valid = np.ones_like(targets, dtype=bool)
+    events = {}
+    for start, end, kind, item in intervals:
+        events.setdefault(start, []).append((1, kind, item, end))
+        if kind == "execution":
+            events.setdefault(end, []).append((0, kind, item, end))
+    current = 0
+    for frame in range(len(targets)):
+        for order, kind, item, end in sorted(events.get(frame, [])):
+            if order == 0:
+                if current == item:
+                    current = 0
+            else:
+                if kind == "execution" and current != item:
+                    valid[frame:end, 1] = False
+                current = item
+        targets[frame, 1] = current
+    for rank, (start, end, _, item) in enumerate(executions):
+        targets[end:, 0] = rank + 1
+        targets[start:end] = [rank, item]
+    return targets[source_indices], valid[source_indices]
+
+
 def _plot_pred_vs_gt(
     pred: np.ndarray,
     gt: np.ndarray,
@@ -152,6 +194,7 @@ def _plot_pred_vs_gt(
     target_fps: float,
     pred_phase: Optional[np.ndarray] = None,
     gt_phase: Optional[np.ndarray] = None,
+    memory_plot=None,
 ):
     """Plot pred-vs-GT: left/right xyz, rpy, gripper (+ phase row)."""
     import matplotlib
@@ -159,7 +202,7 @@ def _plot_pred_vs_gt(
     import matplotlib.pyplot as plt
 
     has_phase = pred_phase is not None and gt_phase is not None
-    rows = 3 if has_phase else 2
+    rows = 2 + int(has_phase) + int(memory_plot is not None)
     fig, axes = plt.subplots(rows, 3, figsize=(18, 5 * rows), squeeze=False)
     fig.suptitle(f"Episode: {title}", fontsize=16)
     time_axis = np.arange(len(gt)) / target_fps
@@ -199,6 +242,17 @@ def _plot_pred_vs_gt(
         axes[2][1].axis("off")
         axes[2][2].axis("off")
 
+    if memory_plot is not None:
+        indices, predicted, expected, fields = memory_plot
+        for col, field in enumerate(fields):
+            ax = axes[-1][col]
+            ax.step(indices / target_fps, expected[:, col], where="post", label="GT")
+            ax.step(indices / target_fps, predicted[:, col], where="post", label="Pred")
+            ax.set_title(field["name"])
+            ax.set_xlabel("Supervision time (s)")
+            ax.set_yticks(range(len(field["labels"])), field["labels"])
+            ax.legend()
+        axes[-1][2].axis("off")
     plt.tight_layout()
     plt.savefig(output_path, dpi=150, bbox_inches="tight")
     plt.close()
@@ -428,6 +482,12 @@ class X2RobotOfflineController(RobotControllerBase):
                         "back to its default prompt", self._ep_name, prompt_rel,
                     )
 
+        self._drawer_targets = None
+        self._drawer_records = []
+        if (self._memory or {}).get("dense_layout", {}).get("mode") == "s2m":
+            self._drawer_targets, self._drawer_valid = _drawer_memory_targets(
+                Path(ep_path), self._memory, self._source_timeline
+            )
         self._current_frame = 0
         self._queue.clear()
         self._exec_master = np.zeros((self._total_target_frames, 14), dtype=np.float32)
@@ -516,7 +576,10 @@ class X2RobotOfflineController(RobotControllerBase):
             # Episode exhausted — remaining queued actions are dropped.
             self._queue.clear()
             return False
-        master, phase = self._queue.popleft()
+        entry = self._queue.popleft()
+        master, phase = entry[:2]
+        if len(entry) == 3:
+            self._drawer_records.append((*entry[2], target))
 
         self._exec_master[target] = master
         self._exec_valid[target] = True
@@ -560,8 +623,24 @@ class X2RobotOfflineController(RobotControllerBase):
                     f"phase length {len(phases)} does not match arms length {len(arms)}"
                 )
 
+        evaluation = None
+        if self._drawer_targets is not None:
+            indices = np.asarray(actions["prediction_target_indices"], dtype=np.int64)
+            memory = np.asarray(actions["memory_prediction"])
+            query = int(actions["query_target_index"])
+            dense = self._memory["representation"] == "full_state"
+            expected_shape = (len(arms), 6) if dense else (1, 2)
+            if arms.shape != (len(arms), 14) or memory.shape != expected_shape:
+                raise ValueError("Drawer action/memory shape does not match schema")
+            if indices.shape != (len(arms),) or query != self._current_frame:
+                raise ValueError("Drawer prediction indices do not match observation")
+            if np.any(indices < query) or np.any(np.diff(indices) != 1):
+                raise ValueError("Drawer prediction indices must be consecutive from query")
+            evaluation = [(query, int(idx), memory[i if dense else 0].copy())
+                          for i, idx in enumerate(indices)]
         for i in range(len(arms)):
-            self._queue.append((arms[i].copy(), None if phases is None else float(phases[i])))
+            entry = (arms[i].copy(), None if phases is None else float(phases[i]))
+            self._queue.append(entry if evaluation is None else (*entry, evaluation[i]))
 
         if blocking:
             self._drain_until(0)
@@ -665,6 +744,9 @@ class X2RobotOfflineController(RobotControllerBase):
         status = "ep_init" if self._ep_init else "running"
         self._ep_init = False
         result["offline_dataset_status"] = status
+        if self._drawer_targets is not None:
+            result["offline_target_index"] = self._current_frame
+            result["offline_source_index"] = int(self._source_timeline[self._current_frame])
 
         return result
 
@@ -692,15 +774,61 @@ class X2RobotOfflineController(RobotControllerBase):
             max_phase = (len(phase_labels) - 1) if phase_labels else int(np.max(gt_phase))
             rounded = np.clip(np.rint(pred_phase), 0, max_phase)
             metrics["phase_accuracy"] = float(np.mean(rounded == gt_phase))
+        memory_plot = None
+        if self._drawer_records:
+            memory_plot, gts = self._evaluate_drawer(preds, metrics)
         self._episode_metrics.append(metrics)
 
         output_path = str(self._output_dir / f"{self._ep_name}.jpg")
         _plot_pred_vs_gt(
             preds, gts, self._ep_name, output_path, self._target_fps,
-            pred_phase=pred_phase, gt_phase=gt_phase,
+            pred_phase=pred_phase, gt_phase=gt_phase, memory_plot=memory_plot,
         )
         self._write_metrics()
         logger.info("Saved plot: %s  metrics=%s", output_path, metrics)
+
+    def _evaluate_drawer(self, actions, metrics):
+        query, supervision, memory, execution = map(np.asarray, zip(*self._drawer_records))
+        # Keep execution timing intact; score training targets at query + offset.
+        action_gt = np.stack([_build_master_state(self._gt_frame(i)) for i in supervision])
+        metrics["action_supervision_mae"] = float(np.mean(np.abs(actions - action_gt)))
+        dense = self._memory["representation"] == "full_state"
+        selected = np.arange(len(query)) if dense else np.unique(query, return_index=True)[1]
+        memory = memory[selected]
+        indices = supervision[selected] if dense else query[selected]
+        expected = self._drawer_targets[indices]
+        fields = self._memory["fields"]
+        predicted = memory.astype(np.int32) if not dense else np.empty_like(expected)
+        for col, field in enumerate(fields):
+            if dense:
+                lo, hi = self._memory["dense_layout"]["memory_fields"][field["name"]]
+                origin = self._memory["dense_layout"]["memory_dim"][0]
+                values = memory[:, lo - origin:hi - origin]
+                # Nearest implicit-zero one-hot prototype (zero below 0.5).
+                predicted[:, col] = np.where(values.max(axis=1) > .5, values.argmax(axis=1) + 1, 0)
+                encoded = np.eye(len(field["labels"]))[expected[:, col], 1:]
+                valid = self._drawer_valid[indices, col]
+                metrics[f"{field['name']}_mae"] = float(np.mean(np.abs(values[valid] - encoded[valid]))) if valid.any() else 0.0
+            else:
+                valid = np.ones(len(indices), dtype=bool)
+            metrics[f"{field['name']}_samples"] = int(valid.sum())
+            correct = predicted[:, col] == expected[:, col]
+            metrics[f"{field['name']}_accuracy"] = float(correct[valid].mean()) if valid.any() else 0.0
+            transitions = np.r_[False, np.diff(expected[:, col]) != 0] & valid
+            metrics[f"{field['name']}_transition_count"] = int(transitions.sum())
+            metrics[f"{field['name']}_transition_accuracy"] = float(correct[transitions].mean()) if transitions.any() else 0.0
+        np.savez_compressed(
+            self._output_dir / f"{self._ep_name}.npz", actions=actions, action_gt=action_gt,
+            execution_action_gt=np.asarray(self._gts),
+            query_target_indices=query, supervision_target_indices=supervision,
+            execution_target_indices=execution, query_source_indices=self._source_timeline[query],
+            supervision_source_indices=self._source_timeline[supervision],
+            execution_source_indices=self._source_timeline[execution],
+            memory_prediction=memory, memory_ids=predicted, memory_gt=expected,
+            memory_target_indices=indices, memory_source_indices=self._source_timeline[indices],
+            memory_valid=self._drawer_valid[indices] if dense else np.ones_like(expected, dtype=bool),
+        )
+        return (indices, predicted, expected, fields), action_gt
 
     def _write_metrics(self):
         if not self._episode_metrics:
@@ -720,6 +848,17 @@ class X2RobotOfflineController(RobotControllerBase):
             ))
             for name in metric_names
         }
+        if self._drawer_records:
+            for name in metric_names:
+                if name.endswith(("_samples", "_count")):
+                    summary["aggregate"][name] = sum(m[name] for m in self._episode_metrics)
+                elif name.startswith(("completed_layers_", "drawer_target_")):
+                    suffix = "_transition_accuracy" if name.endswith("_transition_accuracy") else name[name.rfind("_"):]
+                    count = name.removesuffix(suffix) + ("_transition_count" if suffix == "_transition_accuracy" else "_samples")
+                    weights = np.array([m[count] for m in self._episode_metrics])
+                    summary["aggregate"][name] = float(np.average(
+                        [m[name] for m in self._episode_metrics], weights=weights
+                    )) if weights.sum() else 0.0
         path = self._output_dir / "metrics.json"
         path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 

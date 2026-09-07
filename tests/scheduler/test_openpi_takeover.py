@@ -186,6 +186,8 @@ def test_mode_state_and_actions(stack):
     assert scheduler._step_event.is_set()  # gate released for the drop
 
     scheduler._pending_mode = "autonomous"
+    assert scheduler._chunk_invalidated() is True  # old input stays invalid
+    scheduler._iter_context_epoch = scheduler._context_epoch  # next observation
     assert scheduler._chunk_invalidated() is False
     scheduler._pending_mode = None
 
@@ -289,9 +291,10 @@ def test_mid_inference_phase_override_drops_chunk(stack):
         "master_state": np.zeros((H + 1 + 3, 14), dtype=np.float32),
     }
 
-    # no override: chunk executes, phase advances to the prediction
+    # no override: a successful chunk advances to the prediction
     req = scheduler.build_act_request(policy_result, robot_obs)
     assert req is not None
+    scheduler.after_execute(req)
     assert scheduler._phase == 2.0
 
     # override mid-inference: chunk dropped, manual phase intact
@@ -575,3 +578,34 @@ def test_takeover_autonomous_loop_e2e(stack):
     assert master.calls[-1] == ("set_mode", "idle")
     # the recorded provenance follows the run: idle → autonomous → idle
     assert slave.sources()[-3:] == ["idle", "autonomous", "idle"]
+
+
+@pytest.mark.parametrize("requested_mode", ["idle", "teleop", "cancel_idle"])
+@pytest.mark.parametrize("stack_name", ["stack", "memory_stack"])
+def test_mode_request_during_slave_execute_discards_feedback(request, monkeypatch, requested_mode, stack_name):
+    scheduler, _, master, _ = request.getfixturevalue(stack_name)
+    scheduler._transition_to("autonomous")
+    # Finish the first episode frame, then seed a committed recurrent target.
+    assert scheduler.run_iteration() == "ok"
+    scheduler._dense_memory = np.asarray([0.2, 0.3, 0.4], dtype=np.float32)
+    previous_memory = scheduler._dense_memory.copy()
+    previous_phase = scheduler._phase
+    previous_mirrors = len(master.mirror_executes())
+    call = scheduler._robot_client.call
+
+    def request_mode_before_execute_returns(request):
+        response = call(request)
+        if request["cmd"] == "execute":
+            assert scheduler._pending_feedback is not None
+            scheduler._set_pending("idle" if requested_mode == "cancel_idle" else requested_mode)
+            if requested_mode == "cancel_idle":
+                scheduler._set_pending("autonomous")
+        return response
+
+    monkeypatch.setattr(scheduler._robot_client, "call", request_mode_before_execute_returns)
+    assert scheduler.run_iteration() == "ok"
+    np.testing.assert_array_equal(scheduler._dense_memory, previous_memory)
+    assert scheduler._phase == previous_phase
+    assert len(master.mirror_executes()) == previous_mirrors
+    assert scheduler._pending_feedback is None
+    assert scheduler._policy_reset_pending is False

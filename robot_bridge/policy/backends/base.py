@@ -36,6 +36,16 @@ class PolicyBackend:
     def infer(self, obs: Dict[str, Any]) -> Dict[str, Any]:
         raise NotImplementedError
 
+    def reset(self) -> None:
+        """Clear state scoped to one episode.
+
+        Most backends are stateless between inference calls, so the
+        default is deliberately a successful no-op. Stateful backends
+        override this method without reloading model weights or other
+        reusable resources.
+        """
+        return
+
     def get_metadata(self) -> Dict[str, Any]:
         """Return policy metadata for scheduler auto-configuration.
 
