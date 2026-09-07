@@ -541,8 +541,8 @@
         "ckpt_setting": "m1mix-sdpa-formal100-4827"
       },
       "baseline": {
-        "success": 74,
-        "total": 90,
+        "success": 80,
+        "total": 100,
         "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_blocks_rollout100_wuwen1_gpu5_retry2/episode_diagnostics.jsonl",
         "commit": "4827f83bc0b23d40fa6ddc74edce34b2646d25ed",
         "first_50": {
@@ -550,29 +550,62 @@
           "total": 50,
           "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_blocks_rollout100_wuwen1_gpu5_retry2/episode_diagnostics.jsonl"
         },
-        "complete": false,
-        "formal_metadata_status": "running per parent remote observation; incomplete result, not a final baseline",
+        "complete": true,
+        "formal_metadata_status": "running_stale; final 80/100 independently verified from complete result artifacts",
         "throughput_ep_per_hour": {
           "value": null,
-          "quality": "not recorded; incomplete baseline"
+          "quality": "finished_at remains null; _result Timestamp not treated as completion timestamp"
         },
         "previous_snapshot": {
-          "success": 57,
-          "total": 71,
+          "success": 74,
+          "total": 90,
           "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_blocks_rollout100_wuwen1_gpu5_retry2/episode_diagnostics.jsonl",
-          "accepted_seed_range": [
-            100001,
-            100142
-          ]
+          "commit": "4827f83bc0b23d40fa6ddc74edce34b2646d25ed",
+          "first_50": {
+            "success": 38,
+            "total": 50,
+            "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_blocks_rollout100_wuwen1_gpu5_retry2/episode_diagnostics.jsonl"
+          },
+          "complete": false,
+          "formal_metadata_status": "running per parent remote observation; incomplete result, not a final baseline",
+          "throughput_ep_per_hour": {
+            "value": null,
+            "quality": "not recorded; incomplete baseline"
+          },
+          "previous_snapshot": {
+            "success": 57,
+            "total": 71,
+            "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_blocks_rollout100_wuwen1_gpu5_retry2/episode_diagnostics.jsonl",
+            "accepted_seed_range": [
+              100001,
+              100142
+            ]
+          },
+          "progress_observation": {
+            "reported_by": "parent",
+            "observed_at": "2026-09-07T21:16:00Z",
+            "host": "wuwen-1",
+            "pid": 2238606,
+            "status": "running",
+            "independently_polled": false,
+            "next_parent_check_not_before": "2026-09-07T22:16:00Z"
+          }
         },
-        "progress_observation": {
-          "reported_by": "parent",
-          "observed_at": "2026-09-07T21:16:00Z",
+        "accepted_seed_range": [
+          100001,
+          100194
+        ],
+        "last_episode": {
+          "episode_id": 99,
+          "seed": 100194
+        },
+        "verification_evidence": "configs/input_manifests/unified_sim_real_runtime.swap-blocks-final.json",
+        "process_observation": {
+          "source": "parent SSH check at 23:17 UTC",
           "host": "wuwen-1",
           "pid": 2238606,
-          "status": "running",
-          "independently_polled": false,
-          "next_parent_check_not_before": "2026-09-07T22:16:00Z"
+          "status": "exited",
+          "independently_polled": false
         }
       },
       "command_source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_blocks_rollout100_wuwen1_gpu5_retry2/command.txt",
@@ -648,7 +681,7 @@
       "继续同一个连续 100 episode run。",
       "不得因观察结果更换 seed、配置、checkpoint 或采样设置。"
     ],
-    "incomplete_baseline_note": "仅Mem-0 swap_blocks的100-episode基线仍不完整；74/90是父21:16 UTC进度，不作为完整历史baseline。swap_T已核实8/100，可作主要比较；first_50仍仅辅助。"
+    "incomplete_baseline_note": "九个simulation run均有完整100集历史baseline。50/100主比较完整历史baseline，first_50仅作同seed辅助；不能据观察结果更换seed或配置。"
   },
   "drawer_offline_replay": {
     "dataset": {
@@ -765,9 +798,9 @@
     },
     "mem0_m1mix_formal_tasks": {
       "host": "wuwen-1",
-      "status": "swap_T_result_complete; swap_blocks_running_reported_by_parent",
-      "source": "parent 21:16 UTC report plus read-only swap_T result verification; no process poll",
-      "observed_at": "2026-09-07T21:16:00Z",
+      "status": "both result sets complete; swap_blocks PID exited per parent SSH report",
+      "source": "parent 23:17 UTC report plus independent read-only swap_blocks artifact verification; no process poll",
+      "observed_at": "2026-09-07T23:17:00Z",
       "progress": {
         "swap_T": {
           "completed": 100,
@@ -777,26 +810,49 @@
           "process_status": "not_polled"
         },
         "swap_blocks": {
-          "completed": 90,
+          "completed": 100,
           "target": 100,
-          "success": 74,
+          "success": 80,
           "pid": 2238606,
-          "status": "running_reported_by_parent"
+          "status": "exited_reported_by_parent"
         }
       },
-      "baseline_update_policy": "swap_T verified final; swap_blocks stays incomplete; next parent check no earlier than 22:16 UTC, no autonomous polling",
+      "baseline_update_policy": "final baseline release for new profiles only; active executor manifests stay frozen",
       "previous_observation": {
-        "observed_at": "2026-09-07T20:15:00Z",
+        "host": "wuwen-1",
+        "status": "swap_T_result_complete; swap_blocks_running_reported_by_parent",
+        "source": "parent 21:16 UTC report plus read-only swap_T result verification; no process poll",
+        "observed_at": "2026-09-07T21:16:00Z",
         "progress": {
           "swap_T": {
-            "completed": 99,
+            "completed": 100,
             "target": 100,
-            "success": 8
+            "success": 8,
+            "result_status": "complete",
+            "process_status": "not_polled"
           },
           "swap_blocks": {
-            "completed": 82,
+            "completed": 90,
             "target": 100,
-            "success": 66
+            "success": 74,
+            "pid": 2238606,
+            "status": "running_reported_by_parent"
+          }
+        },
+        "baseline_update_policy": "swap_T verified final; swap_blocks stays incomplete; next parent check no earlier than 22:16 UTC, no autonomous polling",
+        "previous_observation": {
+          "observed_at": "2026-09-07T20:15:00Z",
+          "progress": {
+            "swap_T": {
+              "completed": 99,
+              "target": 100,
+              "success": 8
+            },
+            "swap_blocks": {
+              "completed": 82,
+              "target": 100,
+              "success": 66
+            }
           }
         }
       }

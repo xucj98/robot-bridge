@@ -1,0 +1,79 @@
+{
+  "run_id": "mem0_swap_blocks",
+  "source_root": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_blocks_rollout100_wuwen1_gpu5_retry2",
+  "source_commit": "4827f83bc0b23d40fa6ddc74edce34b2646d25ed",
+  "parent_observation_at": "2026-09-07T23:17:00Z",
+  "verification": "read-only result artifacts; no process/GPU poll",
+  "success": 80,
+  "total": 100,
+  "success_rate": 0.8,
+  "first_50": {
+    "success": 38,
+    "total": 50
+  },
+  "accepted_seed_range": [
+    100001,
+    100194
+  ],
+  "last_episode": {
+    "episode_id": 99,
+    "seed": 100194
+  },
+  "checks": [
+    "100 consecutive episode IDs 0..99",
+    "summary/_result/diagnostics/eval_log agree: 80/100",
+    "first50 derived from accepted diagnostic order",
+    "command/config/metadata commit and task settings agree"
+  ],
+  "process_observation": {
+    "source": "parent SSH check at 23:17 UTC",
+    "host": "wuwen-1",
+    "pid": 2238606,
+    "status": "exited",
+    "independently_polled": false
+  },
+  "preserved_metadata_discrepancies": {
+    "status": "running",
+    "result_valid_for_main_table": false,
+    "finished_at": null,
+    "config_file_created_by_evaluator": "eval_result/mem0_official_m1mix_sdpa_formal100_fix3dbd7ae_20260907/swap_blocks_rollout100_local_gpu0/config.yaml",
+    "command_file_created_by_evaluator": "eval_result/mem0_official_m1mix_sdpa_formal100_fix3dbd7ae_20260907/swap_blocks_rollout100_local_gpu0/command.txt"
+  },
+  "files": [
+    {
+      "path": "episode_diagnostics.jsonl",
+      "size": 26510,
+      "sha256": "b0abfef26cd6ac8885ced22c2eee766dab9d55cacc4fe41f543ec74c464a11da"
+    },
+    {
+      "path": "diagnostics_summary.json",
+      "size": 529,
+      "sha256": "e9f87b1c26cd312fe64d797f57c63022d9090a18adde00547315b74765d3cf8c"
+    },
+    {
+      "path": "_result.txt",
+      "size": 170,
+      "sha256": "dd453de122f857b6801aa0b1196f3ed283ef80e4f7b524161f4abdf4adfc9e3a"
+    },
+    {
+      "path": "eval_log.txt",
+      "size": 6976,
+      "sha256": "251d5070604169f68ef55dec66abd9725b2671c302cfdbb45dc4b3f26522e603"
+    },
+    {
+      "path": "formal_metadata.json",
+      "size": 7511,
+      "sha256": "256c8bf3a07980fd54db90e6660168ffdaaf060a367daff4754789be114b49be"
+    },
+    {
+      "path": "config.yaml",
+      "size": 9969,
+      "sha256": "ed8a330b03ba07f50082b58c93aac608dd1c03d856fe21b4c2b2e34e01a217ae"
+    },
+    {
+      "path": "command.txt",
+      "size": 1347,
+      "sha256": "0c510b2cf8381935294836bb4c73e628412cf457d86856551a4e1e92878cd576"
+    }
+  ]
+}
