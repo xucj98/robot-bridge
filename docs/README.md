@@ -41,6 +41,7 @@
 | [policy-manager-ux.md](design/policy-manager-ux.md) | as-built | Policy Manager 交互设计：模型同步/部署 Web 页面的信息架构与核心流程（多实例选 GPU/端口、训练服务器增删）|
 | [policy-manager.md](design/policy-manager.md) | as-built | Policy Manager 实现设计：目录布局、后端描述符、训练服务器列表、同步队列、多实例生命周期与显存换算、控制面协议 |
 | [launcher.md](design/launcher.md) | as-built | 主臂机上的常驻启动器：ssh 授权、现场设置热改（写 `~/.robot_bridge_env.sh`）、经 tmux 会话启停主臂/从臂/scheduler |
+| [unified-sim-real-runtime.md](design/unified-sim-real-runtime.md) | 设计提案 | 统一 canonical openpi、RMBench 仿真 controller、sim/real rollout 与组合式 scheduler 的目标架构、迁移计划和验收标准 |
 
 ## bench/ — 实验与优化报告
 
