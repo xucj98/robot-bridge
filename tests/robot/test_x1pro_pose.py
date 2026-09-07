@@ -63,6 +63,25 @@ def test_validate_pose_limits_and_finite_values():
             validate_pose(*values)
 
 
+def test_read_pose_clamps_small_boundary_noise_without_relaxing_commands():
+    robot = FakeRobot()
+    robot.lift_value = 0.780005931854248
+    robot.yaw = -1.200005
+    robot.pitch = 0.900005
+
+    assert read_pose(robot) == validate_pose(0.78, -1.2, 0.9)
+    with pytest.raises(ValueError):
+        validate_pose(robot.lift_value, robot.yaw, robot.pitch)
+
+
+def test_read_pose_rejects_measurements_beyond_noise_tolerance():
+    robot = FakeRobot()
+    robot.lift_value = 0.79
+
+    with pytest.raises(ValueError, match="lift outside"):
+        read_pose(robot)
+
+
 def test_apply_pose_sets_values_and_restores_end_pose(fake_sdk):
     robot = FakeRobot()
     target = validate_pose(0.55, -0.25, 0.45)

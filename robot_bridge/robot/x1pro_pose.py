@@ -18,6 +18,14 @@ HEAD_YAW_MAX = 1.20
 HEAD_PITCH_MIN = -0.06
 HEAD_PITCH_MAX = 0.90
 
+# The SDK reports measured positions as float32-like values.  At a mechanical
+# limit, readback can therefore land a few micrometres / microradians outside
+# the configured command range (for example 0.7800059 m for a 0.78 m lift
+# target).  Keep command validation strict, but tolerate this small readback
+# noise and clamp it back to the advertised limit.
+LIFT_READBACK_TOLERANCE = 1e-3
+HEAD_READBACK_TOLERANCE = 1e-3
+
 
 @dataclass(frozen=True)
 class X1ProPose:
@@ -63,11 +71,43 @@ def validate_pose(lift: Any, head_yaw: Any, head_pitch: Any) -> X1ProPose:
     return X1ProPose(lift=lift_f, head_yaw=yaw_f, head_pitch=pitch_f)
 
 
+def _normalize_readback(
+    value: Any,
+    label: str,
+    lower: float,
+    upper: float,
+    tolerance: float,
+) -> float:
+    """Validate an SDK measurement and clamp only small boundary noise."""
+    number = _finite_float(value, label)
+    if number < lower - tolerance or number > upper + tolerance:
+        raise ValueError(f"{label} outside [{lower}, {upper}]: {number}")
+    return min(max(number, lower), upper)
+
+
 def read_pose(robot) -> X1ProPose:
     """Read the current lift and head pose through the x2robot SDK."""
     lift = robot.lift.get_lift_position()
     head = robot.head.get_pose()
-    return validate_pose(lift.position, head.yaw, head.pitch)
+    return X1ProPose(
+        lift=_normalize_readback(
+            lift.position, "lift", LIFT_MIN, LIFT_MAX, LIFT_READBACK_TOLERANCE
+        ),
+        head_yaw=_normalize_readback(
+            head.yaw,
+            "head yaw",
+            HEAD_YAW_MIN,
+            HEAD_YAW_MAX,
+            HEAD_READBACK_TOLERANCE,
+        ),
+        head_pitch=_normalize_readback(
+            head.pitch,
+            "head pitch",
+            HEAD_PITCH_MIN,
+            HEAD_PITCH_MAX,
+            HEAD_READBACK_TOLERANCE,
+        ),
+    )
 
 
 def apply_pose(
