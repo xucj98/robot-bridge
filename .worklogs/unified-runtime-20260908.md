@@ -218,3 +218,9 @@ DM05 history正式已于07:18:29启动，launcher2563633，batch bridge-runtime-
 Pi05full正式07:23:11启动，launcher2564226，batch bridge-pi05-smoke-execution-20260908-pi05-full-formal-f1_formal；bridge2a3bc0d/RMcb884f8/OD-independent-openpi4d2468f；启动报告1/1success。smoke与formal顺序复用本任务各role独享Warp cache，原children已退出且查无其他使用者，不修改identity校验。
 Gibbs旧swapblocks80/100、前50=38/50已独立核实并集成bridge a7e4303/RM xcj-dev fd53323；运行executor的manifest保持不变。
 新增Terra max Bohr负责两个drawer模型同五集实际offline，独立workspace bridge-drawer-offline-execution-20260908、实际wuwen-1 GPU1，启动前guard；James负责独立final integration审计，workspace bridge-runtime-final-integration-review-20260908，不占GPU。已完成Gibbs关闭。
+
+## 07:49 Mem0正式进入rollout
+
+Hubble exact-tested提交bridge c09850c、Mem0 profile b14fd9da04af7fb7b3bd21c8ed17770aee1436c7。首次formal因把smoke原始{run_dir}/warp-role模板改literal路径而launch identity拒绝，0accepted；恢复原模板在新batch执行，无runtime改动。
+最终batch bridge-mem0-formal100-execution-20260908-put-back-block-template-20260907T234521Z_formal/mem0_put_back_block，实际wuwen-1GPU2，wrapper2592906、runner2600044；23:48:36UTC已accepted episode0 seed100000，identity gate通过。完整结果位于原bridge eval_result同batch。
+Boole（Terra max）独立workspace bridge-remaining-evals-20260908准备其余六profile，优先DMnohistory/Piserial，wuwen-1空闲GPU0/5/6/7需启动guard；GPU1为Bohr drawer留用。
