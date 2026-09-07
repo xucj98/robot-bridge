@@ -19,15 +19,15 @@ bash scripts/worktree_env/create_worktree_env.sh \
   --workspace "/path/to/Projects/workspace/<task-role-id>" \
   --ref <source-commit> \
   --branch codex/<task-role-id> \
-  --source-root "$PWD" \
   --uv <shared-uv> \
   --python <shared-cpython-3.11> \
   --cache-dir <shared-uv-cache>
 ```
 
 省略 `--source-root` 时，脚本通过 Git common dir 使用主 checkout 作为 `.local`、`logs/` 和
-`eval_result/` 的共享实体来源。实施 agent 不应改动主 checkout 时，传入自己的 source
-worktree，如上例。目标已存在、分支已存在或输入 ref 不含受版本控制的 `uv.lock` 时，脚本会
+`eval_result/` 的共享实体来源，产物实体始终保留在原仓库。`--source-root` 仅用于显式指定
+原持久源码根（绝对路径），不得指向临时任务 worktree。目标已存在、分支已存在或输入 ref
+不含受版本控制的 `uv.lock` 时，脚本会
 停止且不覆盖已有内容。
 
 脚本先检查目标 ref 的 `uv.lock` 与 `pyproject.toml`，再在新 worktree 用：
