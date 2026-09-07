@@ -1,0 +1,270 @@
+{
+  "schema_version": 1,
+  "source_host": "wuwen-11",
+  "scope": "params/assets and run metadata compared separately",
+  "checkpoints": [
+    {
+      "id": "rearrange_full",
+      "passed": true,
+      "params_assets": [
+        {
+          "path": "assets/rearrange_blocks_demo_clean_state_shared_memory/norm_stats.json",
+          "size": 5986,
+          "sha256": "4cfec1d6df50c68daebf7f5b6251ecb6a5a2a8cea187f38747898ee27c894cf7"
+        },
+        {
+          "path": "params/_METADATA",
+          "size": 22038,
+          "sha256": "4292d734e52ebf8111126bc166d60a48c592d532472c2ca5461a283759ee8ea4"
+        },
+        {
+          "path": "params/_sharding",
+          "size": 12797,
+          "sha256": "7e65c8b63fafedfedb52bf416d6bfde394c1c88fd28dc02f18a7911f2581c183"
+        },
+        {
+          "path": "params/d/b6527cd981ec53f886db37a13a02650b",
+          "size": 2185,
+          "sha256": "4fa7e6bf743f26d08dd0fb7b92e9a9228b2cd56836b37915c61b0501f7032e11"
+        },
+        {
+          "path": "params/manifest.ocdbt",
+          "size": 117,
+          "sha256": "a1d19da509bdb3178942d42fc4b1ff85a4b791dab15ceb1b4ee8e22c73a326a7"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/04a0ab28774bf080e8afe0891e698c48",
+          "size": 2240276606,
+          "sha256": "672c9cf4fe9dee85b6b2448f1058dd3a2f9cbedd0040ef75fb62ae8db856eb60"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/1f4aea0d6a00830be37b31742ed38f3b",
+          "size": 16790379,
+          "sha256": "9656a1dd43d39f60e69acf6419c40facc0037662029a29c2e5c455ed6d5a68d9"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/3a66e6d35bb87e720ff533a8f0fd59cb",
+          "size": 1956968105,
+          "sha256": "74260d82b3d1de4660f2be70a0eace6a0d28caa982edae1127f37e00dec7359d"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/4055dce4694b4f1cc0874d4c8e901fbd",
+          "size": 5368,
+          "sha256": "4121c8aa8b59b30ad3c2d4d1dcbd8237d0c035d7720be0b1076f2841f5d11cfc"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/803cf60752f3bf60c1807af5462c9666",
+          "size": 8144910,
+          "sha256": "72d53d9663c7fc188b2bc378cad89bf1e4271492d41a6e239bfb53a704339a71"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/9039b9f0bf96df0c0fedf1c493c50545",
+          "size": 2393625626,
+          "sha256": "fd49702a9232ebae2736d655ed2936bc7392c774dfa6cb920553aa221aef2509"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/a2a3c42efc17de4cce84a525069a1bfa",
+          "size": 5572399,
+          "sha256": "1d95cd98d058ec6ee611614d90054d7677fe2927161ca1d6943e716e0c407456"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/a586d85c9e22e1b2ecf0135212f58bba",
+          "size": 213,
+          "sha256": "fff2f8b328c86ab34912c01d5758210df1805bcd73e3709be401d1989b9b18c3"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/b37d76bff679e18fb1ea410960b1b02c",
+          "size": 70041474,
+          "sha256": "bb8702b07dcf5ab5e29d63461aea7b9b8aa5040372aaee652928dc29a04206e8"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/be03ccbb79823e6dc1481851290d2814",
+          "size": 2240417856,
+          "sha256": "8d838401b465a69bbf502dc608bd9fc505ba95afd0f218ca0ce7a2a71ac86002"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/c6e1dfd0f729002658a860fd2e9e8a24",
+          "size": 2240419966,
+          "sha256": "6a5c8db80b44c47b5c510323347bfee0cccbc96ad4b8729672a5a4c0c128ceab"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/d3f2da7fb9ae7ccdd1c5e654bff632d2",
+          "size": 1234237273,
+          "sha256": "d195c5ed608367f238ba6a73630c1224f9c021948e5146ee7a99ba6d3bef0dad"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/f8f1424328d6882452ea5d11d651cd1a",
+          "size": 34944743,
+          "sha256": "436446b2467971f62efabf6aad7c92709e9a21158847c9dbaf9b16a2c2e50474"
+        },
+        {
+          "path": "params/ocdbt.process_0/manifest.ocdbt",
+          "size": 495,
+          "sha256": "8d9a7d5511201fb6f91da96b3b0524afd93c69080189906562805152f53e517e"
+        }
+      ],
+      "metadata": [
+        {
+          "path": "command.txt",
+          "size": 460,
+          "sha256": "040ed67a18ca724c72d3c28fcad57635333f65bde3d7bf7d33f34f91dfa8e089"
+        },
+        {
+          "path": "rmbench_data_meta/convert_command.txt",
+          "size": 254,
+          "sha256": "31f53fab5032f2d144e935fb168cc09f2da4604e50d14b88f65aa97af03ee18d"
+        },
+        {
+          "path": "rmbench_data_meta/key_state_config.yaml",
+          "size": 5147,
+          "sha256": "9dcb66637b25bad329c6c554acdb0d92a3d07fd5e5e1d1c1f83cbe0a7ecbe5a7"
+        },
+        {
+          "path": "rmbench_data_meta/source_data_command.txt",
+          "size": 223,
+          "sha256": "d7b524d3282e8d1f9f9e4a4ed02dcc856461d9fd211078f5bb4ef84c549c085f"
+        },
+        {
+          "path": "rmbench_data_meta/source_data_config.yaml",
+          "size": 4816,
+          "sha256": "38a79c77c6435904e2bb10e4529f5197758166da4e17cedd35bb3699a638be88"
+        },
+        {
+          "path": "train_config.yaml",
+          "size": 2341,
+          "sha256": "844d5be37c70410353f6d96aa1c301b1ac4f0ac6b991c3cf3077dbffa79339d9"
+        }
+      ],
+      "target_manifest_sha256": "e1b1d7af9dd131e8302b51b1052a8ad82c4095eb81e8fe52c5ff2bdce604bc31"
+    },
+    {
+      "id": "rearrange_serial",
+      "passed": true,
+      "params_assets": [
+        {
+          "path": "assets/rearrange_blocks_state_token/norm_stats.json",
+          "size": 3534,
+          "sha256": "9d70e8b243ce263e9adf53b7d65e18248c9ee2a0daa4647fc3fdee69adf8b9bc"
+        },
+        {
+          "path": "params/_METADATA",
+          "size": 23580,
+          "sha256": "9f87c841e83c869dced3f5adf5d3764d54f8be866f40ae1e04c03cd954bddcad"
+        },
+        {
+          "path": "params/_sharding",
+          "size": 13953,
+          "sha256": "92bf71e7e092d10b811e14321cf7ac1981253f40aec4521cb1a07bf4364565ba"
+        },
+        {
+          "path": "params/d/7799dd8f3ff49e2a5a6ad0b4670e7bf3",
+          "size": 2326,
+          "sha256": "cc9e4c7864c24b955d4825e727db5204878129af32d4beb6852a790eac703660"
+        },
+        {
+          "path": "params/manifest.ocdbt",
+          "size": 117,
+          "sha256": "8f43ff3635da290278f71a8eeaea9ffe9dbc6a836994f1c735fdcd203eaf92bd"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/06ce200ec7a5bb6237a2b1cafbb13909",
+          "size": 34945414,
+          "sha256": "47eae800955ffad179b468d1fcf6b0da77110e2fa9a29fead0381036ed8eb756"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/40f96ad859045cbb8e37b06a806b258a",
+          "size": 3077108146,
+          "sha256": "63b1e833b07c0625b445cbfed47961b9c691e9a29c55fc0f6bd3f078ad8c75b0"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/496a0f798678a82e43d3ed853cacaf27",
+          "size": 213,
+          "sha256": "fff2f8b328c86ab34912c01d5758210df1805bcd73e3709be401d1989b9b18c3"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/5c47a0c4eae0c2cfaaa24cd03f6f5dc9",
+          "size": 2310,
+          "sha256": "8fbe212fd008afff09d3456e00a365a49a6be3e0d8658f9f5596602e8aa7920e"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/64ac0bd428f13522cf4a1fa6a0397531",
+          "size": 2240272844,
+          "sha256": "29560f63bb6940d430db8d119e4a7ada5edecb3cac374c7d601a6aa5ef9461e1"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/6aebd8ee4fadb618465bd4069512153a",
+          "size": 2176614081,
+          "sha256": "4d9a0e08edda14fd905cb7b5c732211e42d6c8dca5389b8825a1b22fda0095ca"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/ad627a91ed4099c8bbde3d6a04f4fd16",
+          "size": 264997,
+          "sha256": "c605b82e0003db7a678140490cde013579e296c0c20c5d4d564f493efbadef09"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/ae90bdfe808dd6b67b9eaa62868a96cf",
+          "size": 30373493,
+          "sha256": "ac52bc31de03a29314e18b85db7bf7b8151728ce1b31eee3825ddac76c75cb32"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/ce5842d8ae722c422f050b3c99284a8f",
+          "size": 5468,
+          "sha256": "603a5fc7ab9e8d0eeab06ec84996844b2a3a726608540a31d8dd4ac2435ef36e"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/d510999df74da18a7350526ac9f1c61d",
+          "size": 336086437,
+          "sha256": "d4b3952b613c86e459341d48182f7eb8238292bfb823ffa3ee0db2dffcb4855b"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/e508beb7ac429aad75dc01a3ba28b836",
+          "size": 2240414197,
+          "sha256": "624d313e1ca73c008435f734882de8ac82c7ee46ce08b02dbb8792021cabb33e"
+        },
+        {
+          "path": "params/ocdbt.process_0/d/fe4b5d293df8d072955f6586fb3242bd",
+          "size": 2305530548,
+          "sha256": "cdfb973665f7dce46ad8a25f2243784f59c94b6ca00b389f7e786630114bd021"
+        },
+        {
+          "path": "params/ocdbt.process_0/manifest.ocdbt",
+          "size": 448,
+          "sha256": "89686a822b07929bf1e7ec9f0ee2b8810e71a67f5801fdbf0e510a4c0b505881"
+        }
+      ],
+      "metadata": [
+        {
+          "path": "command.txt",
+          "size": 518,
+          "sha256": "e7ad0be2b8ee126dc5ec3f05b73552ac2b652e64718689111aa18c45066a9e68"
+        },
+        {
+          "path": "rmbench_data_meta/convert_command.txt",
+          "size": 254,
+          "sha256": "31f53fab5032f2d144e935fb168cc09f2da4604e50d14b88f65aa97af03ee18d"
+        },
+        {
+          "path": "rmbench_data_meta/key_state_config.yaml",
+          "size": 5147,
+          "sha256": "9dcb66637b25bad329c6c554acdb0d92a3d07fd5e5e1d1c1f83cbe0a7ecbe5a7"
+        },
+        {
+          "path": "rmbench_data_meta/source_data_command.txt",
+          "size": 223,
+          "sha256": "d7b524d3282e8d1f9f9e4a4ed02dcc856461d9fd211078f5bb4ef84c549c085f"
+        },
+        {
+          "path": "rmbench_data_meta/source_data_config.yaml",
+          "size": 4816,
+          "sha256": "38a79c77c6435904e2bb10e4529f5197758166da4e17cedd35bb3699a638be88"
+        },
+        {
+          "path": "train_config.yaml",
+          "size": 2823,
+          "sha256": "381cd9b944e0758a60b94fb8c32921235374c8ec1575209ca5cf7af51ab9b45a"
+        }
+      ],
+      "target_manifest_sha256": "464389229865ae8f1b62fcacfd288ba9a37830b705c0139fa13c518d1f447c0f"
+    }
+  ]
+}

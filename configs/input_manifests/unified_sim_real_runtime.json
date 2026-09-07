@@ -2,16 +2,10 @@
   "schema_version": 1,
   "purpose": "统一仿真/真机运行时正式验收的输入、既有基线与中期 gate；仅记录可复用输入，不实现运行时代码。",
   "stage": {
-    "status": "baseline_and_drawer_inputs_ready",
-    "ready_for_parent": [
-      "可按本文件安排 runner 与 review。",
-      "drawer 两个离线回放可使用已固定的同一组五个原始 episode。",
-      "DM05 与 Mem-0 checkpoint 输入已存在；Pi05 rearrange 两个 checkpoint 须等待本文件所列传输完成核验。"
-    ],
-    "pending": [
-      "Pi05 rearrange full/serial 权重传输及全树哈希。",
-      "drawer 五个 episode 的全内容树哈希。"
-    ]
+    "status": "inputs_ready",
+    "verified_at": "2026-09-07T20:24:17.123829+00:00",
+    "pending": [],
+    "scope": "Checkpoint/data identity and hash ready; formal execution still requires runner smoke, code/environment review and fixed runtime commit."
   },
   "path_aliases": {
     "RMBench": "RMBench repository root",
@@ -80,11 +74,13 @@
       "metadata": {
         "source": "wuwen11_RMBench/policy/pi05/checkpoints/pi05_full_key_state/shared_memory_full_key_state_seed0/metadata",
         "destination": "RMBench/policy/pi05/checkpoints/pi05_full_key_state/shared_memory_full_key_state_seed0/30000/metadata",
-        "status": "copied_without_overwrite",
-        "hash": "pending"
+        "status": "verified_equal_to_source_run_metadata",
+        "hash": "63e0cd7387bc688270c2fdb8597a5c3047b8f41ddd57672ae04482bf6c9b2bd9",
+        "hash_method": "SHA256 UTF-8 json.dumps(rows,sort_keys=True,separators=(comma,colon)); rows sorted by path with path,size,sha256",
+        "evidence": "configs/input_manifests/unified_sim_real_runtime.hash-evidence.json"
       },
       "transfer": {
-        "status": "in_progress",
+        "status": "verified_complete",
         "owner": "input-audit subagent; parent may take over monitoring",
         "source": "wuwen11_RMBench/policy/pi05/checkpoints/pi05_full_key_state/shared_memory_full_key_state_seed0/30000",
         "destination": "RMBench/policy/pi05/checkpoints/pi05_full_key_state/shared_memory_full_key_state_seed0/30000",
@@ -94,17 +90,24 @@
         "log": "RMBench/policy/pi05/checkpoints/_input_audit_transfer/full_key_state_30000.rsync.log",
         "copy_policy": "rsync -a --ignore-existing --partial; never overwrite existing destination files",
         "exit_verification": {
-          "require_exit_code": 0,
-          "dry_run_only": true,
-          "weights_and_assets_check": "rsync --archive --checksum --dry-run --itemize-changes --delete --exclude=/metadata/ source_step/ destination_step/ emits no itemized changes",
-          "weights_and_assets_content_check": "source_step and destination_step (excluding destination metadata) sorted per-file SHA-256 manifests have identical digest",
-          "metadata_content_check": "source_run/metadata and destination_step/metadata sorted per-file SHA-256 manifests have identical digest"
-        }
+          "status": "passed_by_content",
+          "process_exit_code": null,
+          "note": "No persisted exit code; content verified against remote, no transfer repeated.",
+          "params_assets_files": 19,
+          "metadata_files": 6
+        },
+        "verified_at": "2026-09-07T20:24:17.123829+00:00"
       },
       "tree_hash": {
-        "status": "pending_after_transfer",
-        "method": "SHA-256 of sorted per-file SHA-256 manifest, relative to checkpoint root"
-      }
+        "status": "ready",
+        "scope": "params and assets only",
+        "digest": "6b548cf0b74eedb2eb665740a849187dbeac4c1f280d77bd3e287a1b0c097736",
+        "method": "SHA256 UTF-8 json.dumps(rows,sort_keys=True,separators=(comma,colon)); rows sorted by path with path,size,sha256",
+        "evidence": "configs/input_manifests/unified_sim_real_runtime.hash-evidence.json",
+        "evidence_sha256": "5cc94b7e489fe6fbc19df68f67b849b21571ce1965c750df4e096af1e8dc041f",
+        "entry_id": "rearrange_full"
+      },
+      "input_ready": true
     },
     {
       "id": "pi05_rearrange_serial",
@@ -115,11 +118,13 @@
       "metadata": {
         "source": "wuwen11_RMBench/policy/pi05/checkpoints/pi05_rearrange_state_token_boundary_ablation/shared_memory_serial_soft_seed0/metadata",
         "destination": "RMBench/policy/pi05/checkpoints/pi05_rearrange_state_token_boundary_ablation/shared_memory_serial_soft_seed0/30000/metadata",
-        "status": "copied_without_overwrite",
-        "hash": "pending"
+        "status": "verified_equal_to_source_run_metadata",
+        "hash": "7008e03a9b98c5ac180467e5d1f3a3ac0f1c42b09968d232a80f8f8282f98ca3",
+        "hash_method": "SHA256 UTF-8 json.dumps(rows,sort_keys=True,separators=(comma,colon)); rows sorted by path with path,size,sha256",
+        "evidence": "configs/input_manifests/unified_sim_real_runtime.hash-evidence.json"
       },
       "transfer": {
-        "status": "in_progress",
+        "status": "verified_complete",
         "owner": "input-audit subagent; parent may take over monitoring",
         "source": "wuwen11_RMBench/policy/pi05/checkpoints/pi05_rearrange_state_token_boundary_ablation/shared_memory_serial_soft_seed0/30000",
         "destination": "RMBench/policy/pi05/checkpoints/pi05_rearrange_state_token_boundary_ablation/shared_memory_serial_soft_seed0/30000",
@@ -129,17 +134,24 @@
         "log": "RMBench/policy/pi05/checkpoints/_input_audit_transfer/serial_soft_30000.rsync.log",
         "copy_policy": "rsync -a --ignore-existing --partial; never overwrite existing destination files",
         "exit_verification": {
-          "require_exit_code": 0,
-          "dry_run_only": true,
-          "weights_and_assets_check": "rsync --archive --checksum --dry-run --itemize-changes --delete --exclude=/metadata/ source_step/ destination_step/ emits no itemized changes",
-          "weights_and_assets_content_check": "source_step and destination_step (excluding destination metadata) sorted per-file SHA-256 manifests have identical digest",
-          "metadata_content_check": "source_run/metadata and destination_step/metadata sorted per-file SHA-256 manifests have identical digest"
-        }
+          "status": "passed_by_content",
+          "process_exit_code": null,
+          "note": "No persisted exit code; content verified against remote, no transfer repeated.",
+          "params_assets_files": 18,
+          "metadata_files": 6
+        },
+        "verified_at": "2026-09-07T20:24:17.123829+00:00"
       },
       "tree_hash": {
-        "status": "pending_after_transfer",
-        "method": "SHA-256 of sorted per-file SHA-256 manifest, relative to checkpoint root"
-      }
+        "status": "ready",
+        "scope": "params and assets only",
+        "digest": "f6d1829397a903ddd4241146f42c1b4dc513cd10ae84d46cb8ffc963eebcde96",
+        "method": "SHA256 UTF-8 json.dumps(rows,sort_keys=True,separators=(comma,colon)); rows sorted by path with path,size,sha256",
+        "evidence": "configs/input_manifests/unified_sim_real_runtime.hash-evidence.json",
+        "evidence_sha256": "5cc94b7e489fe6fbc19df68f67b849b21571ce1965c750df4e096af1e8dc041f",
+        "entry_id": "rearrange_serial"
+      },
+      "input_ready": true
     },
     {
       "id": "pi05_drawer_s2m_full",
@@ -150,12 +162,14 @@
       "tree_hash": {
         "status": "ready",
         "digest": "9c2a6eb51d5e76ed02ad5f04390d3b6dfc751e4b73e82fa427c4d438c0652906",
-        "method": "SHA-256 of sorted per-file SHA-256 manifest, relative to checkpoint root"
+        "method": "SHA256 original sha256sum lines (two spaces, ./relative_path, newline); saved per-file rows in evidence",
+        "evidence": "configs/input_manifests/unified_sim_real_runtime.static-hashes.json"
       },
       "metadata": {
         "path": "RMBench/policy/pi05/checkpoints/pi05_x1pro_drawer_sorting_s2m_full_state/s2m_full_state_v2_seed42/30000/metadata",
         "status": "present"
-      }
+      },
+      "input_ready": true
     },
     {
       "id": "pi05_drawer_s2m_serial",
@@ -166,12 +180,14 @@
       "tree_hash": {
         "status": "ready",
         "digest": "e961bf623eb527a91b3609763edcab620aea1203da7d7e813e489a17d91fe6a5",
-        "method": "SHA-256 of sorted per-file SHA-256 manifest, relative to checkpoint root"
+        "method": "SHA256 original sha256sum lines (two spaces, ./relative_path, newline); saved per-file rows in evidence",
+        "evidence": "configs/input_manifests/unified_sim_real_runtime.static-hashes.json"
       },
       "metadata": {
         "path": "RMBench/policy/pi05/checkpoints/pi05_x1pro_drawer_sorting_s2m_serial_soft/s2m_serial_soft_v2_seed42/30000/metadata",
         "status": "present"
-      }
+      },
+      "input_ready": true
     },
     {
       "id": "dm05_history",
@@ -182,9 +198,11 @@
       "tree_hash": {
         "status": "ready",
         "digest": "42863e22240a59ab1431b0d1be5f0bc86f933da0c5ba1f6b22b771683b97d3ef",
-        "method": "SHA-256 of sorted per-file SHA-256 manifest, relative to checkpoint root"
+        "method": "SHA256 original sha256sum lines (two spaces, ./relative_path, newline); saved per-file rows in evidence",
+        "evidence": "configs/input_manifests/unified_sim_real_runtime.static-hashes.json"
       },
-      "model_safetensors_bytes": 11658431136
+      "model_safetensors_bytes": 11658431136,
+      "input_ready": true
     },
     {
       "id": "dm05_nohistory",
@@ -195,9 +213,11 @@
       "tree_hash": {
         "status": "ready",
         "digest": "054a17f43a8117e7d0e33a3d11e190b0f1da6480cce553ec4f8f392baebe62b1",
-        "method": "SHA-256 of sorted per-file SHA-256 manifest, relative to checkpoint root"
+        "method": "SHA256 original sha256sum lines (two spaces, ./relative_path, newline); saved per-file rows in evidence",
+        "evidence": "configs/input_manifests/unified_sim_real_runtime.static-hashes.json"
       },
-      "model_safetensors_bytes": 11658431136
+      "model_safetensors_bytes": 11658431136,
+      "input_ready": true
     },
     {
       "id": "mem0_m1mix",
@@ -215,7 +235,8 @@
       "state_stats": {
         "path": "RMBench/policy/Mem-0/checkpoints/m1_mix/norm_stats/norm_stats.json",
         "sha256": "b4c7f281bfebd142b9b1b74c535c5d05ffb94a3ff3d6f94dbddda1a33921c657"
-      }
+      },
+      "input_ready": true
     }
   ],
   "run_profiles": {
@@ -290,7 +311,10 @@
           "total": 50,
           "source": "wuwen11_RMBench/eval_result/pi05_rearrange_shared_memory_representation/full_key_state_seed0@ckpt30k_step30_100ep_seed0/episode_diagnostics.jsonl"
         },
-        "accepted_seed_range": [100000, 100099],
+        "accepted_seed_range": [
+          100000,
+          100099
+        ],
         "complete": true,
         "throughput_ep_per_hour": {
           "value": 55.1,
@@ -320,7 +344,10 @@
           "total": 50,
           "source": "wuwen11_RMBench/eval_result/pi05_rearrange_shared_memory_representation/serial_soft_seed0@ckpt30k_step30_100ep_seed0/episode_diagnostics.jsonl"
         },
-        "accepted_seed_range": [100000, 100099],
+        "accepted_seed_range": [
+          100000,
+          100099
+        ],
         "complete": true,
         "throughput_ep_per_hour": {
           "value": 50.2,
@@ -349,7 +376,10 @@
           "total": 50,
           "source": "RMBench/eval_result/dm05_formal_20260906/local_history30_ckpt20000/episode_diagnostics.jsonl"
         },
-        "accepted_seed_range": [100001, 100194],
+        "accepted_seed_range": [
+          100001,
+          100194
+        ],
         "complete": true,
         "throughput_ep_per_hour": {
           "value": null,
@@ -378,7 +408,10 @@
           "total": 50,
           "source": "RMBench/eval_result/dm05_formal_20260906/wuwen1_nohistory_ckpt20000/episode_diagnostics.jsonl"
         },
-        "accepted_seed_range": [100001, 100185],
+        "accepted_seed_range": [
+          100001,
+          100185
+        ],
         "complete": true,
         "throughput_ep_per_hour": {
           "value": null,
@@ -407,7 +440,10 @@
           "total": 50,
           "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/put_back_block_rollout100_wuwen1_gpu2_retry2/episode_diagnostics.jsonl"
         },
-        "accepted_seed_range": [100000, 100099],
+        "accepted_seed_range": [
+          100000,
+          100099
+        ],
         "complete": true,
         "formal_metadata_status": "running_stale; episode diagnostics are complete",
         "throughput_ep_per_hour": {
@@ -437,7 +473,10 @@
           "total": 50,
           "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/rearrange_blocks_rollout100_wuwen1_gpu4_retry2/episode_diagnostics.jsonl"
         },
-        "accepted_seed_range": [100000, 100099],
+        "accepted_seed_range": [
+          100000,
+          100099
+        ],
         "complete": true,
         "formal_metadata_status": "running_stale; episode diagnostics are complete",
         "throughput_ep_per_hour": {
@@ -467,7 +506,10 @@
           "total": 50,
           "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_T_rollout100_wuwen1_gpu0_retry2/episode_diagnostics.jsonl"
         },
-        "accepted_seed_range": [100000, 100091],
+        "accepted_seed_range": [
+          100000,
+          100091
+        ],
         "complete": false,
         "formal_metadata_status": "running_stale; preserve as incomplete gate reference only",
         "throughput_ep_per_hour": {
@@ -497,7 +539,10 @@
           "total": 50,
           "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_blocks_rollout100_wuwen1_gpu5_retry2/episode_diagnostics.jsonl"
         },
-        "accepted_seed_range": [100001, 100142],
+        "accepted_seed_range": [
+          100001,
+          100142
+        ],
         "complete": false,
         "formal_metadata_status": "running_stale; preserve as incomplete gate reference only",
         "throughput_ep_per_hour": {
@@ -527,7 +572,10 @@
           "total": 50,
           "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_fix3dbd7ae_20260907/observe_and_pickup_rollout100_wuwen1_gpu1/episode_diagnostics.jsonl"
         },
-        "accepted_seed_range": [100000, 100101],
+        "accepted_seed_range": [
+          100000,
+          100101
+        ],
         "complete": true,
         "formal_metadata_status": "running_stale; episode diagnostics are complete",
         "throughput_ep_per_hour": {
@@ -588,10 +636,13 @@
       "selection_source": "RMBench/policy/pi05/checkpoints/pi05_x1pro_drawer_sorting_s2m_full_state/s2m_full_state_v2_seed42/30000/metadata/datasets.json",
       "selection_rule": "metadata 中前五个 missing_observation_items=[] 的 drawer_sorting episode；两模型共用同一顺序。",
       "content_tree_hash": {
-        "status": "pending",
-        "scope": "每个 episode 的三路视频、轨迹 JSON、anno/tags.json、anno/sort.json",
-        "output": ".local/hashes/drawer5-inputs.files.sha256",
-        "method": "SHA-256 of sorted required-file SHA-256 manifest"
+        "status": "ready",
+        "digest": "9334f4bb4e096b95cd16dc6eb2a8e7e0de0721e64153f332404f2ae9fa2defa5",
+        "method": "SHA256 UTF-8 json.dumps(rows,sort_keys=True,separators=(comma,colon)); rows sorted by path with path,size,sha256",
+        "evidence": "configs/input_manifests/unified_sim_real_runtime.drawer5-hashes.json",
+        "evidence_sha256": "59731b6dddc4d30befe8d829dd856a161a3a888a14c50705b63d7cecfcb39a16",
+        "file_count": 30,
+        "old_pid_output": "1012270 did not produce a completed output; freshly hashed all 30 required files"
       }
     },
     "episodes": [
@@ -601,7 +652,14 @@
         "source_frames": 4138,
         "source_fps": 30,
         "missing_observation_items": [],
-        "required_files_verified": ["faceImg.mp4", "leftImg.mp4", "rightImg.mp4", "trajectory JSON", "anno/tags.json", "anno/sort.json"]
+        "required_files_verified": [
+          "faceImg.mp4",
+          "leftImg.mp4",
+          "rightImg.mp4",
+          "trajectory JSON",
+          "anno/tags.json",
+          "anno/sort.json"
+        ]
       },
       {
         "episode_index": 22,
@@ -609,7 +667,14 @@
         "source_frames": 8739,
         "source_fps": 30,
         "missing_observation_items": [],
-        "required_files_verified": ["faceImg.mp4", "leftImg.mp4", "rightImg.mp4", "trajectory JSON", "anno/tags.json", "anno/sort.json"]
+        "required_files_verified": [
+          "faceImg.mp4",
+          "leftImg.mp4",
+          "rightImg.mp4",
+          "trajectory JSON",
+          "anno/tags.json",
+          "anno/sort.json"
+        ]
       },
       {
         "episode_index": 23,
@@ -617,7 +682,14 @@
         "source_frames": 7677,
         "source_fps": 30,
         "missing_observation_items": [],
-        "required_files_verified": ["faceImg.mp4", "leftImg.mp4", "rightImg.mp4", "trajectory JSON", "anno/tags.json", "anno/sort.json"]
+        "required_files_verified": [
+          "faceImg.mp4",
+          "leftImg.mp4",
+          "rightImg.mp4",
+          "trajectory JSON",
+          "anno/tags.json",
+          "anno/sort.json"
+        ]
       },
       {
         "episode_index": 24,
@@ -625,7 +697,14 @@
         "source_frames": 7598,
         "source_fps": 30,
         "missing_observation_items": [],
-        "required_files_verified": ["faceImg.mp4", "leftImg.mp4", "rightImg.mp4", "trajectory JSON", "anno/tags.json", "anno/sort.json"]
+        "required_files_verified": [
+          "faceImg.mp4",
+          "leftImg.mp4",
+          "rightImg.mp4",
+          "trajectory JSON",
+          "anno/tags.json",
+          "anno/sort.json"
+        ]
       },
       {
         "episode_index": 26,
@@ -633,10 +712,20 @@
         "source_frames": 6642,
         "source_fps": 30,
         "missing_observation_items": [],
-        "required_files_verified": ["faceImg.mp4", "leftImg.mp4", "rightImg.mp4", "trajectory JSON", "anno/tags.json", "anno/sort.json"]
+        "required_files_verified": [
+          "faceImg.mp4",
+          "leftImg.mp4",
+          "rightImg.mp4",
+          "trajectory JSON",
+          "anno/tags.json",
+          "anno/sort.json"
+        ]
       }
     ],
-    "models": ["pi05_drawer_s2m_full", "pi05_drawer_s2m_serial"],
+    "models": [
+      "pi05_drawer_s2m_full",
+      "pi05_drawer_s2m_serial"
+    ],
     "replay_requirements": [
       "逐 episode 记录动作、memory 指标和可视化。",
       "两模型使用相同 episode 顺序及原始输入。"
@@ -650,10 +739,23 @@
       "evidence": "8-rank torch.distributed.run using execution_module_train_swap_blocks_batch48.yaml; no interference"
     },
     "mem0_m1mix_formal_tasks": {
-      "host": "wuwen-1, from formal_metadata",
-      "status": "unknown",
-      "evidence": "this input audit did not query remote PID/process state; retained formal_metadata is running_stale",
-      "reported_gpu_observation": "parent snapshot reports physical GPU0 and GPU5 each occupied by 27 GB; no task ownership is inferred"
+      "host": "wuwen-1",
+      "status": "running_reported_by_parent",
+      "source": "parent message; remote PIDs confirmed running, no new process poll by input audit",
+      "observed_at": "2026-09-07T20:15:00Z",
+      "progress": {
+        "swap_T": {
+          "completed": 99,
+          "target": 100,
+          "success": 8
+        },
+        "swap_blocks": {
+          "completed": 82,
+          "target": 100,
+          "success": 66
+        }
+      },
+      "baseline_update_policy": "Do not promote partial progress into final baseline; wait for completion notice or authorized 21:15 UTC check."
     },
     "gpu_policy": "不重复 GPU 查询；正式启动前仅做一次资源复查。"
   }

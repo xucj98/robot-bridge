@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "old_pid": 1012270,
+  "old_output_status": "incomplete; only empty tmp and start log existed",
+  "files": [
+    {
+      "path": "drawer_sorting_lhy_0811@MASTER_SLAVE_MODE@2026_08_11_09_40_52/anno/sort.json",
+      "size": 308,
+      "sha256": "011b92c92ef6aaa6c5481d43efcee84e328743340a4b5da642fb4833e088c1c1"
+    },
+    {
+      "path": "drawer_sorting_lhy_0811@MASTER_SLAVE_MODE@2026_08_11_09_40_52/anno/tags.json",
+      "size": 87,
+      "sha256": "6f141a80f953a8cb3903f137a9a05522c346b59a9057f0a5ab80d634c0b49762"
+    },
+    {
+      "path": "drawer_sorting_lhy_0811@MASTER_SLAVE_MODE@2026_08_11_09_40_52/drawer_sorting_lhy_0811@MASTER_SLAVE_MODE@2026_08_11_09_40_52.json",
+      "size": 12021629,
+      "sha256": "ae6405786c33c63c3668f1e5c15d108fba710d884107572b80a0b33150591946"
+    },
+    {
+      "path": "drawer_sorting_lhy_0811@MASTER_SLAVE_MODE@2026_08_11_09_40_52/faceImg.mp4",
+      "size": 67896665,
+      "sha256": "3df71ef70a1e319c6abbc4dc58df52dcbc99889c827d299b006188c25d1108b1"
+    },
+    {
+      "path": "drawer_sorting_lhy_0811@MASTER_SLAVE_MODE@2026_08_11_09_40_52/leftImg.mp4",
+      "size": 21902814,
+      "sha256": "7bc5352bcd01ca8daa81e6bb3b543c1153f57f8a96c3c34587cb6b64b28f07a7"
+    },
+    {
+      "path": "drawer_sorting_lhy_0811@MASTER_SLAVE_MODE@2026_08_11_09_40_52/rightImg.mp4",
+      "size": 17411143,
+      "sha256": "e5a120a8c6506db6c4bcfd0df16785c4df399690327844861d7341223f7b24e2"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_36_04/anno/sort.json",
+      "size": 337,
+      "sha256": "256b279778080bf687c160b2b8fb8bed57a380d35e4fa93543ed73516a9cf761"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_36_04/anno/tags.json",
+      "size": 87,
+      "sha256": "846624a428511280ba084994605baa0242cac79ff9db0fd1afb36cd549e51d4b"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_36_04/drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_36_04.json",
+      "size": 25184445,
+      "sha256": "3d3085292f8a31baacdaabda95bd9de01755206f182241b8ad4d5530af2a8272"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_36_04/faceImg.mp4",
+      "size": 109231846,
+      "sha256": "a807ebaf4066bca0658d701ce721b51c0c5a835cc276230e464ca711cdf942a0"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_36_04/leftImg.mp4",
+      "size": 42097746,
+      "sha256": "7e6d235e2eb2b845b78eb4cbcb690ac7bbc7f6197f67ce58c55145d2a128c12d"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_36_04/rightImg.mp4",
+      "size": 37602843,
+      "sha256": "1326d0564c6daced493afb0380f89bc5fd50ab9d44d56f0aa1f07d9f18c11804"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_41_57/anno/sort.json",
+      "size": 340,
+      "sha256": "0d721ac646b084c650854a40d1d8c55f68847e5bef6472e35183b9a4cbaffe9a"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_41_57/anno/tags.json",
+      "size": 87,
+      "sha256": "846624a428511280ba084994605baa0242cac79ff9db0fd1afb36cd549e51d4b"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_41_57/drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_41_57.json",
+      "size": 22219324,
+      "sha256": "0f2470f6564e47aa134082aaa0c15b05f5c142f6a2d83d7b88f7297bb3b29392"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_41_57/faceImg.mp4",
+      "size": 91000769,
+      "sha256": "7480cb672be30a4de3f030bbbdec39753a1916335527a6f6949124d27867da64"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_41_57/leftImg.mp4",
+      "size": 36582656,
+      "sha256": "5fbe1ca703175112fbff9c2b38cb2a7459dc93d2ac7ef9a9d44ae62087d4f430"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_41_57/rightImg.mp4",
+      "size": 32924507,
+      "sha256": "a9866a1d5ae489f15e22d365ddd1cb49ff729c4199ad1697616b3ef5aa7a33c8"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_46_50/anno/sort.json",
+      "size": 308,
+      "sha256": "84e943231fbc060a8c7cc42f1afaf2b65507a2429c92743f15ac9fc16c12f3cc"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_46_50/anno/tags.json",
+      "size": 87,
+      "sha256": "846624a428511280ba084994605baa0242cac79ff9db0fd1afb36cd549e51d4b"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_46_50/drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_46_50.json",
+      "size": 21922161,
+      "sha256": "0b85b2d8593ec6fc4268f3bd61d29c5a2a6d1ffa956076573bcdfee74cfd8d90"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_46_50/faceImg.mp4",
+      "size": 86922590,
+      "sha256": "34a1200789b7e70d5319bbed75d825fc0e7e246846b25ce3d9854ab187df6f39"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_46_50/leftImg.mp4",
+      "size": 35876567,
+      "sha256": "b7434e00b8b5c5328ad2c7a38ff5b679a6a89c57a0780f521c7fe400ee2425a4"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_46_50/rightImg.mp4",
+      "size": 31059833,
+      "sha256": "5cf1444538569db489ae479efbc5cc76c4105e22c22be2e528a7557ec4eec478"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_11_16_38/anno/sort.json",
+      "size": 308,
+      "sha256": "ab0aa3a4f6535424f8e4a1878c64dc613dede9788e5e96317b80b1179d2dcc64"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_11_16_38/anno/tags.json",
+      "size": 87,
+      "sha256": "846624a428511280ba084994605baa0242cac79ff9db0fd1afb36cd549e51d4b"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_11_16_38/drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_11_16_38.json",
+      "size": 19215116,
+      "sha256": "072fdc96212878546209a29f8bfd8eaac2ca0f2872887d52240471b2d283ee35"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_11_16_38/faceImg.mp4",
+      "size": 76349500,
+      "sha256": "96da6443dbbd3c9bebadb53868885e1f9df94354d6401d17cc9de17529b334d8"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_11_16_38/leftImg.mp4",
+      "size": 34125888,
+      "sha256": "e7cb657069dfe81c75678ec4b311a1bafc45d78edb283fe46ec78fc3fd4a99aa"
+    },
+    {
+      "path": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_11_16_38/rightImg.mp4",
+      "size": 26856454,
+      "sha256": "2a9ffaca4902b0f1c83ba3d1b990c127856f61e82124ab6fe63cbd8133f143e3"
+    }
+  ]
+}

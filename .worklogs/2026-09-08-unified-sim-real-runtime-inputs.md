@@ -35,3 +35,11 @@ manifest 为九个仿真 run 逐项记录了 `success/total/source/commit`、已
 ## 只读运行态
 
 唯一一次运行态快照在 `2026-09-08T02:13:31+08:00`：旧 Mem-0 单任务训练曾观测为使用 `execution_module_train_swap_blocks_batch48.yaml` 的 8-rank `torch.distributed.run`，该旧快照未保留 host 归属。m1mix baseline 的 formal metadata 指向 `wuwen-1`，但本输入审计没有查询远端 PID，因此运行态为 `unknown`；父的 GPU 快照仅表明 wuwen-1 物理 GPU0/5 各占用 27 GB，不能据此归属任务。未操作这些任务，也不再轮询。GPU 不重复检查，正式启动前再做一次资源复查。
+
+## 最终输入哈希验收（2026-09-07T20:24:17.123829+00:00）
+
+重新只读计算 wuwen-11 两组 params/assets 的 relative path、size、SHA-256，与 Confucius 当前本地 manifest 全项一致：full 19 文件、serial 18 文件。两组远端 run metadata 各 6 文件与本地 step metadata 完全相同。没有重新复制权重、覆盖文件或生成 datasets.json。进程退出码没有持久记录，完成判定使用内容全匹配证据。
+
+drawer 旧 PID 1012270 仅有开始日志和空临时输出；本次重新计算五集的全部 30 个必需文件 SHA-256，并保存可机器读取证据。所有 checkpoint/data 输入标为 ready，正式运行仍依赖环境与运行代码验收。
+
+m1mix 运行态采用父提供的 wuwen-1 20:15 UTC 记录：swap_T 完成 99/100、成功 8；swap_blocks 完成 82/100、成功 66；远端 PID 仍 running。本次未查询进程或 GPU，未将该进度升级为最终 baseline。
