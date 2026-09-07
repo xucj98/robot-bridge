@@ -1,0 +1,184 @@
+# 统一运行时实施日志
+
+## 启动
+
+- 用户于 2026-09-08（北京时间）审阅通过，授权实施、提交及完整评测。
+- robot-bridge 集成分支：`codex/unified-sim-real-runtime`；方案 commit：`eb8f59a`。
+- 所有新 subagent 使用 `gpt-5.6-terra` / `max`，实施与独立验收各自使用独享 workspace/worktree。
+- 本阶段：900 次仿真 rollout（9 个 run 各 100 次）、两个 drawer 模型各同组 5 episode offline；wash-cup 训练延后。
+- 每个正式 run 单 GPU 串行；正式前一个 smoke run 含两个 rollout（video ON/OFF），检查产物后提交测试内容并正式运行。
+- 保留真机 WebSocket chunk、UDP takeover、get_obs(wait_condition)；仿真参考 offline 队列推进；Backend reset，保留算法状态归属。
+
+## 分工
+
+| Agent | 范围 |
+|---|---|
+| Descartes | openpi/bridge 环境、AGENTS、worktree 脚本 |
+| Gibbs | checkpoint/metadata/drawer 数据准备与旧实验只读状态审计 |
+| Harvey | SchedulerBase 生命周期、Backend reset、OpenPI 状态提交及 takeover 回归 |
+| Linnaeus | RMBench SimulationController 与 Python3.10 worker |
+| Confucius | 独立 openpi 推理迁移、OpenPiBackend |
+| Euclid | DM05、Mem-0 backend 与对应 scheduler |
+
+环境准备与接口协调先行；运行测试使用各自独立环境。公共入口文件按上述写集分配，注册和最终整合统一协调。
+独立 review、空白环境验收和 runner 实施将在接口确定后分配。实际耗时、代码增量、验证结果和正式产物路径随后追加。
+
+## 验收检查点
+
+- 模型数值：固定图像、状态、prompt、噪声/随机条件和采样参数，对比原实现与迁移实现；连续 query 检查 dense/token memory、DM05 history、Mem-0 每步 update_obs 与 chunk 平滑。
+- 生命周期：新 episode 的 Scheduler context 与 Backend reset；执行失败不提交未接受动作的反馈；takeover、homing、断线 hold 回归。
+- 通信：真机保留现有 websocket chunk / UDP 遥操作；仿真借鉴 offline 队列，等待与观测同一次 RPC。
+- 产物：每个 smoke run 两个 rollout（episode0 有视频、episode1 无视频），视频可解码且帧序列匹配；metadata/config/command 完整继承，结果可由 RMBench 现有工具读取。
+- 正式：九个 run 各自单 GPU 连续 100 rollout，逐 run 记录实际源码和解释器，禁止合并拆分子跑冒充完整 run。
+- drawer：两个模型相同 5 episode，公共数据镜像路径映射独立记录，不修改原 checkpoint metadata。
+- 现场硬件可用性限制：当前没有真机执行授权或硬件连接证据，takeover 验收先使用已有自动化回归；不会将 mock 测试称为真机实测。
+
+2026-09-08 启动资源快照：本机 8 卡显存占用较高；wuwen-1 GPU 1/2/3/4/6/7 基本空闲，GPU 0/5 各占约 27 GiB。新 GPU 测试尚未启动，启动前复查。
+
+## 用户追加：职责与 50 rollout 中期检查
+
+- 父 agent 负责管理、排期、分工、验收、裁决；具体实现和独立代码 review 由 subagent 完成。
+- 每个正式仿真 run 连续完成 100 rollout，在完成 50 次时检查累计成功率。
+- 暂按绝对成功率差 10 个百分点解释用户的 10%；与对应既有基线差距超过该范围时开始排查，不把中期统计作为最终结论。
+- 排查先比较同 seed 子集、初始化筛选、输入/输出变换、执行步数与 memory/history 时序。保留原始 run，不因中期结果挑 seed 或混合修改前后的实验。
+- 如排查确需代码/配置修改，另建 run，重新完成规定 smoke、产物核对和 commit，再启动正式评测。
+
+## 第一阶段协调
+
+- 核心生命周期首版约 122 insertions / 13 deletions，待测试和独立 review。
+- 控制器协议确定：`qpos`、`images`、`logical_step`、`episode_status`，reset 返回 seed 预检 accepted 和 episode_info；get_obs 在同一次响应带终止诊断。控制器不分辨 policy 名。
+- Mem-0 保留每执行一步 update_obs、每 action_strip 预测和平滑一次的顺序；DM05 保留每段动作后采图。
+- 代码量约束：控制器首估算法/适配 600–780 行、测试 350–480 行偏大，已要求复用诊断与配置并收紧测试到关键风险；DM05/Mem-0 适配总量先按 650–850 行控制，必要超出需给出原因。
+- 环境负责人调整为 Fermat（Terra max）；Descartes 已关闭，已有阶段提交供接手参考。验证现有锁一致性与共享 CPython 是当前环境重点。
+- 各实施 agent 可依据既有 lock 在自己 worktree 创建独立 venv 运行 CPU 测试，一键脚本另做空白验收，避免互相阻塞。
+- 用户询问远端模型副本：已给出两组 rearrange 30k 的源/目标路径；输入 agent 追加本机其他 checkpoint 名称/别名核对，确认是否可复用完整本地副本。
+
+## Runner 待实施约束
+
+- seed 专家预检 rejected 沿用基线筛选并记录原因；已 accepted 的 policy rollout 发生执行异常时保留证据，不能退回预检筛选后换 seed 凑够结果。
+- 50 次中期差异门槛为绝对差严格超过 10 个百分点；报告原始 success/total 与可用的同 seed 基线，不改变原 run 的定义。
+- runtime 实施以未提交 patch 交独立 review 与集成 smoke；完成产物核对后提交正式评测版本。已有环境阶段提交独立验收。
+
+## 已交付阶段成果
+
+- bridge 环境：`e624bf8`，环境与文档 +444/-3，另受控 uv.lock 2,095 行；自测 hardlink、editable、codec、pip check 通过，共享 CPython3.11.14 两端核验通过。尚待 Ampere 空白独立验收（本机+wuwen-1，真实 localhost 通信）。
+- 输入审计：`f83cf6dbfe545a350e5a5e9126026b1677c57af4`，manifest/worklog 合计约 701 行，权重传输与内容 hash 尚 pending。
+- Gibbs 阶段完成并关闭；Laplace 接手 runner 实施；Ampere 负责环境独立 review/空白验收，均 Terra max。
+- OpenPI 环境脚本仍需将旧阶段成果改用共享 Python 与固定受控 lock，并独立验收，尚未完成。
+- 原有 Mem-0 记录中的部分 run 仍不完整，manifest 只标阶段 baseline；PID 状态需按实际 host 确认，不能用本机 PID 查询推断 wuwen-1 退出。
+
+## 核心独立 review 第一轮
+
+Bernoulli 在独立 worktree 重跑 352 pytest / 18 takeover 全通过，但针对边界复现两项缺陷，判定不通过：
+
+- P1：mode 请求在 execute RPC 返回期间发生时，pending feedback 未失效，随后 clear_actions 的 chunk 已提交 memory/phase。应失效待提交反馈，保持已提交 recurrent target。
+- P2：offline scheduler build_act_request 仍提前更新 memory/_auto_starting，execute error 后 retry 污染状态。需同步修复成功提交边界。
+
+已交 Harvey 修复，扩展写集到 openpi_offline.py；更新 patch 后交原 reviewer 复审。runtime 仍未提交。
+环境原repo.local已由实施agent补齐，文档06dec23已合入；Ampere重做独立空白验收，作者新目录自测不替代独立验收。
+
+## bridge 环境独立验收第二轮
+
+目标06dec23：运行能力通过，整体未通过。报告：workspace/bridge-env-blank-independent-20260908/evidence/REPORT.md。
+两机真实localhost WS/UDP、共享Python、editable、原repo三软链、14,479包文件cache硬链接通过。预热创建1.058秒，venv普通文件nlink=1独占1,623,040 bytes（约1.55 MiB；不含cache新建元数据和共享Python）。全量337测试通过，首次固定端口冲突失败与复跑均留痕。
+
+待修复：.local的/root/miniconda3/bin/uv在wuwen-1缺失；脚本只验Python3.11未拒绝venv解释器；lock预检未传指定Python/cache。已交Fermat最小修复，复验只重复受影响项，避免重复全缓存扫描。
+
+## bridge 环境验收闭环
+
+`da048e8` 经 Ampere 独立定向复验通过，三条问题关闭；两机共享 uv/锁/pip、smoke/editable/共享源/localhost通信通过，新环境预热创建1.077秒。报告：workspace/bridge-env-blank-independent-da048e8-20260908/evidence/REPORT.md。
+Fermat 转入 openpi 环境收尾，完成后交空白验收。所有新 agent 仍 Terra max。
+核心更新patch（55057e5d…）作者受影响60/full360测试通过，Bernoulli复审中，runtime未提交。
+
+## 2026-09-08 03:16 左右小时快照
+
+- 本机旧Mem-0单任务训练19:07UTC日志16680/30000，保持运行。
+- ssh wuwen-1实际查询PID2238588/2238606均存在（约12h20m），对应GPU0/5各约27GiB；确认先前unknown不是已退出。
+- swap_T逐episode日志91/100、8成功；swap_blocks76/100、61成功。继续原run，完成后更新新复现baseline。
+- wuwen-1 GPU1/2/3/4/6/7基本空闲；本机8卡仍高占用。新GPU实验尚未启动。
+
+## 两库环境前置完成
+
+OpenPI `6cc6909` 经 Ampere 独立验收通过：两机242包pip/lock/import通过，两个editable+10共享链接正确，5个transformers补丁独立inode且cache未污染。预热创建4.654秒；venv逻辑约7.55GiB，普通文件独占约4.87MiB，含目录约7.95MiB。报告workspace/openpi-env-blank-independent-6cc6909-20260908/evidence/REPORT.md。
+核心patch55057e5d经Bernoulli复审通过：runtime+146/-15，tests+474/-2；少量fixture复用建议留集成整理，现有成功路径及边界验证通过。runtime未提交。
+
+## 仿真控制器 CPU 交付
+
+Linnaeus 最终patch169d78f6…，bridge1048+/5-；RPC63+worker483+proxy231=777行，tests196。另RM profile patch89247b16…固定msgpack1.2.2。13相关tests、3.10framedRPC、任务配置展开和两profilepip检查通过，无GPU。Halley审最终版；旧906bb快照不作最终review依据。
+Wegener承担独享集成workspace与CPU整链验证，后续GPU smoke由父分配；runtime保持未提交。Pasteur独立审OpenPI迁移。
+
+## Runner 代码量裁决
+
+首轮落盘runner1265+artifacts368+tests572行，超出最小实现目标。父要求停止扩功能并收简，目标runtime<=900行/tests<=250行；具体必要超量需逐项说明，不能压缩格式凑数。优先复用已有metadata/配置/结果助手、drawer已有offline入口，保留seed/accepted异常边界、完整溯源、2rollout smoke、100rollout与50gate、所属child回收。
+该阶段未通过代码量验收，尚无正式runner交付。
+
+## 核心测试收简完成
+
+tests新增474行收简到248行，runtime+146/-15逐字节不变。新完整patchd71496f2…、testdelta4ef3550d…经Bernoulli独立复验通过，48测试通过，保留P1模式请求失效/不镜像及P2live/offline×dense/token失败重试提交边界。旧55057e5d runtime结论继续有效。
+Mem0模型profile4d83408已两机CPU验证，集成与review各自重建独立模型env，尚未GPU加载权重。
+
+## 过时环境自测清理
+
+Fermat 精确核对未提交源码/消费者后，用git worktree remove --force清理7个被替代的作者自测worktree及其venv：旧env workspace内bridge acceptance local/ready/clean、openpi acceptance clean，env-bootstrap bridge-smoke与smoke-clean，以及bridge-blank-ampere-e624bf8。保留commit/branches；共享软链实体inode未变。独立验收evidence、当前integration/model/reviewer、Mem0profile与旧正式训练/eval均未动。
+Runner runtime已从1633行收简到808行，测试继续收简；尚待CPU交付及独立review。
+
+## OpenPI迁移CPU交付与GPU分配
+
+OpenPI patch97ab15ac…：production439+/31-、tests235；bridge patchceb8173e…：production705+/25-、tests323。4真实checkpoint config/data.create/get_metadata与Orbax metadata-only树读取通过；真实参数数组/多query数值待验收。Pasteur独立review固定patch。
+源/目标params+assets hash由Confucius继续完成，然后用wuwen-1物理GPU1分时加载旧fork与迁移版做4模型>=3query对齐。GPU1启动前5MiB/81GB空闲。Wegener使用GPU3做仿真/DM05底层调试，正式rollout尚未启动。所有权重加载前明确独立解释器与源码、CPU/GPUdebug记录dirtypatchhash，runtime仍未提交。
+
+## OpenPI固定CPU review第一轮
+
+Pasteur审ceb8173e/97ab15ac：不通过。P1 full反馈continuous tail而旧raw也按字段argmax->onehot；P2 canonical quantile-state clip[-2,2]与旧无clip不同，AbsoluteActions基准产生偏移（真实serial stats CPU joint0差0.27561）。Confucius先最小修复，保持其他已部署真机clip语义，再GPU对齐。旧Pi05patch不用于rollout。
+通过项：bridge10/openpi8测试；四scalartransform逐项一致，Gemma一致，serialAR/KV/boundary静态无差异，1376状态选择CPU例一致。尚无真实参数GPU数值证据。
+
+## 2026-09-08 04:29 输入验收与 runner review
+
+Gibbs提交34854e2：rearrange full19/serial18个params/assets与wuwen-11逐项哈希匹配，各6个metadata单独匹配；drawer固定5ep的30必需文件重新哈希并复核。7个checkpoint ready；未重复复制权重。已向用户明确两个远端rearrange模型的源和本地路径，drawer使用本地已有模型。输入审计agent已释放。
+
+Runner独立review未通过：实际instruction接线、实际组件provenance、smoke与执行内容绑定、基础设施失败状态、50gate精确阈值、diagnostics原因保留、smoke无须任务成功及有效配置均需修复。Laplace承担runner，Harvey承担drawer真实14D/2field离线入口；Wegener仅做GPU3底层验证，正式验收smoke尚未开始。
+
+## 仿真/策略独立 review 第一轮结论
+
+Halley固定controller169d78f6/policya9654b15/Mem00304c01d不通过。P0：父PYTHONPATH/PYTHONHOME污染3.10worker（独立真实framedRPC复现）；Mem0空prompt覆盖官方global_task。P1：terminal热循环/视频收尾、缺动态instruction；DM05正式入口horizon30 gate。正向证据：Mem0首帧/每步/terminal update及strip一次predict/smooth符合，SDPA传递正确，DM05 horizon30 history cadence正确，30定向CPU tests通过。Linnaeus恢复处理controller；Euclid恢复处理Mem0/global_task和策略provenance；Laplace负责runner边界。Halley释放slot，修复后恢复定向复审。
+
+## 04:41 阶段修复交接
+
+Runner stage2 patch81e6718e已交，15CPU通过，8owned文件净1287/tests244，完整组件接口尚待闭合，Faraday恢复定向复审。共享checkpoint校验仅run启动一次，不逐ep哈希；effective test_num2/100与instruction_generation_num100明确分开。
+Controller v3 patcha8acc332已交，14CPU通过含真实3.10环境污染测试，返回instruction/task_args/provenance、terminal立即视频EOF且保留末帧；Halley恢复独立复审。
+Drawer增量c4abac51（core+d6198a5bd）5files+492/-17，364CPU全量和五集GT/mask parity通过，Bernoulli独立审；真实模型offline指标尚未产出。集成Wegener已收到全部固定快照，未放行正式smoke。
+
+## 04:50 定向复验与剩余接口
+
+Drawer def730ae（完整10447c06）经Bernoulli独立37tests通过含takeover，完整run_iteration full/serial不再因日志shape崩溃，失败不提交/成功提交/产物索引断言通过，可CPU集成。
+Mem0 RM58a907b9/bridgea5bfb3d6经Halley独立3+4tests通过，固定global_task缺陷关闭，末帧函数级顺序正确；runner仍须等待实际scheduler完成末帧后正常退出。
+Runner stage2独立复审剩terminal立即SIGTERM、原YAML未反映env_map、终态运行错误分类、smoke后正常commit误拒绝等，Laplace恢复修；官方m1mix上游未提供的训练lineage如实缺失标记，不能编造，也不据此永远拒绝官方模型实验，现有stats/hash/来源仍须校验。
+Controller v3残余ffmpeg非零exit漏报已交Linnaeus。OpenDM /v1/info provenance f6b4d644（基03555cb，生产51行、总91）作者CPU1pass，Halley独立审。新正式smoke/100rollout均未启动。
+
+## 05:03 主机归属纠正与组件验收
+
+Wegener报告误用本机GPU3占用推断远端卡改变，父实际ssh wuwen-1核对hostname is-ddiwvwflq5htlzyz-devmachine-0，GPU3 UUID GPU-9200255b-aed6-7c2a-c6cd-ac3c9f51e71d空闲81045MiB，GPU1 UUID GPU-4bbf5f4e-48e8-49fc-0823-86c82de87cc8空闲81045MiB。再次明确只能ssh远端分配卡。旧低层debug缺实际host证据，Wegener已降级不可归属，不作验收；新debug必须同日志含ssh/hostname/UUID。
+Controller v4 84fccb36（v3增量41a9fe0e）独立18tests通过，非零ffmpeg阻塞关闭；ODf6b4d644独立HTTP/cache通过。
+OpenPI修复固定e235fcca、bridgeb8156361（报告作者fixed-cpu-review-p1p2.zh-CN.md），Pasteur恢复审；Confucius已实际ssh远端GPU1恢复rearrange full为Policy，继续4ckpt×3queries old/new数值对齐，不将load等同数值通过。
+Euclid转补OpenPI backend最小provenance独立增量，Confucius固定算法patch不动。Gibbs恢复准备9profile真实启动配置/私有机器命令，CPU不启动GPU。当前6slots：Confucius数值、Wegener集成、Laplace runner stage3、Pasteur OpenPI review、Euclid metadata、Gibbs run配置。
+
+## 05:15阶段进展
+
+Runner stage3 d8e03769 + simulation退出8行0a729459已交，25benchmark/32组合+1skip作者通过，Faraday独立审中。
+OpenPI算法P1/P2 e235fcca/b8156361独立20+6CPU通过，测试补交完整55861d09/tests-only334055f6保持runtime字节不变，独立12tests通过。GPU full同fixture/noise三query raw差0.0106168/0.006867/0.0597415，作者定位，不放宽阈值、不判数值通过。
+OpenPI provenance787b5dfb真实gitlink目录read_bytes崩溃独立复现，修复fffa5b76（旧->新ee55ca79）8tests/真实repo/四checkpoint mock构造独立通过，实际字段可靠，GPU数值不在scope。
+9run config59280b3静态独立通过，launch固定端口/先commit后smoke/误称Mem0持久源三项Gibbs修。RMBench-sync-upstream-mem0真实weights/Qwen/eval实体仍在worktree，当前旧eval在用，登记禁止清理，结束后迁回原repo并修链接。不能把现路径可用写成持久化完成。
+
+## 2026-09-08 05:16 小时监测
+
+本机Mem0单任务训练19750/30000。旧m1mix swap_T _result=0.08、eval_log100/8、末episode99 seed100107，远端PID2238588已退出。swap_blocks90/100、74成功，末episode89 seed100171，ssh实际PID2238606仍运行14h23m。Gibbs更新完成baseline及主表，不把swap_blocks部分值当最终；下次例行检查22:16UTC。
+9run launch三项独立复验通过36端口/11脚本，config59280b3未变。runner stage3四P2 Laplace修stage4，具体完整报告bridge-benchmark-review/REVIEW-stage3.zh-CN.md。
+
+## 05:26 Runner最终CPU通过与DM05 smoke放行
+
+Runner99006029/退出0a729459四P2经Faraday独立11tests、真实gitlink拒绝/两Pi metadata摘要/原RMreader验证关闭，可以真实smoke。父放行Wegener ssh wuwen-1 GPU3先DM05 history同run2accepted ON/OFF，正常执行及产物检查后再commit tested runtime，不以任务success判烟测。Pi05 GPU差异继续单独定位。
+原bridge已集成输入/配置/基线至6a637e2（47126b3,d40fdbd,14db1de,6a637e2；对应作者f83/348/592/a2）。仅.gitignore文档合并保留已验收.local规则、logs去重。原RM xcj-dev8a984cc合入swapT正式主表。runtime未提交；manager worklog尚未提交。
+
+## 当前未完成验收
+
+真实两rollout smoke尚未有产物结论；Wegener负责集成ssh wuwen-1 GPU3执行，review通过≠smoke通过。Confucius在GPU1对齐旧JAX0.5.0与迁移0.5.3，准备匹配依赖reference venv及旧-旧重复性；full raw差异尚未归因。所有正式100/两模型五集offline仍待执行；wash-cup训练延期保持。
