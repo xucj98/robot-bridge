@@ -9,6 +9,10 @@
 standalone CPython 3.11 和 uv cache 的绝对路径。它不进 Git，新 worktree 的 `.local` 仅软链
 到该目录。不要把任何已有 `.venv` 写进此文件。
 
+共享 uv 和 Python 必须在所有运行机器上以完全相同的绝对路径执行验证。脚本检查 CPython
+3.11 且 `sys.prefix == sys.base_prefix`，拒绝已有 venv；此检查不识别发行版，也不保证系统或
+conda Python 可移植。使用者须提供已跨机核验的 standalone 入口，并记录版本和哈希。
+
 ## 创建
 
 从含脚本的 source worktree 根目录执行。`--workspace` 是 agent 独享目录，`--ref` 固定源码

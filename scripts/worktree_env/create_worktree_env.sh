@@ -179,7 +179,7 @@ else
   command -v "$UV" >/dev/null 2>&1 || die "uv was not found on PATH: $UV"
 fi
 [[ -x "$PYTHON" ]] || die "python is not executable: $PYTHON"
-PYTHON_VERSION=$("$PYTHON" -c 'import platform; print(platform.python_implementation() + " " + platform.python_version())') \
+PYTHON_VERSION=$("$PYTHON" -c 'import platform, sys; sys.prefix == sys.base_prefix or sys.exit("existing venv is not a standalone interpreter"); print(platform.python_implementation() + " " + platform.python_version())') \
   || die "cannot execute python: $PYTHON"
 [[ "$PYTHON_VERSION" == "CPython 3.11."* ]] \
   || die "expected standalone CPython 3.11, got $PYTHON_VERSION: $PYTHON"
@@ -240,7 +240,7 @@ git -C "$WORKTREE_ROOT" ls-files --error-unmatch uv.lock >/dev/null 2>&1 \
   || die "source ref must track uv.lock: $SOURCE_REF"
 [[ -f "$LOCKFILE" && ! -L "$LOCKFILE" ]] \
   || die "source ref has no regular uv.lock: $LOCKFILE"
-"$UV" --directory "$WORKTREE_ROOT" lock --check \
+"$UV" --cache-dir "$CACHE_DIR" --directory "$WORKTREE_ROOT" lock --check --python "$PYTHON" \
   || die "uv.lock does not match pyproject.toml in source ref: $SOURCE_REF"
 LOCK_HASH=$(sha256sum -- "$LOCKFILE" | awk '{print $1}')
 
