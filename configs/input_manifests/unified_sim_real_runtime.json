@@ -1,0 +1,660 @@
+{
+  "schema_version": 1,
+  "purpose": "统一仿真/真机运行时正式验收的输入、既有基线与中期 gate；仅记录可复用输入，不实现运行时代码。",
+  "stage": {
+    "status": "baseline_and_drawer_inputs_ready",
+    "ready_for_parent": [
+      "可按本文件安排 runner 与 review。",
+      "drawer 两个离线回放可使用已固定的同一组五个原始 episode。",
+      "DM05 与 Mem-0 checkpoint 输入已存在；Pi05 rearrange 两个 checkpoint 须等待本文件所列传输完成核验。"
+    ],
+    "pending": [
+      "Pi05 rearrange full/serial 权重传输及全树哈希。",
+      "drawer 五个 episode 的全内容树哈希。"
+    ]
+  },
+  "path_aliases": {
+    "RMBench": "RMBench repository root",
+    "OpenDM": "OpenDM repository root",
+    "drawer_raw": "dataset:x1pro/table_clean",
+    "wuwen11_RMBench": "wuwen-11:RMBench"
+  },
+  "source_commits": {
+    "approved_design_baseline": "eb8f59a",
+    "pi05_rearrange_training": "03dd54f17ae13f48db587e25646e00eeddb91138",
+    "pi05_drawer_training": "3f7086271dbe49100323496218caf0ed69b761b3",
+    "pi05_rearrange_baseline_eval": "8d008a6daa9628f5e3b189dc5545c488ad172177",
+    "dm05_baseline_eval_rmbench": "7520cdde80eb79f70d34308554d6a4c62790f63f",
+    "dm05_checkpoint_training_opendm": "bbbea2316cc89730f7e66c9c061b48841cea9d08",
+    "mem0_baseline_eval": "4827f83bc0b23d40fa6ddc74edce34b2646d25ed",
+    "mem0_observe_baseline_eval": "3dbd7ae747302a462407fd70a82c872697420e45"
+  },
+  "local_duplicate_audit": {
+    "scope": "RMBench/policy/pi05/checkpoints shallow run index, metadata/train_config.yaml, metadata/command.txt, and params/ocdbt.process_0/manifest.ocdbt",
+    "verdict": "no_same_complete_local_copy",
+    "targets": [
+      {
+        "id": "pi05_rearrange_full",
+        "required_identity": {
+          "name": "pi05_full_key_state",
+          "exp_name": "shared_memory_full_key_state_seed0",
+          "dataset_repo_id": "rearrange_blocks_demo_clean_state_shared_memory",
+          "step": 30000
+        },
+        "near_match": {
+          "path": "RMBench/policy/pi05/checkpoints/pi05_full_key_state/swap_blocks_full_key_state_seed0/30000",
+          "identity": "pi05_full_key_state / swap_blocks_full_key_state_seed0 / swap_blocks_demo_clean_state_shared_memory",
+          "params_manifest_sha256": "53da246047b2021f87a07e0472ccc392dda45541c2f16ceb9120c3c5dc1fada2",
+          "rejection": "训练任务、实验名和数据集均不同。"
+        }
+      },
+      {
+        "id": "pi05_rearrange_serial",
+        "required_identity": {
+          "name": "pi05_rearrange_state_token_boundary_ablation",
+          "exp_name": "shared_memory_serial_soft_seed0",
+          "dataset_repo_id": "rearrange_blocks_demo_clean_state_shared_memory",
+          "asset_id": "rearrange_blocks_state_token",
+          "step": 30000
+        },
+        "near_match": {
+          "path": "RMBench/policy/pi05/checkpoints/pi05_multitask_state_token_serial_soft/swap_blocks_serial_soft_seed0/30000",
+          "identity": "pi05_multitask_state_token_serial_soft / swap_blocks_serial_soft_seed0 / swap_blocks_demo_clean_state_shared_memory",
+          "params_manifest_sha256": "67c20cef4bb59a6d72f9751f7d3496102689d36fda88a66df2fb302d7cc9931c",
+          "rejection": "模型配置、训练任务、实验名和数据集均不同。"
+        }
+      }
+    ],
+    "local_drawer_checkpoints": [
+      "RMBench/policy/pi05/checkpoints/pi05_x1pro_drawer_sorting_s2m_full_state/s2m_full_state_v2_seed42/30000",
+      "RMBench/policy/pi05/checkpoints/pi05_x1pro_drawer_sorting_s2m_serial_soft/s2m_serial_soft_v2_seed42/30000"
+    ]
+  },
+  "checkpoints": [
+    {
+      "id": "pi05_rearrange_full",
+      "component": "Pi0.5",
+      "role": "simulation",
+      "path": "RMBench/policy/pi05/checkpoints/pi05_full_key_state/shared_memory_full_key_state_seed0/30000",
+      "training_commit": "03dd54f17ae13f48db587e25646e00eeddb91138",
+      "metadata": {
+        "source": "wuwen11_RMBench/policy/pi05/checkpoints/pi05_full_key_state/shared_memory_full_key_state_seed0/metadata",
+        "destination": "RMBench/policy/pi05/checkpoints/pi05_full_key_state/shared_memory_full_key_state_seed0/30000/metadata",
+        "status": "copied_without_overwrite",
+        "hash": "pending"
+      },
+      "transfer": {
+        "status": "in_progress",
+        "owner": "input-audit subagent; parent may take over monitoring",
+        "source": "wuwen11_RMBench/policy/pi05/checkpoints/pi05_full_key_state/shared_memory_full_key_state_seed0/30000",
+        "destination": "RMBench/policy/pi05/checkpoints/pi05_full_key_state/shared_memory_full_key_state_seed0/30000",
+        "source_bytes": 12441488854,
+        "pid": 2974027,
+        "pid_file": "RMBench/policy/pi05/checkpoints/_input_audit_transfer/full_key_state_30000.rsync.pid",
+        "log": "RMBench/policy/pi05/checkpoints/_input_audit_transfer/full_key_state_30000.rsync.log",
+        "copy_policy": "rsync -a --ignore-existing --partial; never overwrite existing destination files",
+        "exit_verification": {
+          "require_exit_code": 0,
+          "dry_run_only": true,
+          "weights_and_assets_check": "rsync --archive --checksum --dry-run --itemize-changes --delete --exclude=/metadata/ source_step/ destination_step/ emits no itemized changes",
+          "weights_and_assets_content_check": "source_step and destination_step (excluding destination metadata) sorted per-file SHA-256 manifests have identical digest",
+          "metadata_content_check": "source_run/metadata and destination_step/metadata sorted per-file SHA-256 manifests have identical digest"
+        }
+      },
+      "tree_hash": {
+        "status": "pending_after_transfer",
+        "method": "SHA-256 of sorted per-file SHA-256 manifest, relative to checkpoint root"
+      }
+    },
+    {
+      "id": "pi05_rearrange_serial",
+      "component": "Pi0.5",
+      "role": "simulation",
+      "path": "RMBench/policy/pi05/checkpoints/pi05_rearrange_state_token_boundary_ablation/shared_memory_serial_soft_seed0/30000",
+      "training_commit": "03dd54f17ae13f48db587e25646e00eeddb91138",
+      "metadata": {
+        "source": "wuwen11_RMBench/policy/pi05/checkpoints/pi05_rearrange_state_token_boundary_ablation/shared_memory_serial_soft_seed0/metadata",
+        "destination": "RMBench/policy/pi05/checkpoints/pi05_rearrange_state_token_boundary_ablation/shared_memory_serial_soft_seed0/30000/metadata",
+        "status": "copied_without_overwrite",
+        "hash": "pending"
+      },
+      "transfer": {
+        "status": "in_progress",
+        "owner": "input-audit subagent; parent may take over monitoring",
+        "source": "wuwen11_RMBench/policy/pi05/checkpoints/pi05_rearrange_state_token_boundary_ablation/shared_memory_serial_soft_seed0/30000",
+        "destination": "RMBench/policy/pi05/checkpoints/pi05_rearrange_state_token_boundary_ablation/shared_memory_serial_soft_seed0/30000",
+        "source_bytes": 12441662424,
+        "pid": 2974028,
+        "pid_file": "RMBench/policy/pi05/checkpoints/_input_audit_transfer/serial_soft_30000.rsync.pid",
+        "log": "RMBench/policy/pi05/checkpoints/_input_audit_transfer/serial_soft_30000.rsync.log",
+        "copy_policy": "rsync -a --ignore-existing --partial; never overwrite existing destination files",
+        "exit_verification": {
+          "require_exit_code": 0,
+          "dry_run_only": true,
+          "weights_and_assets_check": "rsync --archive --checksum --dry-run --itemize-changes --delete --exclude=/metadata/ source_step/ destination_step/ emits no itemized changes",
+          "weights_and_assets_content_check": "source_step and destination_step (excluding destination metadata) sorted per-file SHA-256 manifests have identical digest",
+          "metadata_content_check": "source_run/metadata and destination_step/metadata sorted per-file SHA-256 manifests have identical digest"
+        }
+      },
+      "tree_hash": {
+        "status": "pending_after_transfer",
+        "method": "SHA-256 of sorted per-file SHA-256 manifest, relative to checkpoint root"
+      }
+    },
+    {
+      "id": "pi05_drawer_s2m_full",
+      "component": "Pi0.5",
+      "role": "drawer_offline_replay",
+      "path": "RMBench/policy/pi05/checkpoints/pi05_x1pro_drawer_sorting_s2m_full_state/s2m_full_state_v2_seed42/30000",
+      "training_commit": "3f7086271dbe49100323496218caf0ed69b761b3",
+      "tree_hash": {
+        "status": "ready",
+        "digest": "9c2a6eb51d5e76ed02ad5f04390d3b6dfc751e4b73e82fa427c4d438c0652906",
+        "method": "SHA-256 of sorted per-file SHA-256 manifest, relative to checkpoint root"
+      },
+      "metadata": {
+        "path": "RMBench/policy/pi05/checkpoints/pi05_x1pro_drawer_sorting_s2m_full_state/s2m_full_state_v2_seed42/30000/metadata",
+        "status": "present"
+      }
+    },
+    {
+      "id": "pi05_drawer_s2m_serial",
+      "component": "Pi0.5",
+      "role": "drawer_offline_replay",
+      "path": "RMBench/policy/pi05/checkpoints/pi05_x1pro_drawer_sorting_s2m_serial_soft/s2m_serial_soft_v2_seed42/30000",
+      "training_commit": "3f7086271dbe49100323496218caf0ed69b761b3",
+      "tree_hash": {
+        "status": "ready",
+        "digest": "e961bf623eb527a91b3609763edcab620aea1203da7d7e813e489a17d91fe6a5",
+        "method": "SHA-256 of sorted per-file SHA-256 manifest, relative to checkpoint root"
+      },
+      "metadata": {
+        "path": "RMBench/policy/pi05/checkpoints/pi05_x1pro_drawer_sorting_s2m_serial_soft/s2m_serial_soft_v2_seed42/30000/metadata",
+        "status": "present"
+      }
+    },
+    {
+      "id": "dm05_history",
+      "component": "DM05",
+      "role": "simulation",
+      "path": "OpenDM/user_checkpoints/dm05_formal_20260906/local_history30/checkpoint-20000",
+      "training_commit": "bbbea2316cc89730f7e66c9c061b48841cea9d08",
+      "tree_hash": {
+        "status": "ready",
+        "digest": "42863e22240a59ab1431b0d1be5f0bc86f933da0c5ba1f6b22b771683b97d3ef",
+        "method": "SHA-256 of sorted per-file SHA-256 manifest, relative to checkpoint root"
+      },
+      "model_safetensors_bytes": 11658431136
+    },
+    {
+      "id": "dm05_nohistory",
+      "component": "DM05",
+      "role": "simulation",
+      "path": "OpenDM/user_checkpoints/dm05_formal_20260906/wuwen1_nohistory/checkpoint-20000",
+      "training_commit": "bbbea2316cc89730f7e66c9c061b48841cea9d08",
+      "tree_hash": {
+        "status": "ready",
+        "digest": "054a17f43a8117e7d0e33a3d11e190b0f1da6480cce553ec4f8f392baebe62b1",
+        "method": "SHA-256 of sorted per-file SHA-256 manifest, relative to checkpoint root"
+      },
+      "model_safetensors_bytes": 11658431136
+    },
+    {
+      "id": "mem0_m1mix",
+      "component": "Mem-0",
+      "role": "simulation",
+      "path": "RMBench/policy/Mem-0/checkpoints/m1_mix/checkpoint/m1_mix_final_step50000.pt",
+      "official_release": {
+        "repo": "qiuly/Mem-0-m1mix-RMBench",
+        "revision": "cbad460ff0f6b19bd2dd20110bc1460a7b4c9931"
+      },
+      "weight": {
+        "bytes": 15299555352,
+        "sha256": "df149a0d27c85ad76217552c4005bee0094f6068fdb92bd9f6b256190f5aa09a"
+      },
+      "state_stats": {
+        "path": "RMBench/policy/Mem-0/checkpoints/m1_mix/norm_stats/norm_stats.json",
+        "sha256": "b4c7f281bfebd142b9b1b74c535c5d05ffb94a3ff3d6f94dbddda1a33921c657"
+      }
+    }
+  ],
+  "run_profiles": {
+    "pi05_rearrange": {
+      "entrypoint": "RMBench/script/eval_policy.py",
+      "config": "RMBench/policy/pi05/deploy_policy.yml",
+      "fixed": {
+        "task_name": "rearrange_blocks",
+        "task_config": "demo_clean_eval",
+        "policy_name": "pi05",
+        "seed": 0,
+        "test_num": 100,
+        "pi0_step": 30,
+        "eval_video_log": true,
+        "eval_video_count": 5,
+        "eval_video_key_state_overlay": true
+      },
+      "environment": {
+        "PYTHONPATH": "policy/pi05/src:policy/pi05:policy/pi05/packages/openpi-client/src:envs/curobo/src",
+        "SAPIEN_RENDER_DEVICE": "cuda:0"
+      }
+    },
+    "dm05_swap_blocks": {
+      "entrypoint": "RMBench/script/eval_policy.py",
+      "config": "RMBench/policy/DM05/deploy_policy.yml",
+      "fixed": {
+        "policy_name": "DM05",
+        "task_name": "swap_blocks",
+        "task_config": "demo_clean",
+        "instruction_type": "unseen",
+        "seed": 0,
+        "test_num": 100,
+        "eval_video_log": true,
+        "eval_video_count": 5
+      }
+    },
+    "mem0": {
+      "entrypoint": "RMBench/script/eval_policy.py",
+      "config": "RMBench/policy/Mem-0/deploy_policy.yml",
+      "fixed": {
+        "policy_name": "Mem-0",
+        "task_config": "demo_clean",
+        "instruction_type": "unseen",
+        "seed": 0,
+        "test_num": 100,
+        "action_horizon": 30,
+        "eval_video_log": true,
+        "execution_ckpt": "RMBench/policy/Mem-0/checkpoints/m1_mix/checkpoint/m1_mix_final_step50000.pt",
+        "state_stats_path": "RMBench/policy/Mem-0/checkpoints/m1_mix/norm_stats/norm_stats.json",
+        "attention_backend": "sdpa; record separately from the official flash_attention_2 request"
+      }
+    }
+  },
+  "simulation_runs": [
+    {
+      "id": "pi05_rearrange_full",
+      "profile": "pi05_rearrange",
+      "checkpoint_ref": "pi05_rearrange_full",
+      "overrides": {
+        "train_config_name": "pi05_full_key_state",
+        "model_name": "shared_memory_full_key_state_seed0",
+        "checkpoint_id": 30000,
+        "ckpt_setting": "shared_memory_full_key_state_seed0_ckpt30k_step30_100ep_seed0"
+      },
+      "baseline": {
+        "success": 93,
+        "total": 100,
+        "source": "wuwen11_RMBench/eval_result/pi05_rearrange_shared_memory_representation/full_key_state_seed0@ckpt30k_step30_100ep_seed0/episode_diagnostics.jsonl",
+        "commit": "8d008a6daa9628f5e3b189dc5545c488ad172177",
+        "first_50": {
+          "success": 46,
+          "total": 50,
+          "source": "wuwen11_RMBench/eval_result/pi05_rearrange_shared_memory_representation/full_key_state_seed0@ckpt30k_step30_100ep_seed0/episode_diagnostics.jsonl"
+        },
+        "accepted_seed_range": [100000, 100099],
+        "complete": true,
+        "throughput_ep_per_hour": {
+          "value": 55.1,
+          "quality": "existing audit observation; retain new run start/end timestamps"
+        }
+      },
+      "command_source": "wuwen11_RMBench/eval_result/pi05_rearrange_shared_memory_representation/full_key_state_seed0@ckpt30k_step30_100ep_seed0/command.txt",
+      "config_source": "wuwen11_RMBench/eval_result/pi05_rearrange_shared_memory_representation/full_key_state_seed0@ckpt30k_step30_100ep_seed0/config.yaml"
+    },
+    {
+      "id": "pi05_rearrange_serial",
+      "profile": "pi05_rearrange",
+      "checkpoint_ref": "pi05_rearrange_serial",
+      "overrides": {
+        "train_config_name": "pi05_rearrange_state_token_boundary_ablation",
+        "model_name": "shared_memory_serial_soft_seed0",
+        "checkpoint_id": 30000,
+        "ckpt_setting": "shared_memory_serial_soft_seed0_ckpt30k_step30_100ep_seed0"
+      },
+      "baseline": {
+        "success": 36,
+        "total": 100,
+        "source": "wuwen11_RMBench/eval_result/pi05_rearrange_shared_memory_representation/serial_soft_seed0@ckpt30k_step30_100ep_seed0/episode_diagnostics.jsonl",
+        "commit": "8d008a6daa9628f5e3b189dc5545c488ad172177",
+        "first_50": {
+          "success": 15,
+          "total": 50,
+          "source": "wuwen11_RMBench/eval_result/pi05_rearrange_shared_memory_representation/serial_soft_seed0@ckpt30k_step30_100ep_seed0/episode_diagnostics.jsonl"
+        },
+        "accepted_seed_range": [100000, 100099],
+        "complete": true,
+        "throughput_ep_per_hour": {
+          "value": 50.2,
+          "quality": "existing audit observation; retain new run start/end timestamps"
+        }
+      },
+      "command_source": "wuwen11_RMBench/eval_result/pi05_rearrange_shared_memory_representation/serial_soft_seed0@ckpt30k_step30_100ep_seed0/command.txt",
+      "config_source": "wuwen11_RMBench/eval_result/pi05_rearrange_shared_memory_representation/serial_soft_seed0@ckpt30k_step30_100ep_seed0/config.yaml"
+    },
+    {
+      "id": "dm05_swap_blocks_history",
+      "profile": "dm05_swap_blocks",
+      "checkpoint_ref": "dm05_history",
+      "overrides": {
+        "batch_id": "dm05_formal_20260906",
+        "run_id": "local_history30_ckpt20000",
+        "history": "interval=30, max_images=5"
+      },
+      "baseline": {
+        "success": 15,
+        "total": 100,
+        "source": "RMBench/eval_result/dm05_formal_20260906/local_history30_ckpt20000/episode_diagnostics.jsonl",
+        "commit": "7520cdde80eb79f70d34308554d6a4c62790f63f",
+        "first_50": {
+          "success": 7,
+          "total": 50,
+          "source": "RMBench/eval_result/dm05_formal_20260906/local_history30_ckpt20000/episode_diagnostics.jsonl"
+        },
+        "accepted_seed_range": [100001, 100194],
+        "complete": true,
+        "throughput_ep_per_hour": {
+          "value": null,
+          "quality": "not recorded in retained formal artifacts"
+        }
+      },
+      "command_source": "RMBench/eval_result/dm05_formal_20260906/local_history30_ckpt20000/command.txt",
+      "config_source": "RMBench/eval_result/dm05_formal_20260906/local_history30_ckpt20000/config.yaml"
+    },
+    {
+      "id": "dm05_swap_blocks_nohistory",
+      "profile": "dm05_swap_blocks",
+      "checkpoint_ref": "dm05_nohistory",
+      "overrides": {
+        "batch_id": "dm05_formal_20260906",
+        "run_id": "wuwen1_nohistory_ckpt20000",
+        "history": "disabled"
+      },
+      "baseline": {
+        "success": 11,
+        "total": 100,
+        "source": "RMBench/eval_result/dm05_formal_20260906/wuwen1_nohistory_ckpt20000/episode_diagnostics.jsonl",
+        "commit": "7520cdde80eb79f70d34308554d6a4c62790f63f",
+        "first_50": {
+          "success": 7,
+          "total": 50,
+          "source": "RMBench/eval_result/dm05_formal_20260906/wuwen1_nohistory_ckpt20000/episode_diagnostics.jsonl"
+        },
+        "accepted_seed_range": [100001, 100185],
+        "complete": true,
+        "throughput_ep_per_hour": {
+          "value": null,
+          "quality": "not recorded in retained formal artifacts"
+        }
+      },
+      "command_source": "RMBench/eval_result/dm05_formal_20260906/wuwen1_nohistory_ckpt20000/command.txt",
+      "config_source": "RMBench/eval_result/dm05_formal_20260906/wuwen1_nohistory_ckpt20000/config.yaml"
+    },
+    {
+      "id": "mem0_put_back_block",
+      "profile": "mem0",
+      "checkpoint_ref": "mem0_m1mix",
+      "overrides": {
+        "task_name": "put_back_block",
+        "eval_video_count": 5,
+        "ckpt_setting": "m1mix-sdpa-formal100-4827"
+      },
+      "baseline": {
+        "success": 100,
+        "total": 100,
+        "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/put_back_block_rollout100_wuwen1_gpu2_retry2/episode_diagnostics.jsonl",
+        "commit": "4827f83bc0b23d40fa6ddc74edce34b2646d25ed",
+        "first_50": {
+          "success": 50,
+          "total": 50,
+          "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/put_back_block_rollout100_wuwen1_gpu2_retry2/episode_diagnostics.jsonl"
+        },
+        "accepted_seed_range": [100000, 100099],
+        "complete": true,
+        "formal_metadata_status": "running_stale; episode diagnostics are complete",
+        "throughput_ep_per_hour": {
+          "value": null,
+          "quality": "not recorded with a final formal timestamp"
+        }
+      },
+      "command_source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/put_back_block_rollout100_wuwen1_gpu2_retry2/command.txt",
+      "config_source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/put_back_block_rollout100_wuwen1_gpu2_retry2/config.yaml"
+    },
+    {
+      "id": "mem0_rearrange_blocks",
+      "profile": "mem0",
+      "checkpoint_ref": "mem0_m1mix",
+      "overrides": {
+        "task_name": "rearrange_blocks",
+        "eval_video_count": 5,
+        "ckpt_setting": "m1mix-sdpa-formal100-4827"
+      },
+      "baseline": {
+        "success": 84,
+        "total": 100,
+        "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/rearrange_blocks_rollout100_wuwen1_gpu4_retry2/episode_diagnostics.jsonl",
+        "commit": "4827f83bc0b23d40fa6ddc74edce34b2646d25ed",
+        "first_50": {
+          "success": 42,
+          "total": 50,
+          "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/rearrange_blocks_rollout100_wuwen1_gpu4_retry2/episode_diagnostics.jsonl"
+        },
+        "accepted_seed_range": [100000, 100099],
+        "complete": true,
+        "formal_metadata_status": "running_stale; episode diagnostics are complete",
+        "throughput_ep_per_hour": {
+          "value": null,
+          "quality": "not recorded with a final formal timestamp"
+        }
+      },
+      "command_source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/rearrange_blocks_rollout100_wuwen1_gpu4_retry2/command.txt",
+      "config_source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/rearrange_blocks_rollout100_wuwen1_gpu4_retry2/config.yaml"
+    },
+    {
+      "id": "mem0_swap_T",
+      "profile": "mem0",
+      "checkpoint_ref": "mem0_m1mix",
+      "overrides": {
+        "task_name": "swap_T",
+        "eval_video_count": 5,
+        "ckpt_setting": "m1mix-sdpa-formal100-4827"
+      },
+      "baseline": {
+        "success": 6,
+        "total": 85,
+        "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_T_rollout100_wuwen1_gpu0_retry2/episode_diagnostics.jsonl",
+        "commit": "4827f83bc0b23d40fa6ddc74edce34b2646d25ed",
+        "first_50": {
+          "success": 6,
+          "total": 50,
+          "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_T_rollout100_wuwen1_gpu0_retry2/episode_diagnostics.jsonl"
+        },
+        "accepted_seed_range": [100000, 100091],
+        "complete": false,
+        "formal_metadata_status": "running_stale; preserve as incomplete gate reference only",
+        "throughput_ep_per_hour": {
+          "value": null,
+          "quality": "not recorded; incomplete baseline"
+        }
+      },
+      "command_source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_T_rollout100_wuwen1_gpu0_retry2/command.txt",
+      "config_source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_T_rollout100_wuwen1_gpu0_retry2/config.yaml"
+    },
+    {
+      "id": "mem0_swap_blocks",
+      "profile": "mem0",
+      "checkpoint_ref": "mem0_m1mix",
+      "overrides": {
+        "task_name": "swap_blocks",
+        "eval_video_count": 5,
+        "ckpt_setting": "m1mix-sdpa-formal100-4827"
+      },
+      "baseline": {
+        "success": 57,
+        "total": 71,
+        "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_blocks_rollout100_wuwen1_gpu5_retry2/episode_diagnostics.jsonl",
+        "commit": "4827f83bc0b23d40fa6ddc74edce34b2646d25ed",
+        "first_50": {
+          "success": 38,
+          "total": 50,
+          "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_blocks_rollout100_wuwen1_gpu5_retry2/episode_diagnostics.jsonl"
+        },
+        "accepted_seed_range": [100001, 100142],
+        "complete": false,
+        "formal_metadata_status": "running_stale; preserve as incomplete gate reference only",
+        "throughput_ep_per_hour": {
+          "value": null,
+          "quality": "not recorded; incomplete baseline"
+        }
+      },
+      "command_source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_blocks_rollout100_wuwen1_gpu5_retry2/command.txt",
+      "config_source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_blocks_rollout100_wuwen1_gpu5_retry2/config.yaml"
+    },
+    {
+      "id": "mem0_observe_and_pickup",
+      "profile": "mem0",
+      "checkpoint_ref": "mem0_m1mix",
+      "overrides": {
+        "task_name": "observe_and_pickup",
+        "eval_video_count": 3,
+        "ckpt_setting": "m1mix-sdpa-formal100-fix3dbd7ae"
+      },
+      "baseline": {
+        "success": 6,
+        "total": 100,
+        "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_fix3dbd7ae_20260907/observe_and_pickup_rollout100_wuwen1_gpu1/episode_diagnostics.jsonl",
+        "commit": "3dbd7ae747302a462407fd70a82c872697420e45",
+        "first_50": {
+          "success": 4,
+          "total": 50,
+          "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_fix3dbd7ae_20260907/observe_and_pickup_rollout100_wuwen1_gpu1/episode_diagnostics.jsonl"
+        },
+        "accepted_seed_range": [100000, 100101],
+        "complete": true,
+        "formal_metadata_status": "running_stale; episode diagnostics are complete",
+        "throughput_ep_per_hour": {
+          "value": null,
+          "quality": "not recorded with a final formal timestamp"
+        }
+      },
+      "command_source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_fix3dbd7ae_20260907/observe_and_pickup_rollout100_wuwen1_gpu1/command.txt",
+      "config_source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_fix3dbd7ae_20260907/observe_and_pickup_rollout100_wuwen1_gpu1/config.yaml"
+    }
+  ],
+  "midpoint_gate": {
+    "applies_to": "every simulation_runs entry",
+    "run_shape": {
+      "accepted_episodes": 100,
+      "continuous": true,
+      "do_not_split_into_two_runs": true,
+      "fixed_seed_and_config": true,
+      "do_not_change_seed_or_config_after_observation": true
+    },
+    "required_artifact": "episode_diagnostics.jsonl, preserving accepted episode order and seeds",
+    "checks": [
+      {
+        "after_accepted_episode": 50,
+        "primary_baseline": "simulation_runs[].baseline where complete=true",
+        "primary_comparison": "absolute(successes/50 - baseline.success/baseline.total)",
+        "auxiliary_same_seed_first_50_baseline": "simulation_runs[].baseline.first_50",
+        "auxiliary_same_seed_first_50_comparison": "absolute(successes/50 - baseline.first_50.success/baseline.first_50.total)",
+        "trigger_when_absolute_delta_percentage_points_gt": 10
+      },
+      {
+        "after_accepted_episode": 100,
+        "baseline": "simulation_runs[].baseline",
+        "comparison": "absolute(successes/100 - baseline.success/baseline.total)",
+        "trigger_when_absolute_delta_percentage_points_gt": 10
+      }
+    ],
+    "on_every_check": [
+      "50 条时主要报告相对完整历史 baseline 的差距，同时报告固定 seed=0 的 first_50 辅助比较；不得只看 first_50。",
+      "检查高于及低于基线两种偏差，不因方向跳过检查。",
+      "记录当前结果、seed 序列、有效配置、checkpoint hash、服务日志和错误摘要。"
+    ],
+    "on_trigger": [
+      "立即启动排查并保存证据。",
+      "继续同一个连续 100 episode run。",
+      "不得因观察结果更换 seed、配置、checkpoint 或采样设置。"
+    ],
+    "incomplete_baseline_note": "Mem-0 swap_T 与 swap_blocks 的 100-episode基线不完整，因此没有完整历史 baseline 可作主要比较；仍使用已有 first_50 作固定 seed=0 的辅助中期比较，100-episode比较必须同时标注该限制。"
+  },
+  "drawer_offline_replay": {
+    "dataset": {
+      "alias": "drawer_raw",
+      "training_dataset_id": "drawer_sorting_x1pro_shared_memory_s2m_15hz_v2",
+      "source_fps": 30,
+      "target_fps": 15,
+      "horizon": 30,
+      "query_stride": 15,
+      "selection_source": "RMBench/policy/pi05/checkpoints/pi05_x1pro_drawer_sorting_s2m_full_state/s2m_full_state_v2_seed42/30000/metadata/datasets.json",
+      "selection_rule": "metadata 中前五个 missing_observation_items=[] 的 drawer_sorting episode；两模型共用同一顺序。",
+      "content_tree_hash": {
+        "status": "pending",
+        "scope": "每个 episode 的三路视频、轨迹 JSON、anno/tags.json、anno/sort.json",
+        "output": ".local/hashes/drawer5-inputs.files.sha256",
+        "method": "SHA-256 of sorted required-file SHA-256 manifest"
+      }
+    },
+    "episodes": [
+      {
+        "episode_index": 1,
+        "name": "drawer_sorting_lhy_0811@MASTER_SLAVE_MODE@2026_08_11_09_40_52",
+        "source_frames": 4138,
+        "source_fps": 30,
+        "missing_observation_items": [],
+        "required_files_verified": ["faceImg.mp4", "leftImg.mp4", "rightImg.mp4", "trajectory JSON", "anno/tags.json", "anno/sort.json"]
+      },
+      {
+        "episode_index": 22,
+        "name": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_36_04",
+        "source_frames": 8739,
+        "source_fps": 30,
+        "missing_observation_items": [],
+        "required_files_verified": ["faceImg.mp4", "leftImg.mp4", "rightImg.mp4", "trajectory JSON", "anno/tags.json", "anno/sort.json"]
+      },
+      {
+        "episode_index": 23,
+        "name": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_41_57",
+        "source_frames": 7677,
+        "source_fps": 30,
+        "missing_observation_items": [],
+        "required_files_verified": ["faceImg.mp4", "leftImg.mp4", "rightImg.mp4", "trajectory JSON", "anno/tags.json", "anno/sort.json"]
+      },
+      {
+        "episode_index": 24,
+        "name": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_10_46_50",
+        "source_frames": 7598,
+        "source_fps": 30,
+        "missing_observation_items": [],
+        "required_files_verified": ["faceImg.mp4", "leftImg.mp4", "rightImg.mp4", "trajectory JSON", "anno/tags.json", "anno/sort.json"]
+      },
+      {
+        "episode_index": 26,
+        "name": "drawer_sorting_lyw_0805@MASTER_SLAVE_MODE@2026_08_05_11_16_38",
+        "source_frames": 6642,
+        "source_fps": 30,
+        "missing_observation_items": [],
+        "required_files_verified": ["faceImg.mp4", "leftImg.mp4", "rightImg.mp4", "trajectory JSON", "anno/tags.json", "anno/sort.json"]
+      }
+    ],
+    "models": ["pi05_drawer_s2m_full", "pi05_drawer_s2m_serial"],
+    "replay_requirements": [
+      "逐 episode 记录动作、memory 指标和可视化。",
+      "两模型使用相同 episode 顺序及原始输入。"
+    ]
+  },
+  "read_only_runtime_snapshot": {
+    "at": "2026-09-08T02:13:31+08:00",
+    "mem0_old_single_task_training": {
+      "host": "unknown; prior process snapshot did not retain host attribution",
+      "status": "observed_running_once",
+      "evidence": "8-rank torch.distributed.run using execution_module_train_swap_blocks_batch48.yaml; no interference"
+    },
+    "mem0_m1mix_formal_tasks": {
+      "host": "wuwen-1, from formal_metadata",
+      "status": "unknown",
+      "evidence": "this input audit did not query remote PID/process state; retained formal_metadata is running_stale",
+      "reported_gpu_observation": "parent snapshot reports physical GPU0 and GPU5 each occupied by 27 GB; no task ownership is inferred"
+    },
+    "gpu_policy": "不重复 GPU 查询；正式启动前仅做一次资源复查。"
+  }
+}
