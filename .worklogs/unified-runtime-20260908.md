@@ -224,3 +224,9 @@ Gibbs旧swapblocks80/100、前50=38/50已独立核实并集成bridge a7e4303/RM 
 Hubble exact-tested提交bridge c09850c、Mem0 profile b14fd9da04af7fb7b3bd21c8ed17770aee1436c7。首次formal因把smoke原始{run_dir}/warp-role模板改literal路径而launch identity拒绝，0accepted；恢复原模板在新batch执行，无runtime改动。
 最终batch bridge-mem0-formal100-execution-20260908-put-back-block-template-20260907T234521Z_formal/mem0_put_back_block，实际wuwen-1GPU2，wrapper2592906、runner2600044；23:48:36UTC已accepted episode0 seed100000，identity gate通过。完整结果位于原bridge eval_result同batch。
 Boole（Terra max）独立workspace bridge-remaining-evals-20260908准备其余六profile，优先DMnohistory/Piserial，wuwen-1空闲GPU0/5/6/7需启动guard；GPU1为Bohr drawer留用。
+
+## 07:51 统一源码集成
+
+James独立比较三执行树，bridge生产差异仅Jason保留正确image_ts请求；DM/Mem执行不调用Pi scheduler，因此既有formal保持不变。原bridge cherry-pick Jason2a3bc0d为f01586b，保留最新80%baseline；独立OpenPI4d2468f集成为e7277f0，OD0d6ddb9为721e88d，RMsimcb884f8为5a1a37b、Mem0b14fd9d为7af489d。四原repo clean且diff-check通过，无冲突。RMBench/OpenDM仍xcj-dev，bridge/openpi为codex/unified-sim-real-runtime。
+后续六profile已授权使用统一bridgef01586b进行各自2rollout smoke，formal仍待各自产物独立验收。已有formal保持原树/环境不变。
+独立统计bridge生产+4072/-73、测试+1938/-3、文档+107；OpenPI生产+462/-35测试+284；OD生产+51测试+40；RM-Mem0生产+415/-31测试+89文档+35。此为统一runtime阶段规模，不与早期DM05单库1100行估计混淆。后续收尾检查冗余，避免扩大实现。
