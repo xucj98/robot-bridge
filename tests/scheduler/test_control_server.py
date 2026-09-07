@@ -52,6 +52,18 @@ class PromptedBackend(FakePhaseBackend):
     def get_metadata(self):
         meta = super().get_metadata()
         meta["prompts"] = ["pour tea", "observe and pour tea"]
+        meta["phase"] = {
+            **meta["phase"],
+            "labels_by_prompt": {
+                "pour tea": {"0": "empty", "1": "grasped"},
+                "observe and pour tea": {
+                    "0": "empty",
+                    "1": "grasped",
+                    "2": "poured",
+                    "3": "returned",
+                },
+            },
+        }
         return meta
 
 
@@ -119,6 +131,7 @@ def test_control_status_and_actions(control_stack):
         assert state["latency_step"] == 4
         assert state["single_step"] is True  # always starts paused
         assert state["digit_mode"] == "phase"
+        assert state["phase_labels"] == {"0": "empty", "1": "grasped"}
         for name in ("homing", "press_digit", "toggle_digit_mode", "step"):
             assert name in state["actions"]
 
@@ -134,6 +147,9 @@ def test_control_status_and_actions(control_stack):
 
         state = c.call({"cmd": "status"})["state"]
         assert state["prompt"] == "observe and pour tea"
+        assert state["phase_labels"] == {
+            "0": "empty", "1": "grasped", "2": "poured", "3": "returned",
+        }
         assert state["latency_step"] == 3
         assert state["phase"] == 3  # UI reads the scalar directly
         assert scheduler._phase == 3.0

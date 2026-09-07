@@ -102,7 +102,11 @@ metadata 内容取决于 backend；openpi backend 从 checkpoint 的 `metadata/`
         "input_dim_index": 28,        # 写入推理 state 的列
         "output_dim_index": 28,       # 从预测 action 读取的列
         "initial_value": 0.0,
-        "labels": {"0": "...", "1": "..."},
+        "labels": {"0": "...", "1": "..."},  # 默认图例
+        "labels_by_prompt": {         # 可选；不同 prompt 的阶段数/语义不同
+            "Place ...": {"0": "...", "1": "..."},
+            "Pour ...": {"0": "...", "1": "...", "2": "..."},
+        },
     },
     "key_state": {...},               # 旧 checkpoint/offline 标注兼容字段
 }
@@ -110,6 +114,9 @@ metadata 内容取决于 backend；openpi backend 从 checkpoint 的 `metadata/`
 
 新 checkpoint 优先读取 `metadata/deployment.json`。`smp2smp` 等 mode 名中含
 phase 通道时必须提供 `phase`；缺失会拒绝启动，避免把 phase 静默固定为 0。
+当 `labels_by_prompt` 存在时，key 必须是 `prompts.values` 中的完整 prompt
+文本；Scheduler 优先使用当前 prompt 的图例，没有专用图例时回退到
+`labels`。若 `labels` 为空，`labels_by_prompt` 必须覆盖所有 prompt。
 旧 checkpoint 的 `key_state` 会在 Policy Server 内归一化为独立的 `phase`。
 
 ---

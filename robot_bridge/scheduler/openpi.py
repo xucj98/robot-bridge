@@ -253,13 +253,17 @@ class OpenPiScheduler(SchedulerBase):
             self._phase_output_col = int(phase["output_dim_index"])
             self._phase_col = self._phase_input_col  # compatibility for extensions
             self._master_end = int(phase.get("base_sm2sm_dim", 2 * self._slave_dim))
-            self._phase_labels = phase.get("labels") or {}
+            self._default_phase_labels = phase.get("labels") or {}
+            self._phase_labels_by_prompt = phase.get("labels_by_prompt") or {}
+            self._phase_labels = dict(self._default_phase_labels)
             self._initial_phase = float(phase.get("initial_value", self._initial_phase))
         else:
             self._phase_input_col = None
             self._phase_output_col = None
             self._phase_col = None
             self._master_end = 2 * self._slave_dim
+            self._default_phase_labels = {}
+            self._phase_labels_by_prompt = {}
             self._phase_labels = {}
 
         # Which columns of the returned actions execute, resolved from
@@ -292,6 +296,7 @@ class OpenPiScheduler(SchedulerBase):
                 self._prompts = [self._prompt]
         else:
             self._prompt = self._prompts[0] if self._prompts else ""
+        self._phase_labels = self._phase_labels_for_prompt(self._prompt)
         self._latest_policy_prompt = self._prompt
         # Digit keys (0-9) set the phase or select a prompt; `p`
         # toggles between the two when the checkpoint has both.
@@ -414,6 +419,11 @@ class OpenPiScheduler(SchedulerBase):
                 marker = "*" if prompt == self._prompt else " "
                 logger.info("Prompt %d%s %s", i, marker, prompt)
 
+    def _phase_labels_for_prompt(self, prompt: str) -> dict[str, str]:
+        """Return the phase legend for one task, falling back to the default."""
+        labels = self._phase_labels_by_prompt.get(prompt, self._default_phase_labels)
+        return dict(labels)
+
     def _set_prompt(self, index: int):
         if index >= len(self._prompts):
             logger.warning(
@@ -423,6 +433,7 @@ class OpenPiScheduler(SchedulerBase):
         if self._prompts[index] == self._prompt:
             return
         self._prompt = self._prompts[index]
+        self._phase_labels = self._phase_labels_for_prompt(self._prompt)
         if self._has_phase:
             # Each prompt denotes a separate task progression.  A phase
             # predicted for the previous prompt must not seed the newly

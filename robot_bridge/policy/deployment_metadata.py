@@ -47,6 +47,20 @@ def normalize_phase(value: Any) -> dict[str, Any] | None:
     labels = value.get("labels", value.get("phase_labels", {})) or {}
     if not isinstance(labels, dict):
         raise TypeError("phase.labels must be an object")
+    labels_by_prompt = value.get("labels_by_prompt", {}) or {}
+    if not isinstance(labels_by_prompt, dict):
+        raise TypeError("phase.labels_by_prompt must be an object")
+    normalized_labels_by_prompt: dict[str, dict[str, str]] = {}
+    for prompt, prompt_labels in labels_by_prompt.items():
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("phase.labels_by_prompt keys must be non-empty prompts")
+        if not isinstance(prompt_labels, dict) or not prompt_labels:
+            raise ValueError(
+                f"phase.labels_by_prompt[{prompt!r}] must be a non-empty object"
+            )
+        normalized_labels_by_prompt[prompt] = {
+            str(key): str(label) for key, label in prompt_labels.items()
+        }
     normalized: dict[str, Any] = {
         "type": value.get("type", "autoregressive_scalar"),
         "input_dim_index": input_index,
@@ -54,6 +68,8 @@ def normalize_phase(value: Any) -> dict[str, Any] | None:
         "initial_value": float(value.get("initial_value", 0.0)),
         "labels": {str(key): str(label) for key, label in labels.items()},
     }
+    if normalized_labels_by_prompt:
+        normalized["labels_by_prompt"] = normalized_labels_by_prompt
     base_dim = value.get("base_sm2sm_dim")
     if base_dim is not None:
         normalized["base_sm2sm_dim"] = int(base_dim)
@@ -98,6 +114,26 @@ def validate_manifest(payload: Any) -> dict[str, Any]:
             raise ValueError(
                 "phase.input_dim_index must be smaller than model.model_action_dim"
             )
+        labels_by_prompt = phase.get("labels_by_prompt") or {}
+        if labels_by_prompt:
+            prompt_values = (prompts or {}).get("values") or []
+            if not prompt_values:
+                raise ValueError(
+                    "phase.labels_by_prompt requires deployment prompts.values"
+                )
+            unknown = set(labels_by_prompt) - set(prompt_values)
+            if unknown:
+                raise ValueError(
+                    "phase.labels_by_prompt contains unknown prompts: "
+                    + ", ".join(sorted(unknown))
+                )
+            if not phase["labels"]:
+                missing = set(prompt_values) - set(labels_by_prompt)
+                if missing:
+                    raise ValueError(
+                        "phase.labels_by_prompt is missing prompts and no default "
+                        "phase.labels exists: " + ", ".join(sorted(missing))
+                    )
     return payload
 
 
@@ -135,6 +171,10 @@ def summary(payload: dict[str, Any]) -> dict[str, Any]:
     """Small JSON-safe card summary for Policy Manager."""
     runtime = runtime_metadata(payload)
     phase = runtime.get("phase")
+    phase_label_sets = []
+    if phase is not None:
+        phase_label_sets.append(phase.get("labels") or {})
+        phase_label_sets.extend((phase.get("labels_by_prompt") or {}).values())
     return {
         key: runtime[key]
         for key in ("mode", "policy_hz", "action_horizon", "state_history_size", "state_future_size")
@@ -143,5 +183,5 @@ def summary(payload: dict[str, Any]) -> dict[str, Any]:
         "family": (payload.get("model") or {}).get("family"),
         "prompt_count": len(runtime.get("prompts") or []),
         "has_phase": phase is not None,
-        "phase_count": len((phase or {}).get("labels") or {}),
+        "phase_count": max((len(labels) for labels in phase_label_sets), default=0),
     }

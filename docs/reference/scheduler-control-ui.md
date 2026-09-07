@@ -32,7 +32,7 @@ http://<scheduler-host>:8088/
 |------|---------|------|
 | 模式 | takeover scheduler | 空闲 / 遥操作 / 自主运行 切换（快捷键 i/t/a） |
 | 录制 | 总是 | 开始/停止录制（录制中红色脉冲）；采集人输入框——填写后录制包名为 `<person>@<model-name>@YYYY_MM_DD_hh_mm_ss.tar`（model-name 取 checkpoint 目录末两级 `<run>-<step>`，来自 policy metadata 的 `policy_dir`；未填写用默认 `episode_<时间戳>.tar` 命名） |
-| Phase | 模型带 key_state | 0-9 阶段按钮（含标注名）、phase 锁定 |
+| Phase | 模型带 key_state | 0-9 阶段按钮（含标注名）、phase 锁定；checkpoint 可用 `phase.labels_by_prompt` 为不同 prompt 声明不同的阶段数和图例 |
 | Prompt | 模型带 prompts | 任务指令列表选择；带 phase 的模型在 prompt 实际切换时同步将 phase 重置为 initial_phase（当前模型为 0） |
 | 执行控制 | openpi scheduler | latency_step 加减、单步模式、下一步 |
 | Gripper 映射 | openpi_takeover | teleop 夹爪映射 a/b 输入（停止输入 800ms 或 Enter/失焦自动应用） |
@@ -64,6 +64,8 @@ chunk，它会被丢弃（epoch 机制），旧 phase 的预测不会进入 phas
 `set_prompt` 路径。当 prompt 确实发生变化时，phase 回到 checkpoint 声明的
 `initial_phase`（当前 phase 模型均为 0），并丢弃使用旧 prompt/phase
 上下文正在计算的 chunk；重复选择已经生效的同一 prompt 不会重置。
+若 checkpoint 提供 `phase.labels_by_prompt`，切换后阶段按钮也会立即切换为
+该 prompt 的数量和文案。
 
 **takeover 的模式切换保留 phase 与锁定**：teleop/idle → autonomous 时，
 接管前的 phase（或期间手动设置的值）作为新任务上下文的种子，锁定状态原样

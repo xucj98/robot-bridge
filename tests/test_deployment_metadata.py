@@ -88,3 +88,34 @@ def test_legacy_key_state_normalizes_without_mixing_prompts():
     }
     assert mode_requires_phase("smp2smp")
     assert not mode_requires_phase("sm2sm")
+
+
+def test_prompt_specific_phase_labels_are_validated_and_summarized():
+    value = manifest()
+    value["phase"]["labels"] = {}
+    value["phase"]["labels_by_prompt"] = {
+        "salt": {"0": "not grasped", "1": "grasped"},
+        "chili": {"0": "not grasped", "1": "grasped", "2": "poured"},
+    }
+
+    runtime = runtime_metadata(value)
+    assert runtime["phase"]["labels_by_prompt"]["salt"] == {
+        "0": "not grasped",
+        "1": "grasped",
+    }
+    assert summary(value)["phase_count"] == 3
+
+    value["phase"]["labels_by_prompt"]["unknown"] = {"0": "start"}
+    with pytest.raises(ValueError, match="unknown prompts"):
+        runtime_metadata(value)
+
+
+def test_prompt_specific_phase_labels_require_complete_map_without_default():
+    value = manifest()
+    value["phase"]["labels"] = {}
+    value["phase"]["labels_by_prompt"] = {
+        "salt": {"0": "not grasped", "1": "grasped"},
+    }
+
+    with pytest.raises(ValueError, match="missing prompts"):
+        runtime_metadata(value)
