@@ -423,8 +423,20 @@ class OpenPiScheduler(SchedulerBase):
         if self._prompts[index] == self._prompt:
             return
         self._prompt = self._prompts[index]
+        if self._has_phase:
+            # Each prompt denotes a separate task progression.  A phase
+            # predicted for the previous prompt must not seed the newly
+            # selected task; restart it from the checkpoint's initial phase
+            # (0 for the supported phase models).
+            self._phase = float(self._initial_phase)
+            self._last_logged_phase = None
         self._context_epoch += 1
-        logger.info("Prompt → %d: %s", index, self._prompt)
+        logger.info(
+            "Prompt → %d: %s%s",
+            index,
+            self._prompt,
+            f"; phase → {self._phase:g}" if self._has_phase else "",
+        )
         # Same staleness rule as a phase change: a chunk inferred with
         # the old prompt is dropped; release the single-step gate.
         self._step_event.set()

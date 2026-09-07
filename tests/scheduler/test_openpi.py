@@ -257,8 +257,10 @@ def test_phase_e2e(dataset_dir, tmp_path):
     # Digit-mode toggle: p switches 0-9 between phase and prompt input.
     assert scheduler._digit_mode == "phase"
     scheduler._toggle_digit_mode()
+    scheduler._phase = 3.0
     scheduler._on_digit(1)
     assert scheduler._prompt == TRAINING_PROMPTS[1]
+    assert scheduler._phase == 0.0
     scheduler._on_digit(9)  # out of range → warn, unchanged
     assert scheduler._prompt == TRAINING_PROMPTS[1]
     scheduler._toggle_digit_mode()

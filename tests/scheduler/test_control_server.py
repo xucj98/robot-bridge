@@ -123,8 +123,10 @@ def test_control_status_and_actions(control_stack):
             assert name in state["actions"]
 
         # actions drive the same methods as the keyboard
+        scheduler._phase = 4.0
         assert c.call({"cmd": "action", "name": "set_prompt",
                        "args": {"index": 1}})["status"] == "ok"
+        assert scheduler._phase == 0.0  # a new prompt starts a new phase sequence
         assert c.call({"cmd": "action", "name": "adjust_latency",
                        "args": {"delta": -1}})["status"] == "ok"
         assert c.call({"cmd": "action", "name": "set_phase",

@@ -33,7 +33,7 @@ http://<scheduler-host>:8088/
 | 模式 | takeover scheduler | 空闲 / 遥操作 / 自主运行 切换（快捷键 i/t/a） |
 | 录制 | 总是 | 开始/停止录制（录制中红色脉冲）；采集人输入框——填写后录制包名为 `<person>@<model-name>@YYYY_MM_DD_hh_mm_ss.tar`（model-name 取 checkpoint 目录末两级 `<run>-<step>`，来自 policy metadata 的 `policy_dir`；未填写用默认 `episode_<时间戳>.tar` 命名） |
 | Phase | 模型带 key_state | 0-9 阶段按钮（含标注名）、phase 锁定 |
-| Prompt | 模型带 prompts | 任务指令列表选择 |
+| Prompt | 模型带 prompts | 任务指令列表选择；带 phase 的模型在 prompt 实际切换时同步将 phase 重置为 initial_phase（当前模型为 0） |
 | 执行控制 | openpi scheduler | latency_step 加减、单步模式、下一步 |
 | Gripper 映射 | openpi_takeover | teleop 夹爪映射 a/b 输入（停止输入 800ms 或 Enter/失焦自动应用） |
 | Lift / 头部姿态 | robot server 声明 `robot_pose` 能力；旧 server 则要求 scheduler 配置 `lift_head_pose` | 三个输入框设置 lift（m）、pitch/yaw（rad），点击独立“下发姿态”按钮发送；不触发 homing。takeover 必须处于 idle，普通 openpi 必须处于单步暂停 |
@@ -59,6 +59,11 @@ initial_phase、phase 锁定清除、步数对齐重建、prompt 保留；完成
 **手动 phase 切换立即生效**：按下 0-9 时若有一条用旧 phase 上下文推理中的
 chunk，它会被丢弃（epoch 机制），旧 phase 的预测不会进入 phase 历史；代价
 是切换后机器人有零点几秒的动作暂停（队列残余走完、新推理接上）。
+
+**Prompt 切换会重置 phase**：网页选择和终端数字键共用同一条
+`set_prompt` 路径。当 prompt 确实发生变化时，phase 回到 checkpoint 声明的
+`initial_phase`（当前 phase 模型均为 0），并丢弃使用旧 prompt/phase
+上下文正在计算的 chunk；重复选择已经生效的同一 prompt 不会重置。
 
 **takeover 的模式切换保留 phase 与锁定**：teleop/idle → autonomous 时，
 接管前的 phase（或期间手动设置的值）作为新任务上下文的种子，锁定状态原样
@@ -104,7 +109,7 @@ policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理�
 | `homing` | — | takeover（主+从并行）、openpi scheduler（从臂） |
 | `set_phase` | `{"phase": 0-9}` | openpi scheduler（带 phase 模型） |
 | `toggle_phase_lock` | — | openpi scheduler（带 phase 模型） |
-| `set_prompt` | `{"index": N}` | openpi scheduler（带 prompt 模型） |
+| `set_prompt` | `{"index": N}` | openpi scheduler（带 prompt 模型；实际切换时 phase 重置为 initial_phase） |
 | `press_digit` | `{"digit": 0-9}` | openpi scheduler（按 digit_mode 设 phase 或选 prompt） |
 | `toggle_digit_mode` | — | openpi scheduler（phase+prompt 模型） |
 | `adjust_latency` | `{"delta": ±1}` | openpi scheduler |
