@@ -13,6 +13,9 @@ build/
 venv/
 env/
 
+# Machine-local worktree entry points
+.local
+
 # IDE
 .vscode/
 .idea/
@@ -29,8 +32,8 @@ Thumbs.db
 .coverage
 htmlcov/
 
-# Logs
+# Logs and evaluation artifacts
 *.log
-logs/
+logs
+eval_result
 /tmp/
-uv.lock
