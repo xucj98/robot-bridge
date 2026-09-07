@@ -42,9 +42,9 @@ http://<scheduler-host>:8088/
 | 调试 | 总是 | scheduler / policy / robot / master 四路日志查看 |
 
 UI 操作与终端快捷键调用**同一组方法**，两边可以混用；状态每 0.5s 刷新。
-**UI 页面也支持与终端相同的快捷键**（0-9 / p / l / [ ] / s / Enter / r / h，
-数字键经 `press_digit` 走 scheduler 侧同一状态机，phase/prompt 模式与终端一致，
-页面顶部有当前数字模式指示）。
+**UI 页面也支持与终端相同的快捷键**（0-9 / l / [ ] / s / Enter / r / h）。
+数字键经 `press_digit` 始终选择 prompt；phase 只能通过 Phase 区域的
+阶段按钮切换，不再提供 `p` 数字模式切换。
 
 openpi scheduler **启动即暂停**（单步模式）：第一条动作要按 Enter（或 UI
 "下一步"）放行，或按 s 切到连续执行。例外：`debug_iterations > 0` 的批处理
@@ -56,7 +56,7 @@ openpi scheduler **启动即暂停**（单步模式）：第一条动作要按 E
 initial_phase、phase 锁定清除、步数对齐重建、prompt 保留；完成后保持暂停，
 按 Enter 开始新任务。
 
-**手动 phase 切换立即生效**：按下 0-9 时若有一条用旧 phase 上下文推理中的
+**手动 phase 切换立即生效**：点击阶段按钮时，若有一条用旧 phase 上下文推理中的
 chunk，它会被丢弃（epoch 机制），旧 phase 的预测不会进入 phase 历史；代价
 是切换后机器人有零点几秒的动作暂停（队列残余走完、新推理接上）。
 
@@ -112,8 +112,7 @@ policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理�
 | `set_phase` | `{"phase": 0-9}` | openpi scheduler（带 phase 模型） |
 | `toggle_phase_lock` | — | openpi scheduler（带 phase 模型） |
 | `set_prompt` | `{"index": N}` | openpi scheduler（带 prompt 模型；实际切换时 phase 重置为 initial_phase） |
-| `press_digit` | `{"digit": 0-9}` | openpi scheduler（按 digit_mode 设 phase 或选 prompt） |
-| `toggle_digit_mode` | — | openpi scheduler（phase+prompt 模型） |
+| `press_digit` | `{"digit": 0-9}` | openpi scheduler（始终选择 prompt；不修改 phase） |
 | `adjust_latency` | `{"delta": ±1}` | openpi scheduler |
 | `adjust_move_steps` | `{"delta": ±1}` | openpi scheduler（与 latency 共享 horizon 约束：latency + move ≤ action_horizon） |
 | `toggle_single_step` / `step` | — | openpi scheduler |

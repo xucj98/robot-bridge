@@ -16,11 +16,10 @@
 
 | 状态 | 内容 | 谁改它 |
 |------|------|--------|
-| **phase**（标量） | 当前 phase 值，铺满 state 窗口所有行 | 每个执行的 chunk 推进（取 `end−latency−1` 步的预测 = 下次 obs 时正在执行的步）；手动 0-9；homing 归零 |
+| **phase**（标量） | 当前 phase 值，铺满 state 窗口所有行 | 每个执行的 chunk 推进（取 `end−latency−1` 步的预测 = 下次 obs 时正在执行的步）；UI 阶段按钮；homing 归零 |
 | **phase 锁定** | 锁定时 chunk 执行不推进 phase | l 键 / UI；homing（任务重置）清除 |
 | **context epoch** | 上下文版本号，用于判定在飞 chunk 的推理结果是否过期 | 手动 phase/prompt、homing 自增；每次 obs 快照 |
-| **prompt** | 当前任务指令 | 手动 0-9（prompt 模式） |
-| **digit_mode** | 0-9 目标是 phase 还是 prompt | p 键 |
+| **prompt** | 当前任务指令 | 手动 0-9 / UI prompt 按钮 |
 | **latency_step** | 管线延迟步数 | [ / ] 键 |
 | **single_step / step_event** | 暂停态（单步门） | s 键、Enter；homing 强制置位；进 auto 强制清除 |
 | **auto_starting** | 下一次迭代是否按"全新自主起步"处理（无 wait_condition、drop-master 形态 state） | start auto / homing 置位；chunk 执行后清除 |
@@ -70,13 +69,13 @@ teleop/idle → auto 则不碰 phase/锁定/prompt/latency（普通成员变量�
 | idle/teleop→auto | 保留 | 保留 | — | **强制清除** | 置位 | 同上；历史沿用（teleop 轨迹即 master 历史） | 无 |
 | auto→idle/teleop | — | — | — | — | — | **未执行的清空**（2026-07-27 起，此前是"残余走完 ~latency 步"）、历史保留 | **丢弃** |
 | homing（任意模式；**先降 idle**，2026-07-27 起含 autonomous） | **→initial** | **清除** | — | **强制暂停** | 置位 | **清空** | **丢弃** |
-| 手动 phase（0-9） | →手动值 | — | — | 单步门放行（旧 chunk 丢弃、重推、重新暂停） | — | 残余走完 | **丢弃**（epoch） |
+| 手动 phase（UI 阶段按钮） | →手动值 | — | — | 单步门放行（旧 chunk 丢弃、重推、重新暂停） | — | 残余走完 | **丢弃**（epoch） |
 | 锁定/解锁（l） | —（锁定期 chunk 不推进它） | 切换 | — | — | — | — | 不丢 |
-| 手动 prompt | — | — | →选中值 | 单步门放行（旧 chunk 丢弃、重推、重新暂停） | — | 残余走完 | **丢弃**（epoch） |
+| 手动 prompt | **→initial** | — | →选中值 | 单步门放行（旧 chunk 丢弃、重推、重新暂停） | — | 残余走完 | **丢弃**（epoch） |
 | 单步（s/Enter）、latency（[ ]）、录制（r） | — | — | — | 对应切换 | — | — | — |
 
 耦合大幅收敛：phase 相关状态只剩 {phase, 锁定, epoch} 三个标量，改动入口是
-chunk 执行、手动设置、homing 三处。recording / prompt / latency / digit_mode
+chunk 执行、手动设置、homing 三处。recording / prompt / latency
 均独立。
 
 ## 4. 遗留疑点

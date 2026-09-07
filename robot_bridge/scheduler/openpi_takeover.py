@@ -26,7 +26,7 @@ slave (cold start, arm moved by hand), never on the a↔t hot path.
 Entering autonomous is a fresh autonomous start (``_enter_autonomous``):
 
   - the **phase is kept** — the phase from before the takeover (or a
-    manual 0-9 override made in any mode) seeds the fresh tracker;
+    manual control-UI override made in any mode) seeds the fresh tracker;
   - the **master history needs no reset** — teleop actions entered the
     robot's action queue via ``push_action``, so the model sees the
     trajectory the human actually produced;

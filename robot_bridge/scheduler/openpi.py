@@ -39,11 +39,7 @@ Plain sm2sm checkpoints (no key_state metadata) degrade automatically:
 no phase column is written.
 
 Keyboard:
-    0-9    — digit input: set the phase (one-shot correction; model
-             predictions take over again) or select a prompt,
-             depending on the digit mode
-    p      — toggle digit mode between phase and prompt input (only
-             when the checkpoint has both)
+    0-9    — select a prompt; phase is changed only through the control UI
     l      — toggle phase lock (ignore model phase, feed manual value)
     [ / ]  — decrease / increase latency_step at runtime
     s      — toggle single-step mode (Enter releases each execute)
@@ -298,9 +294,6 @@ class OpenPiScheduler(SchedulerBase):
             self._prompt = self._prompts[0] if self._prompts else ""
         self._phase_labels = self._phase_labels_for_prompt(self._prompt)
         self._latest_policy_prompt = self._prompt
-        # Digit keys (0-9) set the phase or select a prompt; `p`
-        # toggles between the two when the checkpoint has both.
-        self._digit_mode = "phase" if self._has_phase else "prompt"
         if self._prompts:
             for i, prompt in enumerate(self._prompts):
                 marker = "*" if prompt == self._prompt else " "
@@ -380,44 +373,27 @@ class OpenPiScheduler(SchedulerBase):
     # Keyboard interaction
     # ------------------------------------------------------------------
     def setup_keyboard_handlers(self, kl: KeyboardListener):
-        if self._has_phase or self._prompts:
+        if self._prompts:
             for digit in range(10):
                 kl.register(str(digit), lambda d=digit: self._on_digit(d))
         if self._has_phase:
             kl.register("l", self._toggle_phase_lock)
-        if self._has_phase and self._prompts:
-            kl.register("p", self._toggle_digit_mode)
         kl.register("[", lambda: self._adjust_latency(-1))
         kl.register("]", lambda: self._adjust_latency(+1))
         kl.register("s", self._on_key_s)
         kl.register("enter", self._step_event.set)
         kl.register("r", self._toggle_recording)
         kl.register("h", self._homing)
-        digit_help = ""
-        if self._has_phase and self._prompts:
-            digit_help = "0-9=%s  p=switch-digit-mode  l=phase-lock  " % self._digit_mode
-        elif self._has_phase:
-            digit_help = "0-9=phase  l=phase-lock  "
-        elif self._prompts:
-            digit_help = "0-9=prompt  "
+        digit_help = "0-9=prompt  " if self._prompts else ""
+        if self._has_phase:
+            digit_help += "l=phase-lock  "
         logger.info(
             "Keyboard: %s[/]=latency  s=single-step  Enter=next  r=record  h=homing",
             digit_help,
         )
 
     def _on_digit(self, digit: int):
-        if self._digit_mode == "prompt":
-            self._set_prompt(digit)
-        else:
-            self._set_phase(digit)
-
-    def _toggle_digit_mode(self):
-        self._digit_mode = "prompt" if self._digit_mode == "phase" else "phase"
-        logger.info("Digit keys (0-9) now set the %s", self._digit_mode)
-        if self._digit_mode == "prompt":
-            for i, prompt in enumerate(self._prompts):
-                marker = "*" if prompt == self._prompt else " "
-                logger.info("Prompt %d%s %s", i, marker, prompt)
+        self._set_prompt(digit)
 
     def _phase_labels_for_prompt(self, prompt: str) -> dict[str, str]:
         """Return the phase legend for one task, falling back to the default."""
@@ -610,7 +586,6 @@ class OpenPiScheduler(SchedulerBase):
             "phase": int(round(self._phase)) if self._has_phase else None,
             "phase_locked": self._phase_locked,
             "phase_labels": self._phase_labels,
-            "digit_mode": self._digit_mode,
             "homing_pending": self._homing_requested,
             "lift_head_pose": (
                 dict(self._lift_head_pose) if self._lift_head_pose is not None else None
@@ -676,11 +651,9 @@ class OpenPiScheduler(SchedulerBase):
             actions["toggle_phase_lock"] = lambda args: self._toggle_phase_lock()
         if self._prompts:
             actions["set_prompt"] = lambda args: self._set_prompt(int(args["index"]))
-        if self._has_phase or self._prompts:
-            # Same digit-key state machine as the terminal (`p` toggle).
+        if self._prompts:
+            # Number keys always select prompts; phase changes use set_phase.
             actions["press_digit"] = lambda args: self._on_digit(int(args["digit"]))
-        if self._has_phase and self._prompts:
-            actions["toggle_digit_mode"] = lambda args: self._toggle_digit_mode()
         return actions
 
     # ------------------------------------------------------------------

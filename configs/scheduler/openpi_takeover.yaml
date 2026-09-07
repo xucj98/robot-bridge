@@ -1,8 +1,8 @@
 scheduler: openpi_takeover
 params:
   # openpi 调度器 + 主臂接管：idle / teleop / autonomous 三模式。
-  # 启动处于 idle；进入 autonomous 即开始自主运行（保持接管前的 phase，
-  # 手动 0-9 设置的 phase 优先）；homing = 任务重置（主+从并行归零，
+  # 启动处于 idle；进入 autonomous 即开始自主运行（保持接管前的 phase）；
+  # homing = 任务重置（主+从并行归零，
   # phase 回 initial_phase），任意模式可用。
   #
   # state_history_size / state_future_size / state_step / policy_hz
@@ -11,7 +11,7 @@ params:
   # prompt: 初始 prompt，默认取 metadata prompts 列表的第一个。
   #
   # Keyboard: i=idle  t=teleop  a=autonomous  h=homing  r=record
-  #           0-9=set phase/prompt  p=switch digit mode  l=phase lock
+  #           0-9=select prompt  l=phase lock（phase 只在 UI 中点击切换）
   #           [/]=latency  s=single-step  Enter=next step
   latency_step: 4
   move_steps: 15

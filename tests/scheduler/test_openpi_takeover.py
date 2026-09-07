@@ -139,7 +139,7 @@ def test_mode_state_and_actions(stack):
     assert status["mode"] == "idle"
     assert status["modes"] == ["idle", "teleop", "autonomous"]
     assert "set_mode" in status["actions"]
-    assert "press_digit" in status["actions"]  # phase digits coexist with modes
+    assert "press_digit" in status["actions"]  # prompt digits coexist with modes
 
     # pending switch away from autonomous invalidates in-flight chunks
     scheduler._set_pending("teleop")

@@ -254,17 +254,14 @@ def test_phase_e2e(dataset_dir, tmp_path):
     # Default prompt = first training prompt from metadata.
     assert backend.received_prompts[0] == TRAINING_PROMPTS[0]
 
-    # Digit-mode toggle: p switches 0-9 between phase and prompt input.
-    assert scheduler._digit_mode == "phase"
-    scheduler._toggle_digit_mode()
+    # Number keys always select prompts; phase is changed explicitly by UI/API.
     scheduler._phase = 3.0
     scheduler._on_digit(1)
     assert scheduler._prompt == TRAINING_PROMPTS[1]
     assert scheduler._phase == 0.0
     scheduler._on_digit(9)  # out of range → warn, unchanged
     assert scheduler._prompt == TRAINING_PROMPTS[1]
-    scheduler._toggle_digit_mode()
-    scheduler._on_digit(3)  # back to phase input
+    scheduler._set_phase(3)
     assert scheduler._phase == 3.0
     assert scheduler._prompt == TRAINING_PROMPTS[1]
 

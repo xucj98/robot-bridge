@@ -8,7 +8,7 @@ params:
   #
   # prompt: 初始 prompt，默认取 metadata prompts 列表的第一个。
   #
-  # Keyboard: 0-9=set phase/prompt  p=switch digit mode  l=phase lock
+  # Keyboard: 0-9=select prompt  l=phase lock（phase 只在 UI 中点击切换）
   #           [/]=latency  s=single-step  Enter=next step  r=record
   latency_step: 4
   move_steps: 15

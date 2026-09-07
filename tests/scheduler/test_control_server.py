@@ -130,10 +130,10 @@ def test_control_status_and_actions(control_stack):
         assert state["prompt"] == "pour tea"
         assert state["latency_step"] == 4
         assert state["single_step"] is True  # always starts paused
-        assert state["digit_mode"] == "phase"
         assert state["phase_labels"] == {"0": "empty", "1": "grasped"}
-        for name in ("homing", "press_digit", "toggle_digit_mode", "step"):
+        for name in ("homing", "press_digit", "step"):
             assert name in state["actions"]
+        assert "toggle_digit_mode" not in state["actions"]
 
         # actions drive the same methods as the keyboard
         scheduler._phase = 4.0
@@ -154,16 +154,12 @@ def test_control_status_and_actions(control_stack):
         assert state["phase"] == 3  # UI reads the scalar directly
         assert scheduler._phase == 3.0
 
-        # press_digit follows the scheduler-side digit mode (terminal parity)
-        assert c.call({"cmd": "action", "name": "press_digit",
-                       "args": {"digit": 5}})["status"] == "ok"
-        assert scheduler._phase == 5.0  # digit_mode=phase
-        assert c.call({"cmd": "action", "name": "toggle_digit_mode"})["status"] == "ok"
+        # Number keys always select prompts and never set phase.
         assert c.call({"cmd": "action", "name": "press_digit",
                        "args": {"digit": 0}})["status"] == "ok"
         state = c.call({"cmd": "status"})["state"]
-        assert state["digit_mode"] == "prompt"
         assert state["prompt"] == "pour tea"  # digit selected prompt 0
+        assert state["phase"] == 0  # prompt switch resets phase
 
         # unknown action → error, connection stays usable
         assert c.call({"cmd": "action", "name": "nope"})["status"] == "error"

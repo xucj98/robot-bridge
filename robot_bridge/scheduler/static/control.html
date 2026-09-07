@@ -434,8 +434,8 @@ async function applyPerson() {
   refreshStatus();
 }
 
-// 与终端相同的快捷键（按 scheduler 能力绑定；数字键经 press_digit
-// 走 scheduler 侧同一状态机，phase/prompt 模式与终端保持一致）
+// 与终端相同的快捷键：数字键经 press_digit 始终选择 prompt；
+// phase 只由页面上的阶段按钮修改。
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const tag = (e.target.tagName || "").toLowerCase();
@@ -447,8 +447,6 @@ document.addEventListener("keydown", (e) => {
   } else if ({i: "idle", t: "teleop", a: "autonomous"}[k] &&
              Array.isArray(s.modes) && acts.includes("set_mode")) {
     action("set_mode", {mode: {i: "idle", t: "teleop", a: "autonomous"}[k]});
-  } else if (k === "p" && acts.includes("toggle_digit_mode")) {
-    action("toggle_digit_mode");
   } else if (k === "l" && acts.includes("toggle_phase_lock")) {
     action("toggle_phase_lock");
   } else if (k === "[" && acts.includes("adjust_latency")) {
@@ -551,11 +549,11 @@ function render() {
   homingBtn.disabled = !!s.homing_pending;
   homingBtn.innerHTML = (s.homing_pending ? "⌂ Homing…" : "⌂ Homing") + "<kbd>H</kbd>";
 
-  // digit-mode chip (phase + prompt models: which one 0-9 targets)
+  // Number keys have one fixed meaning: select a prompt.
   const chip = document.getElementById("digit-mode-chip");
-  if (s.has_phase && (s.prompts || []).length > 0 && s.digit_mode) {
+  if ((s.prompts || []).length > 0) {
     chip.style.display = "";
-    chip.textContent = `数字键 0-9 → ${s.digit_mode}（p 切换）`;
+    chip.textContent = "数字键 0-9 → Prompt（Phase 请点击阶段按钮）";
   } else {
     chip.style.display = "none";
   }
