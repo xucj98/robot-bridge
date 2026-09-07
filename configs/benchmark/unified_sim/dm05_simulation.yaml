@@ -1,0 +1,4 @@
+scheduler: dm05_simulation
+params:
+  action_horizon: 30
+  debug_iterations: 0

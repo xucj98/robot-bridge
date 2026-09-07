@@ -1,0 +1,4 @@
+scheduler: openpi_simulation
+params:
+  move_steps: 30
+  debug_iterations: 0

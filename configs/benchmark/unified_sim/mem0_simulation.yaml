@@ -1,0 +1,4 @@
+scheduler: mem0_simulation
+params:
+  action_strip: 30
+  debug_iterations: 0

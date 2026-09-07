@@ -1,0 +1,19 @@
+backend: mem0
+params:
+  device: cuda:0
+  attn_implementation: sdpa
+  camera_key: head_camera
+  environment_action_dim: 14
+  action_strip: 30
+  action_horizon: 30
+  task_name: swap_T
+  global_task: Swap the poses of the two T-blocks, including both position and orientation.
+  execution_ckpt: policy/Mem-0/checkpoints/m1_mix/checkpoint/m1_mix_final_step50000.pt
+  state_stats_path: policy/Mem-0/checkpoints/m1_mix/norm_stats/norm_stats.json
+  execution_module:
+    qwen_vl:
+      model_path: policy/Mem-0/checkpoints/Qwen3-VL-2B-Instruct
+env_map:
+  params.policy_root: RB_MEM0_POLICY_ROOT
+  params.deployment_config: RB_MEM0_DEPLOYMENT_CONFIG
+  params.policy_python: RB_MEM0_PYTHON
