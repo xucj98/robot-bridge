@@ -184,8 +184,8 @@
       "execution": "one assigned GPU, serial accepted episodes; same config for smoke/formal",
       "private_command_file": ".local/launch-nine/mem0_swap_T.sh",
       "baseline": {
-        "success": 6,
-        "total": 85,
+        "success": 8,
+        "total": 100,
         "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_T_rollout100_wuwen1_gpu0_retry2/episode_diagnostics.jsonl",
         "commit": "4827f83bc0b23d40fa6ddc74edce34b2646d25ed",
         "first_50": {
@@ -193,9 +193,9 @@
           "total": 50,
           "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_T_rollout100_wuwen1_gpu0_retry2/episode_diagnostics.jsonl"
         },
-        "complete": false
+        "complete": true
       },
-      "formal_gate_ready": false
+      "formal_gate_ready": true
     },
     {
       "id": "mem0_swap_blocks",
@@ -212,8 +212,8 @@
       "execution": "one assigned GPU, serial accepted episodes; same config for smoke/formal",
       "private_command_file": ".local/launch-nine/mem0_swap_blocks.sh",
       "baseline": {
-        "success": 57,
-        "total": 71,
+        "success": 74,
+        "total": 90,
         "source": "RMBench/eval_result/mem0_official_m1mix_sdpa_formal100_4827_20260907/swap_blocks_rollout100_wuwen1_gpu5_retry2/episode_diagnostics.jsonl",
         "commit": "4827f83bc0b23d40fa6ddc74edce34b2646d25ed",
         "first_50": {
@@ -257,6 +257,6 @@
   "integration_required": true,
   "source_policy": "Wegener integration worktrees; private paths and full commands in .local/launch-nine",
   "formal_baseline_limitations": [
-    "mem0_swap_T and mem0_swap_blocks still have incomplete historical baselines; await parent final results, do not fabricate 100-episode counts"
+    "mem0_swap_blocks remains incomplete (74/90 per parent); await final results, do not fabricate 100-episode counts"
   ]
 }

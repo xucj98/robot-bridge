@@ -6,6 +6,6 @@ DM05 checkpoint 输出50步，backend显式裁剪前30步；scheduler随每次30
 
 每run固定一张GPU连续串行100个accepted episode，seed=0。先用同一配置运行2集smoke（视频ON/OFF），正式只改变rollout数量和视频安排。50/100 gate双向比较完整历史baseline，绝对差>10个百分点立即排查；前50同seed记录仅辅助。不得据结果换seed/配置或拆成两个run。
 
-Mem0 swap_T和swap_blocks历史基线仍未完整，索引保留原计数，formal_gate_ready=false；等待父给最终证据。其余true仅表示历史baseline完整，不表示GPU或环境验收已通过。
+Mem0 swap_T已核实8/100；swap_blocks保留父21:16 UTC报告的74/90进度，formal_gate_ready=false，等待最终证据。其余true仅表示历史baseline完整，不表示GPU或环境验收已通过。
 
 Wegener评审集成本目录后使用其独立bridge/RM-sim/RM-mem0/OD/openpi环境执行。机器完整命令及派生launch manifest位于本worktree ignored `.local/launch-nine/`；路径见 `.local/README.zh-CN.md`。派生manifest仅拆分持久输入与recorder源码alias，原输入及hash证据不变。不新增运行时实现。
