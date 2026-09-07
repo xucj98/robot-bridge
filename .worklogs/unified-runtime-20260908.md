@@ -182,3 +182,39 @@ Runner99006029/退出0a729459四P2经Faraday独立11tests、真实gitlink拒绝/
 ## 当前未完成验收
 
 真实两rollout smoke尚未有产物结论；Wegener负责集成ssh wuwen-1 GPU3执行，review通过≠smoke通过。Confucius在GPU1对齐旧JAX0.5.0与迁移0.5.3，准备匹配依赖reference venv及旧-旧重复性；full raw差异尚未归因。所有正式100/两模型五集offline仍待执行；wash-cup训练延期保持。
+
+## 05:50 GPU数值与首次真实启动
+
+Confucius四Pi checkpoint×三query在matching JAX0.5.3和诊断deterministic flag下actions/predictions/logits/feedback逐元素一致，drawer serial另非零token[1,2]通过；原生0.5.0与0.5.3依赖及跨进程XLA非确定性已隔离，未把flag写产品配置。数值manifest在作者openpi/.local/numerical-results/numerical-validation-manifest.json，GPU1已释放。
+Wegener实际remote controller accepted swap_T seed100000三路240x320及一次14D action成功。Mem0实际checkpoint加载后LlamaFactory gitlink provenance崩溃，修复完整16eb7c17/增量d58b7f6b由Halley独立4tests真实scope+runner消费通过，待集成。
+DM05 history首次batch bridge-runtime-integration-20260908-dm05-history-smoke-20260907T214423Z在服务启动期失败0accepted：robot19020已起，OD05:46:42开始load，runner05:46:48连policy19022超时，约30s窗口不足；05:46:49 launcher exit1，children已清理无活GPU。不是smoke通过。Laplace优先查现有timeout override，否则最小readiness修复CPUreview，Wegener保持执行ownership待新唯一batch重跑。alias OpenDM已在私有wrapper修正。
+
+## 06:13 r2 reset超时与Pi05部署宽度验收
+
+r2 batch bridge-runtime-integration-20260908-dm05-history-smoke-r2-20260907T220016Z startup已成功（OD06:00:56 load/info/policy连通），首次reset超过外层30s，06:01:40失败accepted=null/0ep，非烟测成功。修7392feb9生产21行，runner startup660/reset660，sim rpc600/startup120；Faraday独立真实WS→controller→worker32s通过、EOF/timeout/锁恢复与未知accepted停止通过，无P1/P2。父放行Wegener新r3。
+Pi05独立产物review发现full syntheticfixture23维不覆盖实际部署32维115tokens，作者补真实旧PI0和新scheduler方法三query45arrays完全一致，NPZ同a20e7a97…；drawer20/32transform同。Pasteur独立16hash/45arrays/feedback/argv/host/script来源通过，部署宽度P2关闭，runtime不变。正式100统计仍未执行。
+
+## 06:16 小时监测与并行烟测排期
+
+本机单任务训练21210/30000；旧m1mix swapblocks95/100、77success，末episode94 seed100178，无_result，sshPID2238606仍Rsl运行15h23m。下次例行23:16UTC。
+新增Terra max Hubble(01a07df1-6fb7-71f0-8ccf-b4976b5757e5)独享bridge-mem0-smoke-execution-20260908三repo/env做put_back_block烟测，远端GPU2 UUID4acc1bf0；Jason(01a07df1-6ff9-7590-9a68-0c7a903b42f7)独享bridge-pi05-smoke-execution-20260908三repo/env做rearrangefull烟测，GPU4 UUIDcd397461。两卡刚核5MiB/81045free，启动需guard。Wegener仍GPU3DM05。只读导出已审代码，各自editable/venv不共享；同run2accepted ON/OFF→检查→commit→formal，未放行formal。
+
+## 06:38 r3 artifact独立验收与整集预算
+
+r3首accepted seed100001 ON在941/1000steps触发默认900秒episode timeout，只1条accepted错误记录，OFF未开始，validate_smoke_run拒绝。Faraday独立报告REVIEW-DM05-r3-artifacts.zh-CN.md：941帧视频完整CPU解码，86项identity/metadata/hash/旧reader检查通过，children全退出；不能作为正式commit smoke证明。父要求只用现有episode-timeout3600 CLI在新batch重跑，不改step/seed/runtime，三条执行线同步预算。
+Hubble/Jason已完成各自独立三环境准备，源patch字节匹配，尚待远端启动；不复用Wegener环境。
+
+## 07:17 验收通过、正式授权及小时检查
+
+DM05 r4两正常taskFail1000steps/ON1000frames/OFFnone/metadata86检查由Faraday独立通过，已授权Wegener提交精确测试树并同GPU3启动history formal100（baseline15/100，50gate严格>10pp），不得合其他未在树的delta。
+Pi05full Jason r4两success ONseed100000391steps/391frames、OFFseed100001406steps，Pasteur独立video/hash/metadata/旧reader/sourceidentity通过，已授权Jason exacttested各repo commit+GPU4formal100 baseline93/100。
+Mem0put_back Hubble r2两success，Halley独立产物审中，尚未正式授权。
+本机train22710/30000；旧m1mix swapblocks100/100中80success，_result0.8，末episode99 seed100194，sshPID2238606已退出；Gibbs更新主表/后续profilebaseline。旧Mem0Inputs虽旧run完成仍被新executor模型路径引用，保持实体worktree防止realpath身份变化，最终任务结束统一迁移；不改已经smoke的manifest。下次例行训练检查00:17UTC。
+
+## 07:30 正式启动与后续排期
+
+Halley已独立接受Mem0put_back r2产物，父授权Hubble精确测试树提交后GPU2 formal100。
+DM05 history正式已于07:18:29启动，launcher2563633，batch bridge-runtime-integration-20260908-dm05-history-formal100-20260907T231829Z；bridge efabbb6378ce1d1c5c9c0270c5753b8252b998bf、RM0fe76da8c632871e087f586fbeff970b5ea43691、OD0d6ddb9de4cd9bec1464ded25f93919bbf5528b2。
+Pi05full正式07:23:11启动，launcher2564226，batch bridge-pi05-smoke-execution-20260908-pi05-full-formal-f1_formal；bridge2a3bc0d/RMcb884f8/OD-independent-openpi4d2468f；启动报告1/1success。smoke与formal顺序复用本任务各role独享Warp cache，原children已退出且查无其他使用者，不修改identity校验。
+Gibbs旧swapblocks80/100、前50=38/50已独立核实并集成bridge a7e4303/RM xcj-dev fd53323；运行executor的manifest保持不变。
+新增Terra max Bohr负责两个drawer模型同五集实际offline，独立workspace bridge-drawer-offline-execution-20260908、实际wuwen-1 GPU1，启动前guard；James负责独立final integration审计，workspace bridge-runtime-final-integration-review-20260908，不占GPU。已完成Gibbs关闭。
