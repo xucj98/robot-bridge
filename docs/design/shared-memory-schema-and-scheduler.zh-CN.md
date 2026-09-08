@@ -21,6 +21,8 @@ wash-cup 使用一个 phase；drawer 使用 completed_layers、drawer_target；R
 
 schema 是数据契约：字段顺序固定，名称在一个 schema 内唯一，枚举使用稳定字符串作为语义值。
 编码序号、one-hot 宽度、token id、dense slice、padding 与模型 action_dim 均由表示配置生成。
+依赖方向固定为 schema → converter/representation → dataset 快照 → checkpoint；产物快照不作为另一份手工配置。
+转换保存规范化 schema 的 sha256；训练校验 dataset 快照与表示配置引用的 schema 内容/hash 一致，禁止按字段名称拼接不同来源。
 标注缺失是样本覆盖情况；监督 mask 在转换结果中记录，属于数据质量信息。
 允许的物理状态与实验性的预测转移限制分开：首版转移约束放在表示/实验配置，不由 schema 强制启用。
 
@@ -55,7 +57,7 @@ UI 的显示标签可使用 description；字段值保持稳定，不把界面�
 
 | 位置 | 职责与主要改动 |
 |---|---|
-| OpenPI `packages/memory-spec/` | 小型纯 Python 包：加载、校验 schema 与语义值；支持 Python 3.10+；无模型或设备依赖 |
+| OpenPI `packages/memory-spec/` | 小型纯 Python 数据契约包：加载、校验、规范化及 hash；无模型、传输或设备依赖 |
 | OpenPI converter | 读取各来源原始数据、生成 LeRobot 与 schema 快照；迁入现有 RMBench/drawer converter |
 | OpenPI 模型与 inference adapter | 表示编解码、loss、归一化、模型输入打包、输出拆分与语义显示值解码 |
 | robot-bridge policy backend | 调用模型库 adapter，转发 metadata/infer/reset；保持服务分发层薄 |
@@ -72,31 +74,40 @@ memory-spec 由 OpenPI 仓库发布并安装到转换与 bridge 环境；bridge 
 
 原始仿真、真机标注格式由提供方决定，converter 将其映射为规范的逐帧语义值。
 每个转换结果保存 `memory_schema.yaml`、converter config、源 episode/帧映射及前序 command/config/metadata。
-LeRobot 增加按字段命名的 `memory.<name>` 与 `memory_valid.<name>`；枚举存 schema 中的索引，连续值保留物理单位。
+LeRobot 按字段保存 `memory.<name>`、`memory_valid.<name>`；枚举用 schema 索引，连续值用物理单位。
+允许未知的字段另存 `memory_known.<name>`：valid 表示标注覆盖，known 表示该时刻的语义值是否已知；未知使用数值占位与 known=false，避免把占位当真值。
 这些列由同一数据 transform 转成模型输入与监督；full-state 和 serial-soft 使用同一转换结果。
 同一转换配置生成的物理 state/action 不随 memory 表示变化；S2M/SM2SM 是独立的数据配置。
 
 训练 transform 按表示配置生成 dense tail 或 token 输入，模型布局由字段集合和编码计算一次。
+编译布局校验物理列、memory 列、现有可用性标记和 padding 不重叠；宽度超过模型 action_dim 时在训练前报错，由训练配置显式调整模型维度。
 full-state：拼接物理 state/action 与编码后的 memory，保留现有动作流匹配训练行为。
 serial-soft：预测本次 query 对应的 memory，训练 action conditioning 与推理路径保持现有算法约定。
 已有配置名映射到明确的表示配置；类别数、初始 ids、field slices 从 schema/表示配置生成，删除手工重复值。
 必须修复独立 OpenPI 的 JAX compute_loss：消费 action_loss_mask、key-state CE 和 serial conditioning。
-memory 监督缺失不自动取消物理 action 监督；两者有独立 mask，训练日志分别记录有效样本数与 loss。
-向量字段的有效性按一个语义字段处理；若源标注仅部分分量可用，converter 显式记录分量覆盖并由表示配置选择使用。
+memory 监督缺失不自动取消物理 action 监督；移除 ArxSm2smInputs 从 memory_valid 推导 robot action mask 的耦合。两者有独立 mask，训练日志分别记录有效样本数与 loss。
+各 loss 按自身有效元素归一化，分母为零时该项返回有限零且无梯度；已有完整标注配置的权重/缩放保持不变，并用固定样本核对。
+向量字段首版整体监督：分量不全时该字段 valid=false；保留原始标注供后续实验，首版不引入分量级 mask。
+旋转表示明确训练 target 的单位化与 q/-q 等价处理，评价使用旋转角误差；仅显示/评价时投影，不能因此改写已有 raw 反馈。
+full-state 对可未知连续字段使用数值编码加 known 通道，数值 loss 仅在 valid 且 known 时计算，known 通道仅在 valid 时监督；统计量也只采已知有效值。
 
 wash-cup 首轮固定要求：
 - phase 表示当前子任务，沿用 drawer 的 S2M；训练 full-state 和 serial-soft，优先 full-state。
 - 含 label 6 的 episode 整集跳过；其余数据用于训练，不划分验证集；offline 使用其中固定五集。
-- 初始值 pick_cup；正常标注区间保持原义。标注空白保留物理动作监督、仅屏蔽 memory 监督，作为待确认的默认数据处理。
+- 初始值 pick_cup；标注空白保留物理动作监督、屏蔽 memory 监督。输入/serial conditioning 取截至该帧最近的已标注 phase，之前用 initial；不从未来标注补值。此处理需用户确认。
+- 只读扫描发现 244 个目录，28 个含 label 6、16 个缺少 subtasks.json；候选保留 216 集。200 个有标注候选中 190 个存在间隔，80 个非完整标准顺序；实际转换再核验帧数和原始数据完整性。
 - 不按标准 SOP 次序额外删 episode；重叠、未知标签及时间越界形成转换诊断清单，避免静默修补。
+- offline 五集在训练前固定：按 episode id 排序取前五个具有全部五类有效标注的保留 episode，允许不同步骤顺序；具体 id/源帧映射进入 manifest。
 - 20k steps、单 GPU、batch 32 为训练目标；正式启动前核对数据报告并批准未决语义。
 
 ## 5. Checkpoint 是部署配置来源
 
-checkpoint 保存完整 schema 快照、解析后的表示配置、训练配置、norm stats 和逐步继承的转换 metadata。
+checkpoint 保存完整 schema 快照、训练配置、norm stats 和逐步继承的转换 metadata。
+新增 `metadata/inference_config.yaml` 作为 OpenPI loader 的直接输入：模型构造参数、物理输入输出 transform 参数、已解析表示/layout/反馈描述，以及 checkpoint 内 schema/norm stats 的相对引用和 schema hash。
+它由训练配置导出，不另行手写；不复制 CLI/runtime 记录，也不依赖当前代码中的训练配置注册名或数据集路径。权重格式与加载器随模型代码维护。
 推理只给 checkpoint 路径；启动解析 schema 与表示的匹配性、字段覆盖和布局边界。
 运行 metadata 暴露 schema 与反馈描述，不依赖训练数据目录。实验 override 与 checkpoint 来源一起记录。
-旧 checkpoint 的 run 级 metadata 一次性复制入 checkpoint，按原配置生成同义的新描述；原值及来源保留。
+旧 checkpoint 的 run 级 metadata 一次性复制入 checkpoint；OpenPI 迁移入口使用已有 train config/snapshot 生成同义的 inference_config，保留原值及来源。缺少构造信息时明确报错，不猜测默认配置。
 旧 checkpoint 不要求重训；旧解释在模型库的加载适配处集中处理，scheduler/controller 不按目录名猜模型格式。
 新训练统一写入新格式，加载适配范围仅覆盖已有公开模型与本次要复现的历史 checkpoint。
 
@@ -107,32 +118,44 @@ scheduler 持有每轮上下文；模型调用本身不持有 Pi0.5 跨轮 memor
 实际机器人 action 只包含物理控制量，例如 S2M 的 14 维；dense tail 在 policy 侧拆出。
 
 ```text
-infer 请求.memory = {context: <上一轮原始反馈或 null>, overrides: {字段名: 语义值}}
+infer 请求.memory = {context: <上一轮原始反馈或 null>, overrides: {字段名: 语义值}, locked_fields: [字段名]}
 infer 响应.memory = {
   contexts: <逐步或逐query的原始反馈>,
-  values: <对应的语义字段值，供记录与UI>,
-  cadence: action_step | query
+  values: <与 contexts 一一对应的语义字段值，供记录与UI>
 }
 ```
 
-context 是表示专属数据，field/shape/dtype 来自 checkpoint 表示配置；scheduler 只保存、选择和转交。
-`context=null` 时 adapter 按 schema.initial 初始化；overrides 仅覆盖指定字段的编码，不重编码其余字段。
+context 是表示专属数据，field/shape/dtype 与 cadence 来自 checkpoint 表示配置；scheduler 只保存、选择和转交。
+逐步输出的 contexts/values 与未裁剪的 action chunk 同长；逐 query 输出长度为 1。裁剪/跳过动作时保留原始 policy 索引，插值步不能直接索引模型输出。
+`context=null` 时 adapter 按 schema.initial 初始化；overrides 仅覆盖指定字段的输入编码，不重编码其余字段。
+locked_fields 必须是 overrides 的子集；adapter 对每个返回 context 只覆写锁定字段的编码，再由该 context 解码 values。一次性 override 只改输入，允许本次预测推进状态。
+scheduler 保留尚待生效的语义覆盖供 UI 展示；新旧 epoch 隔离，锁定和解锁都使旧推理失效，因此无需额外 RPC 做 raw patch。
 full-state 的原始连续预测原样反馈，UI 分类显示与实际反馈分离；不能把整条 dense 反馈 argmax 后回灌。
 serial-soft 使用原有离散 memory ids 反馈；连续 serial 表示只有模型实际提供对应 head 后才能启用。
 训练/推理共用同一 adapter 的字段顺序和编解码函数；schema 不承担调度频率。
 
-反馈描述写入表示配置，明确监督取值时点、query 输入 history lag、输出索引和 commit 条件。
-迁移逐项复刻各历史模型的行为：full-state/serial、真实异步/仿真/replay 的取样位置均以现有回归样例固定。
-默认新同步流程：逐步 memory 在收到执行完成观测后，选最后已执行动作索引；query memory 在该 query 的动作片段被接受后提交。
-异步真机沿用已验证队列进度与延迟补偿，按 policy 步索引映射已执行位置；不能把 execute 应答视为整段执行完成。
-同一 schema 的值在日志中携带样本帧/query及对应执行位置，便于解释时间差异。
+反馈配置拆成模型事实与运行选择：表示配置记录监督时点、history lag、cadence；scheduler 配置记录反馈取样/提交策略，并进入 run config。
+部署场景有不同执行机制，不能把真机/仿真模式绑进训练 checkpoint；由模型 cadence 和明确的 scheduler 策略共同校验。
+
+| 已有流程 | 取样与提交 | takeover/clear |
+|---|---|---|
+| 真机及 drawer offline full | 保留 accepted 时反馈原始 actions[0] 对应 context | 已提交值保留，待处理结果失效 |
+| RMBench full | 下一次 get_obs 的 logical_step 证明执行后，反馈最后执行的原始 policy index | 丢弃未确认执行的 pending，不把尾端预测当已执行 |
+| serial-soft | 本 query chunk 被接受后提交唯一 context | 已提交 query context 保留；它不代表整段动作执行完毕 |
+
+MemoryContext pending 记录 query id、epoch、原始 policy index 到执行位置的映射；这些是 scheduler 运行状态，不写进 checkpoint。
+仿真复用现有 logical_step；真机保留现有 accepted 路径与延迟补偿，本次不增加进度 RPC、不要求硬件提供新的执行回执。
+逐步反馈策略要求 controller 能提供执行证据，缺少能力时启动报错；不能静默退到 accepted 策略。
+新 replay 复用已有 wait_condition/时间映射，以其确认的执行位置推进；历史 drawer 复现显式选用表中的 accepted-first 策略。
+记录 query/epoch、取样索引和可获得的执行位置；accepted 仅表示动作被接受，不标成执行完成。
 
 ## 7. Scheduler 的扩展方式
 
 保留 SchedulerBase 的 get_obs(wait_condition) → infer → execute → 下一次 get_obs 循环与既有通信机制。
-实验扩展首版使用显式组合：构造 scheduler 时注入可选 MemoryContext 组件，已有 scheduler 方法调用它。
-MemoryContext 只提供四个操作：`reset()`、`prepare()`、`stage(prediction, selection)`、`commit(execution)`。
-prepare 提供当前 context 与 overrides；stage 保存尚未确认的反馈；commit 根据反馈描述与执行事实更新状态。
+实验扩展首版使用显式组合：OpenPI scheduler 家族复用具体 MemoryContext 状态对象，已有 scheduler 方法调用它。
+MemoryContext 的调度生命周期提供四个操作：`reset()`、`prepare()`、`stage(prediction, selection)`、`commit(execution)`。
+prepare 提供当前 context 与 overrides；stage 保存尚未确认的反馈；commit 根据 scheduler 策略与执行事实更新状态。
+组件另提供状态读取与字段 set/lock，供现有 control_actions 调用。一次性覆盖保留到同 epoch 的反馈提交才消费；锁定字段持续覆盖，其余字段保留模型产生的 raw 预测。
 没有 memory 的模型使用现有路径；history 输入继续由 policy-family scheduler 准备。
 预测/oracle、冻结 memory、人工覆盖等实验以组件参数与明确函数实现；增加第二种组合需求时再抽共同接口。
 此阶段不引入插件发现、跨 server 注册表或通用事件总线；UI 通过 scheduler 既有控制接口访问该组件。
@@ -148,8 +171,10 @@ prepare 提供当前 context 与 overrides；stage 保存尚未确认的反馈�
 
 Replay 优先读取同一转换结果，避免再次在 controller 内解析 drawer 原始标注。
 X1Pro replay 维持现有 wait_condition、队列、S2M 主从臂语义及时间映射；reader 适配现有图像/物理 state/action。
-语义真值与有效性由 evaluator 使用；正常推理 observation 不携带真值，oracle 实验才由 scheduler 显式注入。
-评估 action 误差、分类字段逐字段准确率、连续字段物理单位误差；只在有效标注与正确时刻比较。
+语义真值与有效性由 evaluator 使用；普通 replay 默认 model context，禁止沿用 legacy phase_source=dataset 默认值。S2M 物理输入仍按模型定义取从臂状态。
+正常推理 observation 不携带 memory 真值；oracle 才由 scheduler 显式注入，并在请求、UI 和结果中标记 oracle=true，单独汇总。
+评估 action 误差、分类字段逐字段准确率、连续字段物理单位误差；只在有效标注与正确时刻比较。未知真值单独评价 known，数值误差仅统计已知目标。
+隔离测试：替换 evaluator 的真值，固定模型随机种子时普通 infer 请求及预测不变；oracle 输入和记录则明确变化。
 五集回放属于训练数据上的离线诊断，不解释成泛化指标；full/serial 固定同一五集及源帧映射。
 历史 drawer replay 保留原始读入适配作为验收入口，新任务统一使用转换结果。
 
@@ -159,7 +184,11 @@ UI 根据 schema.fields 渲染多字段：枚举选择器、标量输入、带�
 校验由 scheduler 使用 memory-spec 完成，模型编码由 adapter 完成；UI 不保存第二份枚举或初始值。
 UI 展示依据 checkpoint schema；控制操作及实际生效的执行位置进入实验记录。
 
-## 9. 新特性需要修改的范围
+## 9. 迁移范围与后续扩展
+
+先迁入 RMBench 的 drawer/RMBench converter，去掉固定两字段和固定编码输出；删除 OpenPI training config 中重复的字段维度/初始 ids。
+OpenPI adapter 接管 bridge backend 的 schema 合并与 dense slicing；通用 replay 替换 controller 内按 drawer 字段名解析标注的路径。
+下表描述迁移完成后的扩展；已有表示支持范围内新增字段只改配置，新增编码/head 才需要模型代码。
 
 | 变化 | 必须修改 |
 |---|---|
@@ -180,9 +209,9 @@ UI 展示依据 checkpoint schema；控制操作及实际生效的执行位置�
 关键验收：
 - 同一语义样本经过 full/serial 编码再解码字段含义一致；验证未知值、初始值、连续量与字段顺序。
 - 单步训练确认 memory head 获得梯度；memory 无效/action 有效、反向组合及全无效样本的 loss 行为正确。
-- full dense 反馈无量化漂移；短 chunk、延迟执行、失败、部分执行、reset 和 takeover 不提交错误时刻的 memory。
+- full dense 反馈无量化漂移；三种反馈策略分别固定样例，覆盖短 chunk、插值、失败、部分执行、reset 和 takeover；只提交策略允许的 context。
 - UI 同时修改 drawer 两字段，并显示连续向量；不出现任务名分支；不影响普通无 memory policy。
-- drawer 两模型对固定五集回放；RMBench Pi0.5 full/serial 各 100 rollout；DM05 两配置与 Mem-0 m1mix 五任务作共享运行时回归。
+- drawer 两模型对固定五集回放；RMBench Pi0.5 full/serial 各 100 rollout。若改动共享调度/仿真接口，受影响的 DM05 两配置及 Mem-0 m1mix 五任务各 100 rollout；只改 Pi0.5 分支时复用既有结果并做接口 smoke。
 - 每个仿真 run 在一张 GPU 串行完成；先一个含两次 rollout 的 smoke（一次有视频、一次无视频），核对产物后提交并正式运行。
 - 第 50 rollout 对比历史成功率，差异超过 10 个百分点时排查；完成 100 次后记录实际差异，不以中途筛选替代完整结果。
 - 仿真产物由 RMBench 记录到 `eval_result/<exp-group>/<run>`，说明到 `experiments/<exp-group>`；保存 command、commit、config 和各前序 metadata。
