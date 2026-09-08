@@ -93,9 +93,9 @@ full-state 对可未知连续字段使用数值编码加 known 通道，数值 l
 
 wash-cup 首轮固定要求：
 - phase 表示当前子任务，沿用 drawer 的 S2M；训练 full-state 和 serial-soft，优先 full-state。
-- 含 label 6 的 episode 整集跳过；其余数据用于训练，不划分验证集；offline 使用其中固定五集。
-- 初始值 pick_cup；标注空白保留物理动作监督、屏蔽 memory 监督。输入/serial conditioning 取截至该帧最近的已标注 phase，之前用 initial；不从未来标注补值。此处理需用户确认。
-- 只读扫描发现 244 个目录，28 个含 label 6、16 个缺少 subtasks.json；候选保留 216 集。200 个有标注候选中 190 个存在间隔，80 个非完整标准顺序；实际转换再核验帧数和原始数据完整性。
+- 仅保留存在 subtasks.json、无 label 6、标签 1–5 各有恰好一个完整区间的 episode；缺失、重复、空区间或不完整端点均整集过滤。顺序不限，所有保留数据用于训练，不划分验证集。
+- 默认初始值 pick_cup（表示首次观测前的先验，不借用首段真值）；标注空白保留物理动作监督、屏蔽 memory 监督。输入/serial conditioning 取截至该帧最近的已标注 phase，之前用 initial；不从未来标注补值。此处理需用户确认。
+- 按上述规则只读扫描 244 个目录：16 个无文件、28 个含 label 6、23 个标签集合/次数不符、5 个有空区间或缺端点，候选 172 集（120 集顺序 1,2,3,4,5；52 集顺序 2,1,3,4,5）。转换仍须核验帧数、区间边界和原始数据完整性。
 - 不按标准 SOP 次序额外删 episode；重叠、未知标签及时间越界形成转换诊断清单，避免静默修补。
 - offline 五集在训练前固定：按 episode id 排序取前五个具有全部五类有效标注的保留 episode，允许不同步骤顺序；具体 id/源帧映射进入 manifest。
 - 20k steps、单 GPU、batch 32 为训练目标；正式启动前核对数据报告并批准未决语义。
@@ -135,18 +135,22 @@ serial-soft 使用原有离散 memory ids 反馈；连续 serial 表示只有模
 训练/推理共用同一 adapter 的字段顺序和编解码函数；schema 不承担调度频率。
 
 反馈配置拆成模型事实与运行选择：表示配置记录监督时点、history lag、cadence；scheduler 配置记录反馈取样/提交策略，并进入 run config。
-部署场景有不同执行机制，不能把真机/仿真模式绑进训练 checkpoint；由模型 cadence 和明确的 scheduler 策略共同校验。
+反馈必须对齐训练输入的时间含义，不能仅由 full/serial 或真机/仿真名称决定。
+表示记录 `target_offset`（第一个输出相对 query 帧的偏移）、`input_lag`（输入 memory 落后 query 的帧数）和 per-frame/per-query 输出。
+逐帧预测来自 query t，下一 query 为 t′ 时，需要的输出索引是 i=t′−input_lag−t−target_offset；均使用重采样后的 policy 帧坐标。索引越界说明当前 query 节奏不能复用该预测，不能静默 clamp。
 
-| 已有流程 | 取样与提交 | takeover/clear |
+| 已核对路径 | 训练时间关系 | 对反馈的约束 |
 |---|---|---|
-| 真机及 drawer offline full | 保留 accepted 时反馈原始 actions[0] 对应 context | 已提交值保留，待处理结果失效 |
-| RMBench full | 下一次 get_obs 的 logical_step 证明执行后，反馈最后执行的原始 policy index | 丢弃未确认执行的 pending，不把尾端预测当已执行 |
-| serial-soft | 本 query chunk 被接受后提交唯一 context | 已提交 query context 保留；它不代表整段动作执行完毕 |
+| drawer full-state | 通常输入 m[t−15]，action tail 逐帧监督 m[t+i]；部分 execution 区间强制覆盖输入 | query 恰推进15帧时 i=0 对齐；其他间隔或特殊覆盖区间不能据此保证一致 |
+| RMBench full-state | 输入 m[t]，action tail 对应 m[t+i+1] | 执行 k 步后取 i=k−1；不能直接套用 drawer 的 first 策略 |
+| serial-soft | 每 query 一组类别，输入 lag/target offset 来自该模型配置 | 与训练的 query 间隔对齐后反馈；动作接受与物理执行完成分开记录 |
 
+chunk-level 若只监督 query 时刻同一个值，取第一个可作为约定，但多行数值不保证完全相同；必须明确它代表 query 当前状态还是 chunk 结束状态。
+首批迁移固定上述时间关系并对照 checkpoint 元数据与原始训练样例；历史 accepted-first 仅在时间关系成立时采用。错误的反馈取样作为修复，旧指标另存作对照。
 MemoryContext pending 记录 query id、epoch、原始 policy index 到执行位置的映射；这些是 scheduler 运行状态，不写进 checkpoint。
-仿真复用现有 logical_step；真机保留现有 accepted 路径与延迟补偿，本次不增加进度 RPC、不要求硬件提供新的执行回执。
+仿真复用现有 logical_step；真机通过已有观测时间/队列映射校验 query 节奏，保留 get_obs(wait_condition) 与延迟补偿；本次不增加进度 RPC。
 逐步反馈策略要求 controller 能提供执行证据，缺少能力时启动报错；不能静默退到 accepted 策略。
-新 replay 复用已有 wait_condition/时间映射，以其确认的执行位置推进；历史 drawer 复现显式选用表中的 accepted-first 策略。
+新 replay 复用已有 wait_condition/时间映射，按训练 lag 选反馈；drawer 验收包括 query_stride=15 与变化间隔的对齐检查。
 记录 query/epoch、取样索引和可获得的执行位置；accepted 仅表示动作被接受，不标成执行完成。
 
 ## 7. Scheduler 的扩展方式
@@ -221,5 +225,5 @@ OpenPI adapter 接管 bridge backend 的 schema 合并与 dense slicing；通用
 
 ## 11. 需用户确认的数据语义
 
-wash-cup 标注空白是否采用“保留 action 监督、屏蔽 memory 监督”；非标准步骤顺序按原标注保留。
+wash-cup 标注空白是否采用“保留 action 监督、屏蔽 memory 监督”；标签 1–5 各一次且顺序不限已确认。
 其他工程选择按本文实施。若样本报告发现重叠标注，先给出受影响 episode 和区间，再决定纠正方式。
