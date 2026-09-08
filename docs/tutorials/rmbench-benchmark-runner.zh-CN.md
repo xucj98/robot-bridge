@@ -61,6 +61,24 @@ terminal后等待scheduler末帧update及正常退出，非零/超时才停止�
 `4d2468f`；`config.yaml` 保留 checkpoint/输入 hash 和继承 metadata。该复现沿用相同
 checkpoint、任务配置与门限，但 92/100 与历史 93/100 不能宣称位级相同。
 
+### 2026-09-08 Pi05 serial-soft 正式复现
+
+`pi05_rearrange_serial` 完成 100 个 accepted rollout，34/100（34%），`_result.txt` 时间为
+12:16:29；产物位于
+[`eval_result/bridge-remaining-evals-20260908-pi05-serial-f2-083400_formal/pi05_rearrange_serial`](../../eval_result/bridge-remaining-evals-20260908-pi05-serial-f2-083400_formal/pi05_rearrange_serial)。
+
+| gate | 本次 | 历史 complete baseline | 差异 | 判定 |
+| --- | ---: | ---: | ---: | --- |
+| 50 accepted | 15/50 | 36/100；first50=15/50 | 6pp；辅助比较 0pp | 在 10pp 内 |
+| 100 accepted | 34/100 | 36/100 | 2pp | 在 10pp 内 |
+
+实际执行 source 为 bridge `f01586b`、RMBench `cb884f8`、OpenPI `4d2468f`；与历史 serial 使用同一
+`shared_memory_serial_soft_seed0/30000` checkpoint、`demo_clean_eval`、seed 0、`pi0_step=30`、
+`state_history_size=0`、`state_step=1`、`query_stride=20` 与 `eval_video_count=5`。
+诊断为 completed，100 集无 `runtime_error`；66 个普通任务 Fail 保留 task reason，而非运行异常。
+结果保留 source/checkpoint/metadata/输入 hash 及继承记录；CPU reader 测试与 episode0–4 解码均通过。
+34/100 是同一配置下的复现值，不宣称与历史 36/100 位级相同。
+
 ## CPU 验证
 
 测试使用真实 RMBench recorder，仅机器人生命周期和视频解码替身，不使用 GPU：
