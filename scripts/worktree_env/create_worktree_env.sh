@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# worktree-local-entry: create_worktree.sh
 
 die() {
   printf 'error: %s\n' "$*" >&2
@@ -130,12 +131,12 @@ fi
   || die "not a valid robot-bridge shared-artifact repository: $SHARED_ROOT"
 
 LOCAL_ROOT=$SHARED_ROOT/.local
-LOCAL_README=$LOCAL_ROOT/README.zh-CN.md
+LOCAL_ENTRY=$LOCAL_ROOT/create_worktree.sh
 refuse_symlink_components "$LOCAL_ROOT"
 [[ -d "$LOCAL_ROOT" && ! -L "$LOCAL_ROOT" ]] \
   || die "source .local directory is missing: $LOCAL_ROOT"
-[[ -f "$LOCAL_README" && ! -L "$LOCAL_README" ]] \
-  || die "source .local README is missing: $LOCAL_README"
+[[ -f "$LOCAL_ENTRY" && ! -L "$LOCAL_ENTRY" && -x "$LOCAL_ENTRY" ]] \
+  || die "source .local entry is missing or not executable: $LOCAL_ENTRY"
 [[ -z "$(git -C "$SHARED_ROOT" ls-files -- .local)" ]] \
   || die "source .local has tracked content: $LOCAL_ROOT"
 git -C "$SHARED_ROOT" check-ignore -q --no-index -- .local \
@@ -305,4 +306,4 @@ printf 'python: %s (%s)\n' "$PYTHON" "$PYTHON_VERSION"
 printf 'uv cache: %s\n' "$CACHE_DIR"
 printf 'lockfile sha256: %s\n' "$LOCK_HASH"
 printf 'editable source: %s\n' "$WORKTREE_ROOT"
-printf 'next: %s scripts/worktree_env_smoke.py\n' "$VENV_ROOT/bin/python"
+printf 'next: run CPU basic check: %s scripts/worktree_env_smoke.py\n' "$VENV_ROOT/bin/python"
