@@ -248,3 +248,8 @@ Mem0剩四任务转交Terra max Lovelace(01a07e67-a731-72f3-ac22-0fb34176f87e)�
 
 Pi05full第一50集46success/50=92%，完整历史93/100差1pp，历史前50同46/50；midpoint_checks.jsonl triggered=false，未超过10pp无需排查。当前52done47success，继续不改config/seed完成100；预计约10:20前后再检查完成。
 Russell已独立PASS Piserial s2：2正常terminal、700帧decode、8/8祖先hash、sourceclean和旧RMreader通过，授权Boole GPU5正式100（baseline36%）；DMnohistory仍待独立终结验收。
+
+## 09:03 第二批正式启动
+
+Russell DMnohistory2accepted正常Fail/1000帧decode/21祖先hash/cleanidentity/reader独立PASS，原GPU0正式08:59:09启动launcher2753124/runner2753157；Piserial08:59:52原GPU5正式launcher2754286。具体batch见Boole STATUS和launch/formal-launch-preparation.md。
+Memobserve错误复用Pi19110/19112保留端口，被Pi启动guard安全阻断无外部连接；其s2两普通step-limit Fail自然结束并释放端口，Pi开始。observe独立19310/19311/19312新s3已启动wrapper2755816/runner2763029 GPU1重新验证launchidentity。Memrearrange当前2accepted1terminalSuccess，swapT1accepted0terminal。均等待正式smoke审计。
