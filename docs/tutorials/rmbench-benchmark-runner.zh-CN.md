@@ -1,7 +1,7 @@
 # RMBench Benchmark Runner
 
-入口编排 Runner → Robot Server → Simulation Scheduler → Policy Server，复用 RMBench
-EvalDiagnosticsRecorder。正式 GPU 运行由父任务分配；当前接口修复阶段尚未完成端到端验收。
+入口编排 Runner → Robot Server → Simulation Scheduler → Policy Server。bridge 只记录
+生命周期事实；RMBench recorder 写入评测产物。正式 GPU 运行由父任务分配。
 机器路径放 ignored `.local/README.zh-CN.md`，使用本 worktree 独立 `.venv`。
 
 ## 实际 scheduler 入口
@@ -15,7 +15,8 @@ controller 实际 reset 响应，入口读取顶层 `instruction`，写入 simul
 ```bash
 .venv/bin/python scripts/launch/rmbench_benchmark.py \
   --manifest "$MANIFEST" --run-id dm05_swap_blocks_history \
-  --batch-id "$BATCH_ID" --output-root eval_result --mode smoke \
+  --experiment-group unified_runtime_reproduction_20260908 \
+  --result-recorder "$RMBENCH_ROOT/script/eval_diagnostics.py" --mode smoke \
   --source-root "RMBench=$RMBENCH_ROOT" --source-root "OpenDM=$OPENDM_ROOT" \
   --scheduler-config configs/scheduler/dm05.yaml \
   --robot-url "$RB_ROBOT_URL" --policy-url "$RB_POLICY_URL"
@@ -28,12 +29,13 @@ controller v4 在实际 setup_demo 后按原 evaluator 的 RNG 顺序生成 inst
 
 ## 结果与 smoke
 
-目录 `eval_result/<batch_id>/<run_id>` 非空拒覆盖。保留 `_result.txt`、eval_log、stdout、
-command、config、episode_diagnostics、diagnostics_summary、checkpoint_metadata、逐集
-reset response、video_checks、processes。metadata 继承保留历史 command/config，排除代码快照。
+RMBench recorder 在原仓库写入 `eval_result/<experiment_group>/<run>`，非空 run 拒覆盖。
+它保留原 `_result.txt`、eval log、诊断、视频、config、command 与 metadata 继承；记录 source
+commit/hash，不复制代码快照。`experiment_group` 按稳定实验目的命名，model、history、smoke
+和正式 run 归在同组，时间戳只用于 run 名。
 
-smoke 固定两个 accepted rollout，视频分别 ON/OFF。本次 usr_args/effective_settings.test_num=2，
-继承 profile 的100保留原值。只要求任务正常完成、产物有效，不要求模型两次成功。reset.overrides.test_num固定沿profile100供instruction生成。
+smoke 固定两个 accepted rollout，视频分别 ON/OFF。`usr_args.test_num=2`，
+profile 的100保留为输入审计值。只要求任务正常完成、产物有效，不要求模型两次成功。reset.overrides.test_num固定沿profile100供instruction生成。
 专家预检 rejected 可换 seed；accepted 运行异常保留分母、总状态 failed、入口非零退出。
 terminal后等待scheduler末帧update及正常退出，非零/超时才停止进程并判失败。
 正常任务失败保留任务 diagnostics.primary_failure_reason，运行异常另存原原因与异常信息。
@@ -81,11 +83,14 @@ checkpoint、任务配置与门限，但 92/100 与历史 93/100 不能宣称位
 
 ## CPU 验证
 
-测试使用真实 RMBench recorder，仅机器人生命周期和视频解码替身，不使用 GPU：
+bridge 生命周期测试使用 recorder 替身；RMBench fixture 用真实 recorder 和原 reader，不使用 GPU：
 
 ```bash
-RMBENCH_SOURCE_ROOT="$RMBENCH_ROOT" CUDA_VISIBLE_DEVICES= \
-  .venv/bin/python -m pytest tests/benchmark -q
+# robot-bridge worktree
+.venv/bin/python -m pytest tests/benchmark -q
+
+# RMBench worktree
+.venv/bin/python -m unittest discover -s tests -p 'test_eval_diagnostics.py' -v
 ```
 
 正式模式要求实际robot/policy启动命令，拒绝缺失或true等占位；scheduler命令由入口生成。
@@ -96,6 +101,6 @@ resolved task_args写顶层传统视图（附episode_id），每集完整原响�
 
 Stage4：scheduler正常exit0可能晚于上一条非终态快照，runner仅补采一次状态确认终态；
 仍非终态或非零则失败。Pi05独立metadata审计在复制前核验，继承记录逐文件SHA256。
-传统RM读取器使用usr_args._runtime；此视图与顶层runtime同步，overrides不回指自身，
-usr_args同时保存实际生效horizon。已初始化gitlink必须clean且checkout等于pin；
+传统RM读取器使用usr_args._runtime；同值batch_id仅为旧reader兼容，usr_args同时保存
+实际生效horizon。已初始化gitlink必须clean且checkout等于pin；
 未初始化且未参与执行的条目只保留状态，不下载、不当作已加载依赖证明。

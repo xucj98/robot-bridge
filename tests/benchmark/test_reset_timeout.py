@@ -1,5 +1,4 @@
 """Reset gets one bounded receive window; unknown acceptance is never retried."""
-import json
 import threading
 from types import SimpleNamespace
 
@@ -50,9 +49,10 @@ def test_reset_timeout_retains_unknown_acceptance_and_stops(tmp_path):
             return super().call(request, **kwargs)
     manifest, root, _ = _prepared_manifest(tmp_path)
     robot = Robot()
+    runner = _runner(tmp_path, manifest, root, robot, mode="smoke", reset_timeout=660,
+                     bridge_root=_git_root(tmp_path / "bridge"))
     with pytest.raises(EpisodeFailure, match="sim init exceeded"):
-        _runner(tmp_path, manifest, root, robot, mode="smoke", reset_timeout=660, bridge_root=_git_root(tmp_path / "bridge")).run()
-    run = tmp_path / "eval_result/run/fake-run"
-    preflight = json.loads((run / "seed_preflight.jsonl").read_text())
-    assert robot.attempts == 1 and preflight["accepted"] is None
-    assert json.loads((run / "diagnostics_summary.json").read_text())["benchmark"]["status"] == "failed"
+        runner.run()
+    preflight = [payload for kind, payload in runner.result_recorder.events if kind == "preflight"]
+    assert robot.attempts == 1 and preflight[0]["accepted"] is None
+    assert runner.result_recorder.finished["status"] == "failed"

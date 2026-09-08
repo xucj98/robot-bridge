@@ -2,7 +2,6 @@
 import os
 import shlex
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -14,7 +13,10 @@ from robot_bridge.scheduler.simulation import SimulationSchedulerBase
 @pytest.mark.parametrize("exit_code,stale", [(0, False), (3, False), (0, True), (3, True)])
 def test_terminal_waits_for_final_update(tmp_path, exit_code, stale):
     events = []
-    supervisor = r._Supervisor(tmp_path, tmp_path, os.environ, events.append, lambda _: None)
+    supervisor = r._Supervisor(
+        tmp_path, os.environ, events.append, lambda _: None,
+        lambda role, ordinal: tmp_path / f"{ordinal}-{role}.log",
+    )
     marker = tmp_path / "updated"
     child = supervisor.start("scheduler", shlex.join([sys.executable, "-c",
         f"import time; from pathlib import Path; time.sleep(.1); Path({str(marker)!r}).touch(); raise SystemExit({exit_code})"]), {})
@@ -54,14 +56,6 @@ def test_simulation_finishes_iteration_before_stopping():
     assert updates == ["final policy update completed"]
 
 
-def test_content_identity_allows_commit_but_requires_content_and_environment():
-    before = {"runtime": {"sources": {"bridge": {"commit": "old"}}, "source_files_sha256": {"worker": "a"}, "python_executable": "py"}}
-    after = {"runtime": {"sources": {"bridge": {"commit": "new"}}, "source_files_sha256": {"worker": "a"}, "python_executable": "py"}}
-    assert r.content_identity(before) == r.content_identity(after)
-    after["runtime"]["source_files_sha256"]["worker"] = "b"
-    assert r.content_identity(before) != r.content_identity(after)
-
-
 def test_resolved_config_snapshot_cannot_reapply_env(tmp_path, monkeypatch):
     path = tmp_path / "scheduler.yaml"
     path.write_text("scheduler: dm05_simulation\nparams: {action_horizon: 30}\nenv_map: {params.action_horizon: REVIEW_HORIZON}\n")
@@ -80,14 +74,18 @@ def test_absent_runtime_provenance_rejected(controller):
 
 @pytest.mark.parametrize("reason,runtime_error", [("video_finalize_error", {}), ("observation_error", {"type": "Error", "message": "failed"})])
 def test_controller_error_cannot_become_normal_fail(tmp_path, reason, runtime_error):
-    import io
-    from types import SimpleNamespace
+    events = []
+
+    class Recorder:
+        def event(self, kind, payload):
+            events.append((kind, payload))
+
     runner = object.__new__(r.BenchmarkRunner)
-    runner.files, runner.runtime_errors = SimpleNamespace(eval_log=io.StringIO()), []
-    runner.recorder = r._diagnostics_recorder(Path(os.environ["RMBENCH_SOURCE_ROOT"]))(tmp_path)
+    runner.result_recorder, runner.runtime_errors = Recorder(), []
     runner._record(0, 100000, "task", {"terminal": True, "failure_reason": reason}, {"runtime_error": runtime_error})
-    assert runner.runtime_errors and len(runner.recorder.records) == 1
-    assert runner.recorder.records[0]["diagnostics"]["runtime_error"]
+    assert runner.runtime_errors and events[0][0] == "episode"
+    assert events[0][1]["reason"] == reason
+    assert events[0][1]["error"]
 
 
 def test_opendm_runtime_uses_service_evidence_and_requires_profile():

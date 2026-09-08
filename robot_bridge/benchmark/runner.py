@@ -20,11 +20,10 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 
-import yaml
-
-from robot_bridge.benchmark.artifacts import ArtifactError, copy_metadata, create_run_dir, json_safe, sha256_file
 from robot_bridge.benchmark.provenance import (
+    ArtifactError,
     require_pinned_gitlinks,
+    sha256_file,
     require_runtime_provenance,
     verify_audited_checkpoint,
     verify_audited_metadata,
@@ -53,6 +52,22 @@ def _git(root: Path, *args: str) -> str:
         return "unknown"
 
 
+def _load_result_recorder(path: str | Path) -> Any:
+    """Load the result owner selected by the launch command."""
+
+    source = Path(path).expanduser().resolve()
+    if not source.is_file():
+        raise ArtifactError(f"result recorder is unavailable: {source}")
+    spec = importlib.util.spec_from_file_location("robot_bridge_result_recorder", source)
+    if spec is None or spec.loader is None:
+        raise ArtifactError(f"cannot load result recorder: {source}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if not callable(getattr(module, "create_result_recorder", None)):
+        raise ArtifactError("result recorder must define create_result_recorder(context)")
+    return module
+
+
 def source_content_hash(root: Path) -> str:
     """Hash Git-visible contents, including dirty/untracked files; store no snapshot."""
     paths = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
@@ -78,35 +93,10 @@ def source_content_hash(root: Path) -> str:
     return digest.hexdigest()
 
 
-def content_identity(value: Any) -> Any:
-    """Compare source bytes and environment; retain raw commits in artifacts."""
-    if isinstance(value, Mapping):
-        value = dict(value)
-        if value.get("source_files_sha256") and value.get("sources"):
-            value["sources"] = {name: {key: item for key, item in source.items() if key != "commit"}
-                                for name, source in value["sources"].items()}
-        proven = any(value.get(key) for key in ("content_sha256", "sha256", "source_files_sha256"))
-        return {key: content_identity(item) for key, item in value.items()
-                if not (proven and key in {"commit", "git_commit", "dirty", "git_status"})}
-    if isinstance(value, list):
-        return [content_identity(item) for item in value]
-    return value
-
-
 def resolved_scheduler_config(path: Path) -> tuple[dict, dict]:
     config = load_config(str(path))
     env_map = config.pop("env_map", {})
     return apply_overrides(config, env_map=env_map), {key: os.environ.get(key) for key in env_map.values()}
-
-
-def write_run_config(path: Path, config: dict) -> None:
-    """Keep the existing RMBench usr_args._runtime view without self-reference."""
-    args, runtime = config["usr_args"], config["runtime"]
-    args.update(config["effective_settings"])
-    runtime["overrides"] = {key: value for key, value in args.items() if key != "_runtime"}
-    runtime["components"] = {key: config[key] for key in ("robot_metadata", "policy_metadata", "recorder_source") if key in config}
-    args["_runtime"] = dict(runtime)
-    path.write_text(yaml.safe_dump(json_safe(config), allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
 def _load_manifest(path: Path) -> dict[str, Any]:
@@ -162,48 +152,6 @@ def formal_input_problems(checkpoint: Mapping[str, Any]) -> list[str]:
     return problems
 
 
-def _jsonl(path: Path) -> list[dict[str, Any]]:
-    try:
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    except (OSError, json.JSONDecodeError) as exc:
-        raise InputNotReady(f"invalid JSONL {path}: {exc}") from exc
-
-
-def validate_smoke_run(run_dir: Path, run_id: str, manifest_hash: str, bridge_root: Path) -> dict[str, Any]:
-    required = ("_result.txt", "eval_log.txt", "stdout.log", "command.txt", "config.yaml", "episode_diagnostics.jsonl",
-                "diagnostics_summary.json", "checkpoint_metadata/inheritance.json", "video_checks.jsonl", "processes.jsonl")
-    missing = [name for name in required if not (run_dir / name).is_file()]
-    if missing:
-        raise InputNotReady("formal run is blocked by smoke evidence: missing " + ", ".join(missing))
-    config = yaml.safe_load((run_dir / "config.yaml").read_text(encoding="utf-8")) or {}
-    benchmark, input_manifest, runtime = (config.get(key, {}) for key in ("benchmark", "input_manifest", "runtime"))
-    records, videos, processes = (_jsonl(run_dir / name) for name in ("episode_diagnostics.jsonl", "video_checks.jsonl", "processes.jsonl"))
-    problems = []
-    if benchmark.get("mode") != "smoke" or benchmark.get("run_id") != run_id or benchmark.get("target_episodes") != 2:
-        problems.append("wrong smoke config")
-    if input_manifest.get("sha256") != manifest_hash:
-        problems.append("manifest hash differs")
-    if len(records) != 2 or any(record.get("diagnostics", {}).get("runtime_error") for record in records):
-        problems.append("two normally completed accepted rollouts are required")
-    video_by_episode = {record.get("episode_id"): record for record in videos}
-    if any(not video_by_episode.get(index, {}).get("ok") or video_by_episode[index].get("enabled") is not enabled
-           for index, enabled in ((0, True), (1, False))):
-        problems.append("video ON/OFF evidence is incomplete")
-    starts = {(item.get("role"), item.get("ordinal"), item.get("pid")) for item in processes if item.get("event") == "start"}
-    exits = {(item.get("role"), item.get("ordinal"), item.get("pid")) for item in processes if item.get("event") == "exit"}
-    if sum(item.get("role") == "scheduler" and item.get("event") == "start" for item in processes) != 2 or not starts <= exits:
-        problems.append("owned child exit evidence is incomplete")
-    summary = json.loads((run_dir / "diagnostics_summary.json").read_text(encoding="utf-8"))
-    if (summary.get("benchmark") or {}).get("status") != "completed":
-        problems.append("smoke did not complete")
-    smoke_commit = runtime.get("bridge_commit")
-    if runtime.get("bridge_content_sha256") != source_content_hash(bridge_root):
-        problems.append("smoke tested source content differs from formal source")
-    if problems:
-        raise InputNotReady("formal run is blocked by smoke evidence: " + "; ".join(problems))
-    return {"path": str(run_dir), "config_sha256": sha256_file(run_dir / "config.yaml"), "bridge_commit": smoke_commit}
-
-
 def drawer_replay_plan(manifest: Mapping[str, Any], model_id: str, formal: bool) -> dict[str, Any]:
     replay = manifest.get("drawer_offline_replay") or {}
     episodes, dataset = replay.get("episodes"), replay.get("dataset") or {}
@@ -222,33 +170,6 @@ def drawer_replay_plan(manifest: Mapping[str, Any], model_id: str, formal: bool)
     return {"model": model_id, "dataset": dataset, "episodes": episodes, "requirements": replay.get("replay_requirements", [])}
 
 
-def midpoint_check(run: Mapping[str, Any], records: list[dict[str, Any]]) -> dict[str, Any] | None:
-    count = len(records)
-    if count not in {50, 100}:
-        return None
-    successes = sum(bool(record["diagnostics"].get("success")) for record in records)
-    observed = successes / count
-    baseline, comparisons = run.get("baseline") or {}, []
-    if baseline.get("complete"):
-        rate = int(baseline["success"]) / int(baseline["total"])
-        comparisons.append({"name": "complete_historical_baseline", "available": True,
-                            "baseline_rate": rate, "absolute_delta_percentage_points": abs(observed - rate) * 100,
-                            "triggered": 10 * abs(successes * int(baseline["total"]) - int(baseline["success"]) * count) > count * int(baseline["total"])})
-    else:
-        comparisons.append({"name": "complete_historical_baseline", "available": False,
-                            "note": "历史 100 episode baseline 不完整；不可作为主要比较。"})
-    if count == 50:
-        first = baseline.get("first_50") or {}
-        if {"success", "total"} <= first.keys():
-            rate = int(first["success"]) / int(first["total"])
-            comparisons.append({"name": "fixed_seed_first_50_auxiliary", "available": True,
-                                "baseline_rate": rate, "absolute_delta_percentage_points": abs(observed - rate) * 100,
-                                "triggered": 10 * abs(successes * int(first["total"]) - int(first["success"]) * count) > count * int(first["total"])})
-    return {"accepted_episodes": count, "observed": {"success": round(observed * count), "total": count, "rate": observed},
-            "threshold_percentage_points": 10, "comparisons": comparisons,
-            "triggered": bool(comparisons[0].get("triggered"))}
-
-
 @dataclass
 class _Child:
     role: str
@@ -259,8 +180,9 @@ class _Child:
 
 
 class _Supervisor:
-    def __init__(self, run_dir: Path, cwd: Path, env: Mapping[str, str], event: Callable[[dict[str, Any]], None], note: Callable[[str], None]):
-        self.run_dir, self.cwd, self.env, self.event, self.note, self.children = run_dir, cwd, dict(env), event, note, []
+    def __init__(self, cwd: Path, env: Mapping[str, str], event: Callable[[dict[str, Any]], None], note: Callable[[str], None],
+                 process_log: Callable[[str, int], Path]):
+        self.cwd, self.env, self.event, self.note, self.process_log, self.children = cwd, dict(env), event, note, process_log, []
 
     def start(self, role: str, command: str, context: Mapping[str, str]) -> _Child:
         try:
@@ -270,9 +192,7 @@ class _Supervisor:
         if not argv:
             raise InputNotReady("empty child command")
         ordinal = len(self.children)
-        directory = self.run_dir / "processes"
-        directory.mkdir(exist_ok=True)
-        log = (directory / f"{ordinal:03d}-{role}.stdout.log").open("wb")
+        log = self.process_log(role, ordinal).open("wb")
         try:
             process = subprocess.Popen(argv, cwd=self.cwd, env=self.env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         except Exception:
@@ -323,67 +243,9 @@ class _Supervisor:
                 self.note(f"child cleanup failed for {child.role}: {exc}")
 
 
-class _Files:
-    def __init__(self, run_dir: Path, task: str, policy: str, task_config: str, run_id: str):
-        self.run_dir = run_dir
-        self.stdout = (run_dir / "stdout.log").open("w", encoding="utf-8")
-        self.eval_log = (run_dir / "eval_log.txt").open("w", encoding="utf-8")
-        self.preflight = (run_dir / "seed_preflight.jsonl").open("w", encoding="utf-8")
-        self.processes = (run_dir / "processes.jsonl").open("w", encoding="utf-8")
-        self.videos = (run_dir / "video_checks.jsonl").open("w", encoding="utf-8")
-        self.eval_log.write(f"Eval log for {task} | {policy} | {task_config} | {run_id}\nTimestamp: {datetime.now().astimezone():%Y-%m-%d %H:%M:%S}\n\n")
-
-    @staticmethod
-    def _write(handle: Any, payload: Mapping[str, Any]) -> None:
-        handle.write(json.dumps(json_safe(dict(payload)), ensure_ascii=False, sort_keys=True) + "\n")
-        handle.flush()
-
-    def note(self, text: str) -> None:
-        line = f"{datetime.now().astimezone().isoformat(timespec='seconds')} {text}"
-        print(line, flush=True)
-        self.stdout.write(line + "\n")
-        self.stdout.flush()
-
-    def close(self) -> None:
-        for handle in (self.stdout, self.eval_log, self.preflight, self.processes, self.videos):
-            handle.close()
-
-
-class _DiagnosticTask:
-    def __init__(self, task_name: str, status: Mapping[str, Any], diagnostics: Mapping[str, Any], reason: str | None, error: str | None):
-        self.task_name, self.status, self.diagnostics, self.reason, self.error = task_name, dict(status), dict(diagnostics), reason, error
-
-    def get_eval_diagnostics(self, success: bool) -> dict[str, Any]:
-        result = dict(self.diagnostics)
-        result["success"] = bool(success)
-        result["conditions"] = result.get("conditions") if isinstance(result.get("conditions"), Mapping) else {}
-        result["metrics"] = result.get("metrics") if isinstance(result.get("metrics"), Mapping) else {}
-        result["events"] = result.get("events") if isinstance(result.get("events"), list) else []
-        if "logical_step" in self.status:
-            result["metrics"].setdefault("episode_length", self.status["logical_step"])
-        result["episode_status"] = self.status
-        result["primary_failure_reason"] = "success" if success else self.reason or result.get("primary_failure_reason") or self.status.get("failure_reason") or "unspecified_failure"
-        if self.error:
-            result["runtime_error"] = {"reason": self.reason, "message": self.error,
-                                       "task_failure_reason": self.diagnostics.get("primary_failure_reason")}
-        return result
-
-
-def _diagnostics_recorder(root: Path):
-    path = root / "script" / "eval_diagnostics.py"
-    if not path.is_file():
-        raise InputNotReady(f"RMBench diagnostics helper is unavailable: {path}")
-    spec = importlib.util.spec_from_file_location("robot_bridge_rmbench_diagnostics", path)
-    if spec is None or spec.loader is None:
-        raise InputNotReady(f"cannot load RMBench diagnostics helper: {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.EvalDiagnosticsRecorder
-
-
 class BenchmarkRunner:
-    def __init__(self, *, manifest_path: str | Path, run_id: str, batch_id: str, output_root: str | Path,
-                 robot_url: str, policy_url: str, scheduler_command: str, mode: str,
+    def __init__(self, *, manifest_path: str | Path, run_id: str, experiment_group: str,
+                 result_recorder: str | Path, robot_url: str, policy_url: str, scheduler_command: str, mode: str,
                  robot_command: str | None = None, policy_command: str | None = None,
                  source_roots: Mapping[str, str | Path] | None = None, gpu: str | None = None,
                  scheduler_config: str | Path | None = None,
@@ -393,8 +255,9 @@ class BenchmarkRunner:
                  bridge_root: str | Path | None = None):
         if mode not in {"smoke", "formal"} or episode_timeout <= 0 or poll_interval <= 0 or startup_timeout <= 0 or not math.isfinite(startup_timeout):
             raise ValueError("invalid benchmark mode or timeout")
-        self.manifest_path, self.run_id, self.batch_id = Path(manifest_path).resolve(), run_id, batch_id
-        self.output_root, self.robot_url, self.policy_url = Path(output_root).resolve(), robot_url, policy_url
+        self.manifest_path, self.run_id, self.experiment_group = Path(manifest_path).resolve(), run_id, experiment_group
+        self.robot_url, self.policy_url = robot_url, policy_url
+        self.recorder_module = _load_result_recorder(result_recorder)
         self.scheduler_command, self.mode = scheduler_command, mode
         self.scheduler_config = Path(scheduler_config).resolve() if scheduler_config else None
         self.robot_command, self.policy_command, self.gpu = robot_command, policy_command, gpu
@@ -407,13 +270,13 @@ class BenchmarkRunner:
         self.video_validator = video_validator or self._validate_video
         self.bridge_root = Path(bridge_root or Path(__file__).resolve().parents[2]).resolve()
         self.roots = {name: Path(value).expanduser().resolve() for name, value in (source_roots or {}).items()}
-        self.files: _Files | None = None
-        self.recorder: Any = None
+        self.result_recorder: Any = None
+        self.run_dir: Path | None = None
+        self.scheduler_config_path: Path | None = None
         self.supervisor: _Supervisor | None = None
         self.client: Any = None
         self.video_expectations: list[dict[str, Any]] = []
         self.video_errors: list[str] = []
-        self.midpoints: list[dict[str, Any]] = []
         self.runtime_errors: list[str] = []
 
     @staticmethod
@@ -430,6 +293,15 @@ class BenchmarkRunner:
             return {"path": str(path), "enabled": True, "ok": bool(frames and readable), "frames": frames}
         except Exception as exc:  # noqa: BLE001 - backend error is rollout evidence
             return {"path": str(path), "enabled": True, "ok": False, "reason": str(exc)}
+
+    def _emit(self, kind: str, payload: Mapping[str, Any]) -> None:
+        assert self.result_recorder is not None
+        self.result_recorder.event(kind, dict(payload))
+
+    def _note(self, text: str) -> None:
+        print(text, flush=True)
+        self._emit("note", {"text": text})
+
 
     def _source(self, logical: str) -> Path | None:
         if Path(logical).is_absolute():
@@ -448,20 +320,20 @@ class BenchmarkRunner:
         return path
 
     @staticmethod
-    def _metadata_sources(run: Mapping[str, Any], checkpoint: Mapping[str, Any]) -> list[tuple[str, str, tuple[str, ...]]]:
+    def _metadata_sources(run: Mapping[str, Any], checkpoint: Mapping[str, Any]) -> list[tuple[str, tuple[str, ...]]]:
         metadata = checkpoint.get("metadata") or {}
         candidates = tuple(str(metadata[key]) for key in ("path", "destination", "source") if isinstance(metadata, Mapping) and isinstance(metadata.get(key), str))
         path = checkpoint.get("path")
         if not candidates and isinstance(path, str) and not PurePosixPath(path).suffix:
             candidates = (path.rstrip("/") + "/metadata",)
-        sources = [("checkpoint_metadata", "", candidates)] if candidates else []
+        sources = [("checkpoint_metadata", candidates)] if candidates else []
         for name in ("command_source", "config_source"):
             if isinstance(run.get(name), str):
-                sources.append((name, f"lineage/{name}", (run[name],)))
+                sources.append((name, (run[name],)))
         return sources
 
-    def _require_sources(self, sources: list[tuple[str, str, tuple[str, ...]]]) -> None:
-        missing = [label for label, _, candidates in sources if not any((path := self._source(name)) and path.exists() for name in candidates)]
+    def _require_sources(self, sources: list[tuple[str, tuple[str, ...]]]) -> None:
+        missing = [label for label, candidates in sources if not any((path := self._source(name)) and path.exists() for name in candidates)]
         if missing:
             raise InputNotReady("required metadata/config/command source is unavailable: " + ", ".join(missing))
 
@@ -481,7 +353,11 @@ class BenchmarkRunner:
         path = checkpoint.get("path")
         if not isinstance(path, str) or not (resolved := self._source(path)) or not resolved.exists():
             raise InputNotReady("formal run requires an available checkpoint under --source-root")
-        return validate_smoke_run(self.smoke_run_dir, self.run_id, run_dir_hash, self.bridge_root)
+        return self.recorder_module.validate_smoke_run(self.smoke_run_dir, {
+            "experiment_group": self.experiment_group,
+            "manifest_sha256": run_dir_hash,
+            "bridge_content_sha256": source_content_hash(self.bridge_root),
+        })
 
     def _target(self, settings: Mapping[str, Any]) -> int:
         if self.mode == "smoke":
@@ -491,54 +367,41 @@ class BenchmarkRunner:
         return 100
 
     def _context(self, profile: Mapping[str, Any], checkpoint: Mapping[str, Any], settings: Mapping[str, Any], episode: int = -1,
-                 seed: int = -1, video: Path | None = None) -> dict[str, str]:
+                 seed: int = -1, video: Path | None = None, episode_file: Path | None = None) -> dict[str, str]:
         def source_path(value: Any) -> str:
             return str(self._source(value) or value) if isinstance(value, str) else ""
-        assert self.files is not None
-        return {"bridge_root": str(self.bridge_root), "manifest_path": str(self.manifest_path), "run_dir": str(self.files.run_dir),
+        assert self.run_dir is not None
+        return {"bridge_root": str(self.bridge_root), "manifest_path": str(self.manifest_path), "run_dir": str(self.run_dir),
                 "robot_url": self.robot_url, "policy_url": self.policy_url, "gpu": "" if self.gpu is None else str(self.gpu),
                 "episode_id": str(episode), "seed": str(seed), "video_output_path": "" if video is None else str(video),
-                "episode_file": str(self.files.run_dir / f"episode{episode}.json"), "profile_config": source_path(profile.get("config")),
+                "episode_file": "" if episode_file is None else str(episode_file),
+                "scheduler_config": "" if self.scheduler_config_path is None else str(self.scheduler_config_path),
+                "profile_config": source_path(profile.get("config")),
                 "checkpoint_path": source_path(checkpoint.get("path")), "task_name": str(settings["task_name"]),
                 "task_config": str(settings["task_config"])}
 
     def _record(self, episode: int, seed: int, task: str, status: Mapping[str, Any], diagnostics: Mapping[str, Any],
                 reason: str | None = None, error: str | None = None) -> None:
-        assert self.files is not None and self.recorder is not None
         controller_failure = status.get("failure_reason") in {"reset_failed", "take_action_error", "observation_error", "video_finalize_error"}
         if diagnostics.get("runtime_error") or controller_failure:
             reason = reason or status.get("failure_reason") or "controller_runtime_error"
-            error = error or json.dumps(json_safe(diagnostics.get("runtime_error") or {"message": status["failure_reason"]}), ensure_ascii=False)
+            error = error or json.dumps(diagnostics.get("runtime_error") or {"message": status["failure_reason"]}, ensure_ascii=False, default=str)
         if error:
             self.runtime_errors.append(f"episode {episode}: {reason}: {error}")
         success = bool(status.get("success")) and error is None
-        record = self.recorder.record_episode(_DiagnosticTask(task, status, diagnostics, reason, error), episode, seed, success)
-        self.files.eval_log.write(f"episode_id={episode}, seed={seed}, result={record['result']}, "
-                                  f"failure_reason={record['diagnostics']['primary_failure_reason']}\n")
-        self.files.eval_log.flush()
+        self._emit("episode", {"episode_id": episode, "seed": seed, "task_name": task, "status": status,
+                               "diagnostics": diagnostics, "reason": reason, "error": error, "success": success})
 
     def _check_videos(self, current_episode: int, final: bool = False) -> None:
-        assert self.files is not None
         for item in self.video_expectations:
             if item["checked"] or (not final and item["episode_id"] >= current_episode):
                 continue
             result = self.video_validator(item["path"], item["enabled"])
             result.update({"episode_id": item["episode_id"], "phase": "run_end" if final else "episode_terminal"})
-            _Files._write(self.files.videos, result)
+            self._emit("video", result)
             item["checked"] = True
             if not result.get("ok"):
                 self.video_errors.append(f"episode {item['episode_id']} video validation failed")
-
-    def _midpoint(self, run: Mapping[str, Any]) -> None:
-        assert self.files is not None
-        check = midpoint_check(run, self.recorder.records)
-        if check is None:
-            return
-        self.midpoints.append(check)
-        with (self.files.run_dir / "midpoint_checks.jsonl").open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(json_safe(check), ensure_ascii=False, sort_keys=True) + "\n")
-        if check["triggered"]:
-            self.files.note("midpoint gate triggered; keeping the same seed sequence and configuration")
 
     def _check_service_children(self, phase: str):
         for child in self.supervisor.children:
@@ -602,11 +465,14 @@ class BenchmarkRunner:
             time.sleep(self.poll_interval)
 
     def _accepted_episode(self, episode: int, seed: int, task: str, profile: Mapping[str, Any], checkpoint: Mapping[str, Any],
-                          settings: Mapping[str, Any], video: Path, enabled: bool) -> None:
+                          settings: Mapping[str, Any], video: Path, episode_file: Path, enabled: bool) -> None:
         assert self.supervisor is not None
         status, diagnostics = {}, {}
         try:
-            scheduler = self.supervisor.start("scheduler", self.scheduler_command, self._context(profile, checkpoint, settings, episode, seed, video))
+            scheduler = self.supervisor.start(
+                "scheduler", self.scheduler_command,
+                self._context(profile, checkpoint, settings, episode, seed, video, episode_file),
+            )
             status, diagnostics = self._wait(scheduler)
             self._record(episode, seed, task, status, diagnostics)
         except EpisodeFailure as exc:
@@ -616,13 +482,13 @@ class BenchmarkRunner:
         self.video_expectations.append({"episode_id": episode, "path": video, "enabled": enabled, "checked": False})
 
     def _loop(self, run: Mapping[str, Any], profile: Mapping[str, Any], checkpoint: Mapping[str, Any], settings: Mapping[str, Any]) -> None:
-        assert self.files is not None and self.client is not None
+        assert self.run_dir is not None and self.client is not None
         task, overrides, seed, episode = str(settings["task_name"]), run.get("task_overrides", {}), 100000 * (1 + int(settings["seed"])), 0
         if not isinstance(overrides, Mapping):
             raise InputNotReady("task_overrides must be a mapping")
         while episode < self._target(settings):
             enabled = episode == 0 if self.mode == "smoke" else bool(settings.get("eval_video_log", True)) and episode < int(settings.get("eval_video_count", 0))
-            video = self.files.run_dir / f"episode{episode}.mp4"
+            video = Path(self.result_recorder.path_for("episode_video", episode_id=episode))
             request = {"cmd": "reset", "task": task, "config": {"task_config": settings["task_config"], "overrides": {**dict(overrides),
                        "test_num": settings["instruction_generation_num"],
                        "instruction_type": settings.get("instruction_type", "unseen")}},
@@ -630,18 +496,19 @@ class BenchmarkRunner:
             try:
                 response = self.client.call(request, timeout=self.reset_timeout, check_wait=lambda: self._check_service_children("reset"))
             except Exception as exc:
-                _Files._write(self.files.preflight, {"episode_id": episode, "seed": seed, "accepted": None,
-                                                     "acceptance": "unknown_after_reset_transport_error", "request": request, "error": str(exc)})
+                self._emit("preflight", {"episode_id": episode, "seed": seed, "accepted": None,
+                                         "acceptance": "unknown_after_reset_transport_error", "request": request, "error": str(exc)})
                 raise EpisodeFailure("reset_transport_error", str(exc)) from exc
             if not isinstance(response, Mapping):
                 raise EpisodeFailure("invalid_reset_response", str(response))
             status = response.get("episode_status") if isinstance(response.get("episode_status"), Mapping) else {}
             diagnostics = response.get("diagnostics") if isinstance(response.get("diagnostics"), Mapping) else {}
             accepted = response.get("accepted")
-            _Files._write(self.files.preflight, {"episode_id": episode, "seed": seed, "accepted": accepted, "request": request, "response": response})
+            self._emit("preflight", {"episode_id": episode, "seed": seed, "accepted": accepted,
+                                     "request": request, "response": response})
             self._check_videos(episode)
             if accepted is False:
-                self.files.note(f"expert preflight rejected seed={seed}; trying next seed")
+                self._note(f"expert preflight rejected seed={seed}; trying next seed")
                 seed += 1
                 continue
             if response.get("status") != "ok":
@@ -656,20 +523,18 @@ class BenchmarkRunner:
                 self._record(episode, seed, task, status, diagnostics)
                 self.video_expectations.append({"episode_id": episode, "path": video, "enabled": enabled, "checked": False})
             else:
-                episode_file = self.files.run_dir / f"episode{episode}.json"
                 if isinstance(response.get("task_args"), Mapping):
-                    self.config["task_args"] = response["task_args"]
-                    self.config["task_args_episode_id"] = episode
-                    write_run_config(self.files.run_dir / "config.yaml", self.config)
-                episode_file.write_text(json.dumps(json_safe(response), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    self.run_context["task_args"] = response["task_args"]
+                    self.run_context["task_args_episode_id"] = episode
+                    self.result_recorder.update_context(self.run_context)
+                episode_file = Path(self.result_recorder.save("episode_context", response, episode_id=episode))
                 if self.scheduler_config and (not response.get("instruction") or not isinstance(response.get("task_args"), Mapping)):
                     self._record(episode, seed, task, status, diagnostics, "missing_episode_context",
                                  "controller reset must return instruction and resolved task_args")
                     raise EpisodeFailure("missing_episode_context", "controller reset must return instruction and resolved task_args")
-                self._accepted_episode(episode, seed, task, profile, checkpoint, settings, video, enabled)
+                self._accepted_episode(episode, seed, task, profile, checkpoint, settings, video, episode_file, enabled)
             episode, seed = episode + 1, seed + 1
             self._check_videos(episode)
-            self._midpoint(run)
             if self.runtime_errors:
                 raise EpisodeFailure("accepted_infrastructure_failure", "; ".join(self.runtime_errors))
 
@@ -690,35 +555,33 @@ class BenchmarkRunner:
             scheduler, scheduler_env = resolved_scheduler_config(self.scheduler_config)
             if scheduler.get("scheduler") not in {"openpi_simulation", "dm05_simulation", "mem0_simulation"}:
                 raise InputNotReady("benchmark requires an existing simulation scheduler config")
-            self.scheduler_command = shlex.join([sys.executable, "scripts/run_scheduler.py", "--config", "{run_dir}/scheduler.yaml",
+            self.scheduler_command = shlex.join([sys.executable, "scripts/run_scheduler.py", "--config", "{scheduler_config}",
                 "--robot-url", self.robot_url, "--policy-url", self.policy_url, "--episode-file", "{episode_file}"])
         sources, manifest_hash = self._metadata_sources(run, checkpoint), sha256_file(self.manifest_path)
         self._require_sources(sources)
         smoke = self._formal_gate(checkpoint, manifest_hash) if self.mode == "formal" else None
-        recorder_type = _diagnostics_recorder(self.roots["RMBench"])
-        run_dir = create_run_dir(self.output_root, self.batch_id, self.run_id)
-        if self.scheduler_config:
-            (run_dir / "scheduler.yaml").write_text(yaml.safe_dump(scheduler), encoding="utf-8")
-        self.files = _Files(run_dir, settings["task_name"], settings.get("policy_name", "bridge"), settings["task_config"], self.run_id)
         command, commit = shlex.join(sys.argv), _git(self.bridge_root, "rev-parse", "HEAD")
         env = {key: os.environ[key] for key in ("CUDA_VISIBLE_DEVICES", "SAPIEN_RENDER_DEVICE", "PYTHONPATH") if key in os.environ}
         if self.gpu is not None:
             env.update(CUDA_VISIBLE_DEVICES=str(self.gpu))
             env.setdefault("SAPIEN_RENDER_DEVICE", "cuda:0")
-        user_args = {**dict(run.get("overrides", {})), **settings, "batch_id": self.batch_id, "run_id": self.run_id,
-                     "checkpoint_path": self._context(profile, checkpoint, settings)["checkpoint_path"], "eval_output_dir": str(run_dir)}
-        config: dict[str, Any] = {
-            "runtime": {"config_path": self._context(profile, checkpoint, settings)["profile_config"], "overrides": user_args,
+        profile_config = profile.get("config") if isinstance(profile.get("config"), str) else ""
+        context: dict[str, Any] = {
+            "experiment_group": self.experiment_group,
+            "run_id": self.run_id,
+            "mode": self.mode,
+            "target_episodes": self._target(settings),
+            "settings": settings,
+            "runtime": {"config_path": str(self._source(profile_config) or profile_config) if profile_config else "",
                         "command": command, "cwd": str(Path.cwd()), "git_commit": commit, "bridge_commit": commit,
                         "bridge_git_status": _git(self.bridge_root, "status", "--porcelain"), "env": env,
                         "bridge_content_sha256": source_content_hash(self.bridge_root),
                         "python_executable": sys.executable, "uv_lock_path": str(self.bridge_root / "uv.lock"),
                         "uv_lock_sha256": sha256_file(self.bridge_root / "uv.lock") if (self.bridge_root / "uv.lock").is_file() else None,
-                        "timestamp": datetime.now(UTC).astimezone().isoformat(timespec="seconds"), "save_dir": str(run_dir)},
-            "usr_args": user_args, "task_args": {"task_name": settings["task_name"], "task_config": settings["task_config"],
-                                                    "overrides": run.get("task_overrides", {})},
-            "benchmark": {"mode": self.mode, "batch_id": self.batch_id, "run_id": self.run_id, "target_episodes": self._target(settings),
-                          "robot_url": self.robot_url, "policy_url": self.policy_url, "gpu": self.gpu,
+                        "timestamp": datetime.now(UTC).astimezone().isoformat(timespec="seconds")},
+            "task_args": {"task_name": settings["task_name"], "task_config": settings["task_config"],
+                          "overrides": run.get("task_overrides", {})},
+            "benchmark": {"robot_url": self.robot_url, "policy_url": self.policy_url, "gpu": self.gpu,
                           "episode_timeout_seconds": self.episode_timeout, "startup_timeout_seconds": self.startup_timeout, "reset_timeout_seconds": self.reset_timeout},
             "input_manifest": {"path": str(self.manifest_path), "sha256": manifest_hash,
                                "source_commit": _git(self.manifest_path.parent, "rev-parse", "HEAD"), "stage": manifest.get("stage")},
@@ -726,26 +589,34 @@ class BenchmarkRunner:
                        "policy_command": self.policy_command,
                        "scheduler_config": scheduler if self.scheduler_config else None,
                        "scheduler_env": scheduler_env if self.scheduler_config else {}},
-            "recorder_source": {"commit": _git(self.roots["RMBench"], "rev-parse", "HEAD"),
-                                "sha256": sha256_file(self.roots["RMBench"] / "script/eval_diagnostics.py")},
-            "run": run, "profile": profile, "effective_settings": settings, "checkpoint": checkpoint,
+            "run": run,
+            "profile": profile,
+            "checkpoint": checkpoint,
+            "checkpoint_path": str(self._source(str(checkpoint["path"]))),
+            "metadata_sources": sources,
+            "source_resolver": self._source,
         }
         if smoke:
-            config["smoke_verification"] = smoke
-        (run_dir / "command.txt").write_text("\n".join([f"commit: {commit}", f"cwd: {Path.cwd()}", f"python: {sys.executable}", "env:",
-            *[f"  {key}={value}" for key, value in env.items()], f"manifest_sha256: {manifest_hash}", "command:", f"  {command}"]) + "\n", encoding="utf-8")
+            context["smoke_verification"] = smoke
+        for label, candidates in sources:
+            if label == "checkpoint_metadata":
+                selected = next(path for name in candidates if (path := self._source(name)) is not None and path.exists())
+                context["metadata_verification"] = verify_audited_metadata(selected, checkpoint, self.manifest_path)
+        self.run_context = context
+        self.result_recorder = self.recorder_module.create_result_recorder(context)
+        self.run_dir = Path(self.result_recorder.run_dir).resolve()
+        self.run_context["run_dir"] = str(self.run_dir)
+        self.run_context["runtime"]["save_dir"] = str(self.run_dir)
+        if self.scheduler_config:
+            self.scheduler_config_path = Path(self.result_recorder.save("scheduler_config", scheduler))
+        self.result_recorder.update_context(self.run_context)
         error: BaseException | None = None
         try:
-            for label, _, candidates in sources:
-                if label == "checkpoint_metadata":
-                    selected = next(path for name in candidates if (path := self._source(name)) is not None and path.exists())
-                    config["metadata_verification"] = verify_audited_metadata(selected, checkpoint, self.manifest_path)
-            inheritance = copy_metadata(run_dir / "checkpoint_metadata", sources, self._source)
-            config["checkpoint_metadata_inheritance"] = inheritance
-            write_run_config(run_dir / "config.yaml", config)
-            self.recorder = recorder_type(run_dir)
-            self.files.note(f"benchmark start run_id={self.run_id} mode={self.mode} target_episodes={self._target(settings)}")
-            self.supervisor = _Supervisor(run_dir, self.bridge_root, {**os.environ, **env}, lambda item: _Files._write(self.files.processes, item), self.files.note)
+            self._note(f"benchmark start run_id={self.run_id} mode={self.mode} target_episodes={self._target(settings)}")
+            self.supervisor = _Supervisor(
+                self.bridge_root, {**os.environ, **env}, lambda item: self._emit("process", item), self._note,
+                lambda role, ordinal: Path(self.result_recorder.path_for("process_log", role=role, ordinal=ordinal)),
+            )
             context = self._context(profile, checkpoint, settings)
             if self.robot_command:
                 self.supervisor.start("robot", self.robot_command, context)
@@ -758,46 +629,42 @@ class BenchmarkRunner:
                     response = client.call({"cmd": "get_metadata"})
                     if response.get("status") != "ok" or not isinstance(response.get("metadata"), Mapping):
                         raise InputNotReady(f"{role} metadata handshake failed: {response}")
-                    config[f"{role}_metadata"] = response["metadata"]
+                    self.run_context[f"{role}_metadata"] = response["metadata"]
                 finally:
                     if role == "policy":
                         client.close()
             if self.scheduler_config:
-                actual = config["policy_metadata"].get("policy_dir")
+                actual = self.run_context["policy_metadata"].get("policy_dir")
                 expected = self._source(str(checkpoint["path"]))
                 if not actual or Path(actual).resolve() != expected:
                     raise InputNotReady("actual policy checkpoint differs from selected checkpoint")
-                for source in config["robot_metadata"].get("runtime", {}).get("sources", {}).values():
+                for source in self.run_context["robot_metadata"].get("runtime", {}).get("sources", {}).values():
                     source["content_sha256"] = source_content_hash(Path(source["root"]))
-                require_runtime_provenance(config["robot_metadata"], controller=True)
-                require_runtime_provenance(config["policy_metadata"])
-                config["checkpoint_verification"] = verify_audited_checkpoint(expected, checkpoint, self.manifest_path)
+                require_runtime_provenance(self.run_context["robot_metadata"], controller=True)
+                require_runtime_provenance(self.run_context["policy_metadata"])
+                self.run_context["checkpoint_verification"] = verify_audited_checkpoint(expected, checkpoint, self.manifest_path)
                 if checkpoint.get("state_stats"):
                     audited = checkpoint["state_stats"]
-                    stats = config["policy_metadata"]["provenance"].get("state_stats", {})
+                    stats = self.run_context["policy_metadata"]["provenance"].get("state_stats", {})
                     stats_path = self._source(audited["path"])
                     if not stats.get("path") or Path(stats["path"]).resolve() != stats_path or sha256_file(stats_path) != audited["sha256"] or stats.get("sha256") != audited["sha256"]:
                         raise InputNotReady("actual state_stats path/hash differs from audit")
-                    config["state_stats_verification"] = stats
-                    copy_metadata(run_dir / "checkpoint_metadata" / "state_stats", [("state_stats", "", (audited["path"],))], self._source)
+                    self.run_context["state_stats_verification"] = stats
+                    self.run_context["metadata_sources"].append(("state_stats", (audited["path"],)))
                 if checkpoint.get("official_release"):
-                    config["training_lineage"] = {"status": "upstream_not_provided", "official_release": checkpoint["official_release"],
+                    self.run_context["training_lineage"] = {"status": "upstream_not_provided", "official_release": checkpoint["official_release"],
                         "note": "官方发布未提供训练/转换metadata；保留实际模型/stats身份、模型配置中Qwen来源及历史eval链。"}
                 if scheduler["scheduler"] == "dm05_simulation":
                     from robot_bridge.scheduler.base import SchedulerBase
                     horizon = SchedulerBase.resolve_param(
-                        SimpleNamespace(_policy_meta=config["policy_metadata"], _cli_overrides=()),
+                        SimpleNamespace(_policy_meta=self.run_context["policy_metadata"], _cli_overrides=()),
                         "action_horizon", scheduler.get("params", {}).get("action_horizon"))
-                    config["effective_settings"]["action_horizon"] = horizon
+                    self.run_context["settings"]["action_horizon"] = horizon
                     if horizon != 30:
                         raise InputNotReady(f"DM05 benchmark requires effective action_horizon=30, got {horizon!r}")
-            write_run_config(run_dir / "config.yaml", config)
+            self.result_recorder.update_context(self.run_context)
             if smoke:
-                tested = yaml.safe_load((self.smoke_run_dir / "config.yaml").read_text())
-                for key in ("launch", "robot_metadata", "policy_metadata", "recorder_source", "profile", "run"):
-                    if content_identity(tested.get(key)) != content_identity(config.get(key)):
-                        raise InputNotReady(f"smoke {key} differs from actual formal run")
-            self.config = config
+                self.recorder_module.assert_smoke_compatible(self.smoke_run_dir, self.run_context)
             self._loop(run, profile, checkpoint, settings)
             self._check_videos(self._target(settings), final=True)
             if self.runtime_errors:
@@ -806,9 +673,9 @@ class BenchmarkRunner:
                 raise EpisodeFailure("video_validation_failed", "; ".join(self.video_errors))
         except BaseException as exc:  # noqa: BLE001 - preserve result files and clean owned processes on all paths
             error = exc
-            self.files.note(f"benchmark failed: {type(exc).__name__}: {exc}")
+            self._note(f"benchmark failed: {type(exc).__name__}: {exc}")
         finally:
-            write_run_config(run_dir / "config.yaml", config)
+            self.result_recorder.update_context(self.run_context)
             if self.client is not None:
                 try:
                     self.client.close()
@@ -816,19 +683,11 @@ class BenchmarkRunner:
                     pass
             if self.supervisor is not None:
                 self.supervisor.close()
-            if self.recorder is not None:
-                summary = self.recorder.write_summary()
-                summary["benchmark"] = {"status": "failed" if error else "completed", "target_episodes": self._target(settings),
-                                        "midpoint_checks": self.midpoints, "error": None if error is None else f"{type(error).__name__}: {error}"}
-                (run_dir / "diagnostics_summary.json").write_text(json.dumps(json_safe(summary), ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-                reward = summary.get("metrics", {}).get("max_reward", {}).get("mean", "unavailable")
-                (run_dir / "_result.txt").write_text(
-                    f"Timestamp: {datetime.now().astimezone():%Y-%m-%d %H:%M:%S}\n\nInstruction Type: {settings.get('instruction_type', '')}\n\n"
-                    f"Success Rate: {summary['success_rate']}\n\nReward: {reward}\n\n{recorder_type.format_summary(summary)}", encoding="utf-8")
-            self.files.close()
+            self.result_recorder.finish(status="failed" if error else "completed", target_episodes=self._target(settings),
+                                        error=None if error is None else f"{type(error).__name__}: {error}")
         if error:
             raise error
-        return run_dir
+        return self.run_dir
 
 
 def _source_roots(values: list[str]) -> dict[str, Path]:
@@ -848,8 +707,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--run-id")
     parser.add_argument("--drawer-model")
-    parser.add_argument("--batch-id")
-    parser.add_argument("--output-root")
+    parser.add_argument("--experiment-group")
+    parser.add_argument("--result-recorder", help="RMBench recorder Python file")
     parser.add_argument("--mode", choices=("smoke", "formal"), default="smoke")
     parser.add_argument("--robot-url", default=os.environ.get("RB_ROBOT_URL", "ws://127.0.0.1:9946"))
     parser.add_argument("--policy-url", default=os.environ.get("RB_POLICY_URL", "ws://127.0.0.1:8946"))
@@ -868,21 +727,22 @@ def main(argv: list[str] | None = None) -> int:
         manifest_path = Path(args.manifest).resolve()
         manifest = _load_manifest(manifest_path)
         if args.drawer_model:
-            if any((args.run_id, args.batch_id, args.output_root, args.scheduler_config)):
+            if any((args.run_id, args.experiment_group, args.result_recorder, args.scheduler_config)):
                 raise InputNotReady("--drawer-model only prints the fixed replay plan")
             print(json.dumps(drawer_replay_plan(manifest, args.drawer_model, args.mode == "formal"), ensure_ascii=False, indent=2))
             return 0
-        missing = [name for name in ("run_id", "batch_id", "output_root", "scheduler_config") if not getattr(args, name)]
+        missing = [name for name in ("run_id", "experiment_group", "result_recorder", "scheduler_config") if not getattr(args, name)]
         if missing:
             raise InputNotReady("missing required simulation arguments: " + ", ".join(missing))
-        print(BenchmarkRunner(manifest_path=manifest_path, run_id=args.run_id, batch_id=args.batch_id, output_root=args.output_root,
+        print(BenchmarkRunner(manifest_path=manifest_path, run_id=args.run_id, experiment_group=args.experiment_group,
+              result_recorder=args.result_recorder,
               robot_url=args.robot_url, policy_url=args.policy_url, scheduler_command="", mode=args.mode,
               scheduler_config=args.scheduler_config,
               robot_command=args.robot_command, policy_command=args.policy_command, source_roots=_source_roots(args.source_root),
               gpu=args.gpu, smoke_run_dir=args.smoke_run_dir, episode_timeout=args.episode_timeout,
               poll_interval=args.poll_interval, startup_timeout=args.startup_timeout, reset_timeout=args.reset_timeout).run())
         return 0
-    except (ArtifactError, InputNotReady, EpisodeFailure) as exc:
+    except (ArtifactError, InputNotReady, EpisodeFailure, OSError, RuntimeError, ValueError) as exc:
         print(f"benchmark error: {exc}", file=sys.stderr)
         return 2
 

@@ -1,13 +1,7 @@
 """Four stage3 review boundary checks; no model or simulator loading."""
-import ast
 import hashlib
 import json
-import os
-from pathlib import Path
-
-import numpy as np
 import pytest
-import yaml
 
 from robot_bridge.benchmark import runner as r
 from robot_bridge.benchmark.provenance import require_pinned_gitlinks, verify_audited_metadata
@@ -38,22 +32,3 @@ def test_gitlink_state_is_not_dirty_content_proof(state, checkout, accepted):
     else:
         with pytest.raises(r.ArtifactError, match="gitlink"):
             require_pinned_gitlinks(source)
-
-
-def test_original_rm_reader_receives_runtime_and_effective_horizon(tmp_path):
-    module = ast.parse((Path(os.environ["RMBENCH_SOURCE_ROOT"]) / "script/eval_policy.py").read_text())
-    names = {"to_yaml_safe", "load_yaml_file", "load_key_state_config_for_wandb", "build_wandb_config"}
-    namespace = {"Path": Path, "np": np, "yaml": yaml}
-    exec(compile(ast.Module(body=[node for node in module.body if isinstance(node, ast.FunctionDef) and node.name in names], type_ignores=[]), "original_rm_reader", "exec"), namespace)  # noqa: S102 - run only the original pure reader functions, without simulator imports
-    config = {"usr_args": {"test_num": 100}, "runtime": {"bridge_commit": "actual"},
-              "effective_settings": {"test_num": 2, "action_horizon": 30}, "task_args": {"camera": "resolved"},
-              "policy_metadata": {"actual_model": "dm05"}}
-    path = tmp_path / "config.yaml"
-    r.write_run_config(path, config)
-    r.write_run_config(path, config)  # Rewrites must not create a runtime/overrides cycle.
-    saved = yaml.safe_load(path.read_text())
-    result = namespace["build_wandb_config"](tmp_path, saved["usr_args"], saved["task_args"])
-    assert result["runtime"]["bridge_commit"] == "actual"
-    assert result["runtime"]["components"]["policy_metadata"]["actual_model"] == "dm05"
-    assert result["eval"]["test_num"] == 2 and result["eval"]["action_horizon"] == 30
-    assert "_runtime" not in result["runtime"]["overrides"]

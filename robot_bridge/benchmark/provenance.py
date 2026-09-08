@@ -6,7 +6,19 @@ import hashlib
 import json
 from pathlib import Path
 
-from robot_bridge.benchmark.artifacts import ArtifactError, sha256_file
+
+
+class ArtifactError(RuntimeError):
+    """A benchmark input or recorder cannot be safely used."""
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
 
 
 def verify_checkpoint_files(root: Path, rows: list[dict], expected_digest: str, *, method: str) -> dict:

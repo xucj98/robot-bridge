@@ -32,7 +32,10 @@ def test_slow_ready_has_separate_budget_and_checks_each_retry(monkeypatch):
 
 def test_owned_service_exit_aborts_before_connection(tmp_path, monkeypatch):
     events = []
-    supervisor = _Supervisor(tmp_path, tmp_path, os.environ, events.append, lambda _: None)
+    supervisor = _Supervisor(
+        tmp_path, os.environ, events.append, lambda _: None,
+        lambda role, ordinal: tmp_path / f"{ordinal}-{role}.log",
+    )
     child = supervisor.start("policy", shlex.join([sys.executable, "-c", "raise SystemExit(7)"]), {})
     child.process.wait(timeout=3)
     monkeypatch.setattr(websockets.sync.client, "connect", lambda *a, **k: pytest.fail("must detect child exit first"))

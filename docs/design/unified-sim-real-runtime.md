@@ -42,7 +42,8 @@ OpenPI 的训练与推理实现统一维护在独立 openpi 仓库；RMBench 提
 | SchedulerBase | 服务连接、现有调度循环、episode 生命周期、上下文失效和资源释放 | robot-bridge |
 | Policy Scheduler / Adapter | 推理时机、请求组装、动作片段选择、反馈状态更新 | robot-bridge |
 | Controller | 采集观测、执行动作、报告进度、管理环境生命周期 | robot-bridge 控制器适配层 |
-| Benchmark Runner | 任务配置、seed 筛选、episode 调度、视频和结果汇总 | robot-bridge 评测入口 |
+| Benchmark Runner | 任务配置、seed 筛选、episode 调度和服务/子进程生命周期事实 | robot-bridge 评测入口 |
+| Result Recorder | 结果目录、文件、指标、视频、metadata/config/command 持久化 | RMBench |
 
 模型的归一化、投影和采样由模型库完成。Adapter 根据模型 metadata 映射原始请求与动作；控制器根据自身的单位、坐标系和时钟执行动作。
 新增 policy 时增加相应 Backend 和调度适配；新增环境时实现 Controller 接口。
@@ -188,10 +189,10 @@ DM05 使用已有 history/nohistory 正式 checkpoint；Mem-0 使用官方 m1mix
 服务启动时记录各进程实际加载的源码与环境；结果同时保留模型产生时和本次运行时的来源。
 正式 rollout 保存每个 episode 的 seed、初始化筛选结果、成功与失败信息、动作进度和视频引用。
 开启视频时按视频帧率持续渲染；关闭视频时按 policy 观测需求渲染。
-评测产物沿用 RMBench 的目录与文件格式，由 Benchmark Runner 统一写入：
+评测产物由 RMBench recorder 写入原 RMBench 根目录：
 
 ```text
-eval_result/<batch_id>/<run_id>/
+eval_result/<experiment_group>/<run>/
   _result.txt                 # 最终指标
   eval_log.txt                # episode 结果
   stdout.log                 # 本次运行日志
@@ -203,6 +204,8 @@ eval_result/<batch_id>/<run_id>/
   episode0.mp4               # 已启用视频的 episode
 ```
 
+`experiment_group` 是稳定实验目的，例如 `unified_runtime_reproduction_20260908`；同组容纳 model、history、smoke 与正式 run，时间戳只放在 run 名。
+bridge 只把 reset、进程、视频和 episode 生命周期事实交给 recorder，不解释 RMBench 文件或指标。
 字段含义、episode 编号和结果统计沿用 RMBench 约定，复用现有结果读取与汇总工具验证兼容性。
 服务侧的 checkpoint metadata 连同更早的数据转换记录传递到结果目录；额外进程日志集中保存在同一 run 的子目录中。
 每次运行使用唯一目录，启动和退出记录包含进程身份、返回码及已捕获的异常信息。

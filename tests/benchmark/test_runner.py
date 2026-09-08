@@ -1,17 +1,15 @@
-"""Small CPU coverage for the audited bridge benchmark entry point."""
+"""CPU coverage for the bridge lifecycle runner without an RMBench result schema."""
 
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 
 from robot_bridge.benchmark import runner as runtime
-from robot_bridge.benchmark.runner import BenchmarkRunner, InputNotReady, drawer_replay_plan, midpoint_check
+from robot_bridge.benchmark.runner import BenchmarkRunner, InputNotReady, drawer_replay_plan
 
 
 def _status(success: bool = True, terminal: bool = True, state: str | None = None) -> dict:
@@ -61,12 +59,48 @@ class _Robot:
         self.closed = True
 
 
+def _recorder_file(tmp_path: Path) -> Path:
+    path = tmp_path / "recorder.py"
+    path.write_text(
+        '''import json
+from pathlib import Path
+
+class Recorder:
+    def __init__(self, context):
+        self.run_dir = Path(__file__).parent / "recorded" / context["experiment_group"] / context["run_id"]
+        self.run_dir.mkdir(parents=True)
+        self.events, self.context, self.finished = [], dict(context), None
+
+    def path_for(self, kind, **context):
+        path = self.run_dir / "paths" / f"{kind}-{context.get('episode_id', context.get('ordinal', 'run'))}"
+        path.parent.mkdir(exist_ok=True)
+        return path
+
+    def event(self, kind, payload):
+        self.events.append((kind, dict(payload)))
+
+    def save(self, kind, payload, **context):
+        path = self.path_for(kind, **context)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def update_context(self, context):
+        self.context = dict(context)
+
+    def finish(self, **kwargs):
+        self.finished = kwargs
+
+def create_result_recorder(context):
+    return Recorder(context)
+''',
+        encoding="utf-8",
+    )
+    return path
+
+
 def _prepared_manifest(tmp_path: Path, *, pending: bool = False, complete: bool = True) -> tuple[Path, Path, dict]:
     root = tmp_path / "RMBench"
     (root / "checkpoint" / "metadata").mkdir(parents=True)
-    helper = Path(os.environ["RMBENCH_SOURCE_ROOT"]) / "script" / "eval_diagnostics.py"
-    (root / "script").mkdir()
-    (root / "script" / "eval_diagnostics.py").symlink_to(helper)
     (root / "checkpoint" / "metadata" / "train_config.yaml").write_text("name: fake\n", encoding="utf-8")
     checkpoint = {"id": "checkpoint", "path": "RMBench/checkpoint", "metadata": {"path": "RMBench/checkpoint/metadata"},
                   "tree_hash": {"status": "ready", "digest": "a" * 64}}
@@ -91,9 +125,10 @@ def _prepared_manifest(tmp_path: Path, *, pending: bool = False, complete: bool 
 
 def _runner(tmp_path: Path, manifest: Path, root: Path, robot: _Robot, **kwargs) -> BenchmarkRunner:
     return BenchmarkRunner(
-        manifest_path=manifest, run_id="fake-run", batch_id=kwargs.pop("batch_id", "run"),
-        output_root=tmp_path / "eval_result", robot_url="ws://robot", policy_url="ws://policy",
-        scheduler_command="true", source_roots={"RMBench": root}, robot_client_factory=lambda **_: robot,
+        manifest_path=manifest, run_id="fake-run", experiment_group=kwargs.pop("experiment_group", "unified_runtime_reproduction_20260908"),
+        result_recorder=kwargs.pop("result_recorder", _recorder_file(tmp_path)),
+        robot_url="ws://robot", policy_url="ws://policy", scheduler_command="true", source_roots={"RMBench": root},
+        robot_client_factory=lambda **_: robot,
         video_validator=lambda path, enabled: {"path": str(path), "enabled": enabled, "ok": path.exists() if enabled else not path.exists()},
         poll_interval=.001, episode_timeout=2, **kwargs,
     )
@@ -110,88 +145,42 @@ def _git_root(path: Path) -> Path:
     return path
 
 
-def test_smoke_writes_two_rollouts_artifacts_and_owned_child_exits(tmp_path: Path):
+def test_smoke_keeps_reset_scheduler_and_video_lifecycle(tmp_path: Path):
     manifest, root, _ = _prepared_manifest(tmp_path)
     robot = _Robot()
-    run_dir = _runner(tmp_path, manifest, root, robot, mode="smoke", bridge_root=_git_root(tmp_path / "bridge")).run()
+    runner = _runner(tmp_path, manifest, root, robot, mode="smoke", bridge_root=_git_root(tmp_path / "bridge"))
+    run_dir = runner.run()
 
+    assert run_dir.parts[-2:] == ("unified_runtime_reproduction_20260908", "fake-run")
     assert [(item["seed"], item["video"]["enabled"]) for item in robot.reset_requests] == [(100000, True), (100001, False)]
     assert all(item["config"]["overrides"]["test_num"] == 100 for item in robot.reset_requests)
-    assert robot.closed and (run_dir / "episode0.mp4").is_file() and not (run_dir / "episode1.mp4").exists()
-    assert all((run_dir / name).is_file() for name in ("_result.txt", "eval_log.txt", "stdout.log", "command.txt", "config.yaml",
-                                                       "episode_diagnostics.jsonl", "diagnostics_summary.json", "checkpoint_metadata/inheritance.json"))
-    assert (run_dir / "checkpoint_metadata" / "train_config.yaml").is_file()
-    config = yaml.safe_load((run_dir / "config.yaml").read_text())
-    assert config["usr_args"]["test_num"] == config["effective_settings"]["test_num"] == 2
-    assert config["profile"]["fixed"]["test_num"] == 100
-    assert config["effective_settings"]["episode_video_enabled"] == [True, False]
-    events = [json.loads(line) for line in (run_dir / "processes.jsonl").read_text().splitlines()]
-    assert all(item["reason"] == "episode_terminal" for item in events if item["event"] == "exit")
-    assert sum(item["event"] == "start" for item in events) == sum(item["event"] == "exit" for item in events) == 2
+    assert robot.closed and runner.result_recorder.finished["status"] == "completed"
+    assert [kind for kind, _ in runner.result_recorder.events].count("process") == 4
+    assert [kind for kind, _ in runner.result_recorder.events].count("episode") == 2
 
 
-def test_rejected_seed_retries_but_accepted_reset_error_is_retained(tmp_path: Path):
+def test_rejected_seed_retries_and_retains_accepted_reset_failure(tmp_path: Path):
     manifest, root, _ = _prepared_manifest(tmp_path)
+    runner = _runner(tmp_path, manifest, root, _Robot(reject_first=True, reset_error_once=True), mode="smoke",
+                     bridge_root=_git_root(tmp_path / "bridge"))
     with pytest.raises(runtime.EpisodeFailure, match="accepted_reset_error"):
-        _runner(tmp_path, manifest, root, _Robot(reject_first=True, reset_error_once=True), mode="smoke", bridge_root=_git_root(tmp_path / "bridge")).run()
-    run_dir = tmp_path / "eval_result" / "run" / "fake-run"
-    assert json.loads((run_dir / "diagnostics_summary.json").read_text())["benchmark"]["status"] == "failed"
-
-    records = [json.loads(line) for line in (run_dir / "episode_diagnostics.jsonl").read_text().splitlines()]
-    preflight = [json.loads(line) for line in (run_dir / "seed_preflight.jsonl").read_text().splitlines()]
-    assert [item["seed"] for item in records] == [100001]
-    assert records[0]["diagnostics"]["primary_failure_reason"] == "accepted_reset_error"
-    assert preflight[0]["accepted"] is False
+        runner.run()
+    episodes = [payload for kind, payload in runner.result_recorder.events if kind == "episode"]
+    assert [item["seed"] for item in episodes] == [100001]
+    assert episodes[0]["reason"] == "accepted_reset_error"
+    assert runner.result_recorder.finished["status"] == "failed"
 
 
-def test_formal_runs_100_and_records_50_and_100_gates(tmp_path: Path):
-    manifest, root, _ = _prepared_manifest(tmp_path)
-    bridge = _git_root(tmp_path / "bridge")
-    smoke_dir = _runner(tmp_path, manifest, root, _Robot(), mode="smoke", batch_id="smoke", bridge_root=bridge).run()
-    formal_dir = _runner(tmp_path, manifest, root, _Robot(), mode="formal", batch_id="formal", bridge_root=bridge,
-                         gpu="0", smoke_run_dir=smoke_dir).run()
-
-    assert len((formal_dir / "episode_diagnostics.jsonl").read_text().splitlines()) == 100
-    checks = [json.loads(line) for line in (formal_dir / "midpoint_checks.jsonl").read_text().splitlines()]
-    assert [item["accepted_episodes"] for item in checks] == [50, 100] and all(item["triggered"] for item in checks)
-    assert yaml.safe_load((formal_dir / "config.yaml").read_text())["smoke_verification"]["path"] == str(smoke_dir)
-
-
-def test_unready_formal_input_and_drawer_are_blocked_and_mem0_style_baseline_is_labeled(tmp_path: Path):
+def test_unready_formal_input_and_drawer_are_blocked(tmp_path: Path):
     manifest, root, payload = _prepared_manifest(tmp_path, pending=True, complete=False)
     with pytest.raises(InputNotReady, match="transfer"):
         _runner(tmp_path, manifest, root, _Robot(), mode="formal", gpu="0", bridge_root=_git_root(tmp_path / "bridge")).run()
-    assert not (tmp_path / "eval_result").exists()
     assert len(drawer_replay_plan(payload, "drawer-model", formal=False)["episodes"]) == 5
     with pytest.raises(InputNotReady, match="content-tree hash"):
         drawer_replay_plan(payload, "drawer-model", formal=True)
-    check = midpoint_check(payload["simulation_runs"][0], [{"diagnostics": {"success": False}}] * 50)
-    assert check["comparisons"][0]["available"] is False and check["comparisons"][1]["available"] is True
 
 
-@pytest.mark.parametrize("successes,trigger", [(18, False), (23, False), (24, True), (12, True), (13, False)])
-def test_gate_uses_exact_main_baseline_only(successes, trigger):
-    run = {"baseline": {"complete": True, "success": 36, "total": 100, "first_50": {"success": 0, "total": 50}}}
-    assert midpoint_check(run, [{"diagnostics": {"success": i < successes}} for i in range(50)])["triggered"] is trigger
-
-
-def test_preserves_task_failure_reason():
-    task = runtime._DiagnosticTask("task", {"failure_reason": "step_limit"}, {"primary_failure_reason": "button_not_pressed"}, None, None)
-    assert task.get_eval_diagnostics(False)["primary_failure_reason"] == "button_not_pressed"
-
-
-def test_content_hash_matches_dirty_then_committed_content(tmp_path):
-    root = _git_root(tmp_path / "bridge")
-    (root / "new.py").write_text("value = 1\n")
-    dirty = runtime.source_content_hash(root)
-    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
-    subprocess.run(["git", "-C", str(root), "commit", "-qm", "new"], check=True)
-    assert runtime.source_content_hash(root) == dirty
-    (root / "new.py").write_text("value = 2\n")
-    assert runtime.source_content_hash(root) != dirty
-
-
-def test_episode_prompt_uses_reset_text_and_rejects_real_robot(tmp_path):
+def test_episode_prompt_uses_reset_text_and_rejects_real_robot(tmp_path: Path):
     import importlib.util
     spec = importlib.util.spec_from_file_location("benchmark_scheduler_entry", Path(__file__).parents[2] / "scripts/run_scheduler.py")
     entry = importlib.util.module_from_spec(spec)
@@ -211,20 +200,15 @@ def test_episode_prompt_uses_reset_text_and_rejects_real_robot(tmp_path):
         entry.apply_episode_prompt("mem0_simulation", params, path)
 
 
-def test_smoke_accepts_task_failure_but_rejects_changed_code(tmp_path):
-    manifest, root, _ = _prepared_manifest(tmp_path)
-    bridge = _git_root(tmp_path / "bridge")
-    run_dir = _runner(tmp_path, manifest, root, _Robot(), mode="smoke", bridge_root=bridge).run()
-    path = run_dir / "episode_diagnostics.jsonl"
-    records = runtime._jsonl(path)
-    for record in records:
-        record["result"] = "Fail"
-        record["diagnostics"]["success"] = False
-    path.write_text("".join(json.dumps(record) + "\n" for record in records))
-    runtime.validate_smoke_run(run_dir, "fake-run", runtime.sha256_file(manifest), bridge)
-    (bridge / "README").write_text("changed\n")
-    with pytest.raises(InputNotReady, match="source content differs"):
-        runtime.validate_smoke_run(run_dir, "fake-run", runtime.sha256_file(manifest), bridge)
+def test_content_hash_matches_dirty_then_committed_content(tmp_path: Path):
+    root = _git_root(tmp_path / "bridge")
+    (root / "new.py").write_text("value = 1\n")
+    dirty = runtime.source_content_hash(root)
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-qm", "new"], check=True)
+    assert runtime.source_content_hash(root) == dirty
+    (root / "new.py").write_text("value = 2\n")
+    assert runtime.source_content_hash(root) != dirty
 
 
 @pytest.mark.parametrize("method", ["json_rows", "sha256sum_lines"])
@@ -238,7 +222,7 @@ def test_startup_checkpoint_verifies_contents(tmp_path, method):
     payload = json.dumps(rows, sort_keys=True, separators=(",", ":")) if method == "json_rows" else f"{rows[0]['sha256']}  ./weight\n"
     digest = hashlib.sha256(payload.encode()).hexdigest()
     if method == "sha256sum_lines":
-        rows[0].pop("size")  # static-hashes evidence has no sizes
+        rows[0].pop("size")
     assert verify_checkpoint_files(tmp_path, rows, digest, method=method)["verified_bytes"] == 7
     path.write_bytes(b"changed")
     with pytest.raises(runtime.ArtifactError, match="differs from audit"):
