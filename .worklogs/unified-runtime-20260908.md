@@ -300,3 +300,9 @@ train28590/30000，小时+1470，剩约58m ETA12:15。下次04:18UTC核训练结
 本机Mem0单任务训练12:17:11+08正常结束，retry exitcode0、stdout Training finished，step30000.pt=15299533548bytes。已授权Euler先确认owned退出和CPUglobalstep30000，再依用户手工整理真实batch48metadata及convert祖先（无迁移compat代码），待独立metareview后分配本机GPU smoke。
 Piserial100done34Success无runtimeerror，历史36%差2pp（50时15/50差6pp），Terra max独立finalreview已安排，主表需保留full92/Mem80。正式DMhistory15done1success、Memputback41/41、DMnohist11done2success。
 Mem0目录保护352793d已由Ptolemy独立新workspace CPU/Gloo验证PASS后合原RM4fdbccf；作者自起CLI ephemeral审查无持久证据未作为parent验收。独立reviewer曾误装旧非活reviewtree环境已如实报告，最终结论仅来自独立新tree；待统一cleanup。
+
+## 13:13 结果职责独立审查与中点检查
+
+Zeno提交bridge a7eaa3a/RM b179776，生产净增99行，bridge CPU30与RM fixture2通过；Terra max Popper(01a07f6e-4f38-73d1-9340-e14fc43e6a8e)独立workspace审查中。安排作者准备wuwen-1空闲GPU5的两rollout实际recorder smoke，review前不启动；已完成结果迁移先列清单，不碰active结果。
+Memputback50/50，中点与完整历史100%差0pp，marker triggered=false，继续原100。其余本次快照：DMhistory19done2success、DMnohistory14done3success、Memrearrange31done25success、observe46done2success、swapT20done3success、swapblocks9done7success；下一例行检查约06:13UTC，中点/结束另查。
+单任务真实batch48metadata手工修正已由Tesla独立核查13项hash/命令/数据祖先PASS；最终step30000 SHA53c1826043fa269ca196a569c7eca4e72ae45ee9aa89e9e41b5fa9f87aae9bc5。原生FA2本机GPU1 smoke 04:40:50UTC启动，等待两rollout结束与独立产物审计，尚未放行formal。
