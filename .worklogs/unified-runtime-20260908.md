@@ -230,3 +230,9 @@ Boole（Terra max）独立workspace bridge-remaining-evals-20260908准备其余�
 James独立比较三执行树，bridge生产差异仅Jason保留正确image_ts请求；DM/Mem执行不调用Pi scheduler，因此既有formal保持不变。原bridge cherry-pick Jason2a3bc0d为f01586b，保留最新80%baseline；独立OpenPI4d2468f集成为e7277f0，OD0d6ddb9为721e88d，RMsimcb884f8为5a1a37b、Mem0b14fd9d为7af489d。四原repo clean且diff-check通过，无冲突。RMBench/OpenDM仍xcj-dev，bridge/openpi为codex/unified-sim-real-runtime。
 后续六profile已授权使用统一bridgef01586b进行各自2rollout smoke，formal仍待各自产物独立验收。已有formal保持原树/环境不变。
 独立统计bridge生产+4072/-73、测试+1938/-3、文档+107；OpenPI生产+462/-35测试+284；OD生产+51测试+40；RM-Mem0生产+415/-31测试+89文档+35。此为统一runtime阶段规模，不与早期DM05单库1100行估计混淆。后续收尾检查冗余，避免扩大实现。
+
+## 08:18 小时检查与drawer结果
+
+本机Mem0swap单任务训练stdout最新24180/30000，上一小时22710→24180约1470step/h，无此段OOM/traceback；剩约4h，估12:15完成，下次例行01:18UTC。
+Bohr两drawer模型各5ep离线已10/10exit0、GPU1释放，17,393frames每模型。初报full robotMAE.014099/actionMAE.014667，serial.013627/.014180；memory转移统计full completed.600/15、drawer.700/30，serial各1.0。独立Terra max Huygens(01a07e52-b2c7-7f73-96ea-0f7c9ccecf32)审计中，结果不是正式真机success。结果根bridge-drawer-offline-execution-20260908-wuwen1-gpu1-20260907T234000Z，原bridge eval_result持久，检查日志软链实体亦须持久。
+Boole下一批s1无accepted，在checkpoint metadata真实路径scope校验退出；仅private alias修正继续s2，不改runtime。
