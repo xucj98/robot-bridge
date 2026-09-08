@@ -1,0 +1,28 @@
+# Manager fork 接管记录
+
+2026-09-08 16:45（北京时间）快照。当前管理任务01a0802d-6af9-7a22-859a-ed7786527390；读取旧任务Review RMBench DM05 integration (2)，ID01a07fb1-3faa-7633-8a6c-95adae4f5574，app报告idle。
+
+## 已核实
+
+原仓HEAD：bridge b3e5fce（uv.lock有未提交修改，保留不动），RM e395b12，openpi e7277f0，OD721e88d。基础统一运行时已合，最终recorder及实验记录尚待review/合入。
+已完成官方m1mix前5个100：observe6%、rearrange84%、putback100%、swapblocks80%、swapT8%。Pi full92/100、serial34/100已独立验收；drawer两模型5ep各完成，不是真机成功率。
+后9run573/900（done/success）：Pi100/92、100/34；DMhistory34/5、DMnohistory28/4、Memputback86/86、observe94/4、rearrange61/50、swapT42/5、swapblocks28/23。实际wuwen-1七个wrapper PID仍存活。已有50marker未超10pp。原生单任务Mem0完成30k训练8×48，100eval现16/8，本机launcher1034095仍在，80%仅跨方案参照。
+
+## 待合成果与交接
+
+recorder-gate-fix-20260908：RM f68236b、bridge363fa50，clean，作者CPU3+31PASS，尚需独立review及最终实际两rollout。
+eval-records-final-20260908：RM08b1b91，clean，仅3Markdown，主表补84/100并移除bridge列。
+result-migration-final-20260908：RMbe04536、bridge3d97b33，clean。8个完成run已迁原RM前组/后组/drawer组，24份三方hash证据位于原RM logs/completed_eval_result_migration_20260908/final_recheck_20260908；旧实体备份仍保留，待独立审查。以上三个作者已实际resume交接后close，不重做。
+旧Godel completed-eval-result-migration-20260908仍有未提交文档，需核对后继是否覆盖，禁止直接删除。共有RM54/OD21/openpi14/bridge38注册worktree（含原仓），workspace直接子目录60。清理前查活进程/输入链接/ignored独有产物/留存refs。
+
+## 当前新分工（均请求gpt-5.6-terra，max）
+
+- Godel 01a08030-6eb7-7772-8eb9-06ff4a5ddaae：recorder-final-review-20260908-0845，独立代码/CPU review。
+- Volta 01a08030-6ef2-7a12-907d-5e61739e4693：eval-records-migration-review-20260908-0845，独立docs/三方hash/路径review。
+- Beauvoir 01a08031-1a16-7ba2-8ef5-a0975741e611：workspace-handoff-audit-20260908-0845，只读清理审计与缺失设计文档定位。
+- Lorentz 01a08031-1a56-7230-81db-19a3c46e7da3：eval-monitor-handoff-20260908-0845，只读小时/50/100/失败监测，禁止重启实验。
+
+## 方案讨论边界
+
+wash-cup与下一轮memory/plugin/UI重构未经确认不实施。用户最新明确schema表达语义与初值，可离散或连续；encoding/loss/normalization等属于实现。converter完整步骤归外部policy库，数据提供者决定原始格式/标注。simulator接口统一，差异由bridge适配；memory实验特性和UI通过plugin/hook注入。wash确定phase为当前子任务、S2M、两种表示、跳label6、全部合格数据训练/其中5ep离线。旧只读报告存在，但其S120等过滤建议未获批准。
+旧任务声称新增robot-bridge/docs/design/policy-simulator-memory-plugin-architecture.zh-CN.md218行；当前文件不存在，先定位，不据旧声明认定文档完成。原bridge uv.lock差异初查为PyPI来源替换清华镜像，尚在独立审计，不覆盖。
