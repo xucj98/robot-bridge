@@ -186,7 +186,7 @@ class _Supervisor:
 
     def start(self, role: str, command: str, context: Mapping[str, str]) -> _Child:
         try:
-            argv = shlex.split(command.format_map(context))
+            argv = [token.format_map(context) for token in shlex.split(command)]
         except KeyError as exc:
             raise InputNotReady(f"unknown child command placeholder {exc.args[0]!r}") from exc
         if not argv:
@@ -375,6 +375,7 @@ class BenchmarkRunner:
         assert self.run_dir is not None
         return {"bridge_root": str(self.bridge_root), "manifest_path": str(self.manifest_path), "run_dir": str(self.run_dir),
                 "robot_url": self.robot_url, "policy_url": self.policy_url, "gpu": "" if self.gpu is None else str(self.gpu),
+                "result_run": self.run_id if self.result_run is None else self.result_run,
                 "episode_id": str(episode), "seed": str(seed), "video_output_path": "" if video is None else str(video),
                 "episode_file": "" if episode_file is None else str(episode_file),
                 "scheduler_config": "" if self.scheduler_config_path is None else str(self.scheduler_config_path),

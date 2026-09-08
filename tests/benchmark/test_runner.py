@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -158,6 +160,7 @@ def test_smoke_keeps_reset_scheduler_and_video_lifecycle(tmp_path: Path):
     assert robot.closed and runner.result_recorder.finished["status"] == "completed"
     assert [kind for kind, _ in runner.result_recorder.events].count("process") == 4
     assert [kind for kind, _ in runner.result_recorder.events].count("episode") == 2
+    assert runner._context({}, {}, {"task_name": "swap_blocks", "task_config": "demo_clean"})["result_run"] == "fake-run"
 
 
 def test_result_run_is_delegated_without_changing_manifest_selection(tmp_path: Path):
@@ -170,6 +173,30 @@ def test_result_run_is_delegated_without_changing_manifest_selection(tmp_path: P
     assert runner.run_id == "fake-run"
     assert runner.result_recorder.context["result_run"] == "opaque-smoke"
     assert run_dir.parts[-2:] == ("unified_runtime_reproduction_20260908", "opaque-smoke")
+    assert runner._context({}, {}, {"task_name": "swap_blocks", "task_config": "demo_clean"})["result_run"] == "opaque-smoke"
+
+
+def test_child_command_expands_opaque_result_run_after_tokenizing(tmp_path: Path):
+    events = []
+    supervisor = runtime._Supervisor(
+        tmp_path,
+        {},
+        events.append,
+        lambda _text: None,
+        lambda role, ordinal: tmp_path / f"{role}-{ordinal}.log",
+    )
+    workspace = tmp_path / "workspace with spaces"
+    result_run = "formal run's leaf"
+    expected_warp = f"WARP_CACHE_PATH={workspace}/warp-cache/{result_run}/robot"
+    expected_log = f"params.worker_log_path={workspace}/warp-cache/{result_run}/robot/rmbench_sim_worker.stderr.log"
+    command = shlex.join([sys.executable, "-c", "pass", expected_warp.replace(result_run, "{result_run}"),
+                          expected_log.replace(result_run, "{result_run}")])
+
+    child = supervisor.start("robot", command, {"result_run": result_run})
+    child.process.wait(timeout=2)
+    supervisor.observe(child, "test_complete")
+
+    assert events[0]["command"] == [sys.executable, "-c", "pass", expected_warp, expected_log]
 
 
 def test_rejected_seed_retries_and_retains_accepted_reset_failure(tmp_path: Path):
