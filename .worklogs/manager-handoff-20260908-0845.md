@@ -26,3 +26,8 @@ result-migration-final-20260908：RMbe04536、bridge3d97b33，clean。8个完成
 
 wash-cup与下一轮memory/plugin/UI重构未经确认不实施。用户最新明确schema表达语义与初值，可离散或连续；encoding/loss/normalization等属于实现。converter完整步骤归外部policy库，数据提供者决定原始格式/标注。simulator接口统一，差异由bridge适配；memory实验特性和UI通过plugin/hook注入。wash确定phase为当前子任务、S2M、两种表示、跳label6、全部合格数据训练/其中5ep离线。旧只读报告存在，但其S120等过滤建议未获批准。
 旧任务声称新增robot-bridge/docs/design/policy-simulator-memory-plugin-architecture.zh-CN.md218行；当前文件不存在，先定位，不据旧声明认定文档完成。原bridge uv.lock差异初查为PyPI来源替换清华镜像，尚在独立审计，不覆盖。
+
+## 用户后续澄清与清理授权
+
+用户确认新设计文档由本人删除，旧方案存在问题；停止寻找/恢复，待用户返回由manager重新讨论并撰写方案。不存在文件不再列为丢失事故。
+用户授权在保持active turn期间完成既有收尾：除900rollouts和单任务100仍运行依赖外，已验收workspace、旧bridge结果副本、train/eval smoke和本任务/tmp临时产物可清理。删除前核验留存正式结果/metadata/command、源提交refs及活进程路径；不触碰活任务source/env/cache/gate/manifest，不批量清空/tmp或共享依赖cache。Beauvoir统一执行待审清单，Volta核8run迁移备份与旧入口依赖。
