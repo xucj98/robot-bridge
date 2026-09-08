@@ -306,3 +306,8 @@ Mem0目录保护352793d已由Ptolemy独立新workspace CPU/Gloo验证PASS后合�
 Zeno提交bridge a7eaa3a/RM b179776，生产净增99行，bridge CPU30与RM fixture2通过；Terra max Popper(01a07f6e-4f38-73d1-9340-e14fc43e6a8e)独立workspace审查中。安排作者准备wuwen-1空闲GPU5的两rollout实际recorder smoke，review前不启动；已完成结果迁移先列清单，不碰active结果。
 Memputback50/50，中点与完整历史100%差0pp，marker triggered=false，继续原100。其余本次快照：DMhistory19done2success、DMnohistory14done3success、Memrearrange31done25success、observe46done2success、swapT20done3success、swapblocks9done7success；下一例行检查约06:13UTC，中点/结束另查。
 单任务真实batch48metadata手工修正已由Tesla独立核查13项hash/命令/数据祖先PASS；最终step30000 SHA53c1826043fa269ca196a569c7eca4e72ae45ee9aa89e9e41b5fa9f87aae9bc5。原生FA2本机GPU1 smoke 04:40:50UTC启动，等待两rollout结束与独立产物审计，尚未放行formal。
+
+## 13:23 单任务smoke验收与清理审计
+
+Tesla独立原生FA2 smoke PASS：同run两accepted2Success、exit0，仅ep0视频589帧完整CPU decode，14 metadata文件与实际batch48来源一致，30000 SHA/原生代码/本机GPU1身份一致。父授权Euler先证据commit后同SHA GPU1现场guard启动100；单任务与官方80%为跨训练方案参照，不冒称同模型复现。review待归档原RM logs。
+Darwin六个serial独立review worktrees已删除，active DM执行workspace未动。其使用worktree remove --force未先尝试普通remove，clean tracked/untracked均0但未保存全量ignored清单；不能证明任意未记录ignored文件均无独有内容。已知删除为独占env/cache，durable结果与refs保留。审计归档logs/bridge-pi05-serial-final-review-20260908/cleanup-audit-20260908.md及SHA，审计ref53aeff41；后续先普通remove，必要force前明确ignored留存清单。
