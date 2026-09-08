@@ -243,3 +243,8 @@ Drawer独立Huygens PASS，10NPZ重算、两ckpt全树hash、11软链持久性�
 DMhistory有效正式run更正为bridge-runtime-integration-20260908-dm05-history-formal100-exact-r5-20260907T233332Z，launcher2571981/runner2572004；先前startup均0accepted（cache identity、frozen manifest、private变量和sidecar修正），不作为正式成绩。08:34结果3done1success无runtimeerror。Pi05full41done38success，Memputback6done6success。
 Wegener/Jason/Hubble均正式nohup handoff后关闭agent槽位，不停止运行，不改树。父接管监测，Pi05full约00:50UTC检查50marker。
 Mem0剩四任务转交Terra max Lovelace(01a07e67-a731-72f3-ac22-0fb34176f87e)，独立bridge-mem0-remaining-execution-20260908，GPU1/6/7。Boole只负责GPU0DMnohistory与5Piserial：serial烟测2accepted普通Fail/Success，Terra max Russell(01a07e6d-ee9b-7ae1-911d-a4238d1911df)独立审计中，后审DM。
+
+## 08:49 首个50集检查点
+
+Pi05full第一50集46success/50=92%，完整历史93/100差1pp，历史前50同46/50；midpoint_checks.jsonl triggered=false，未超过10pp无需排查。当前52done47success，继续不改config/seed完成100；预计约10:20前后再检查完成。
+Russell已独立PASS Piserial s2：2正常terminal、700帧decode、8/8祖先hash、sourceclean和旧RMreader通过，授权Boole GPU5正式100（baseline36%）；DMnohistory仍待独立终结验收。
