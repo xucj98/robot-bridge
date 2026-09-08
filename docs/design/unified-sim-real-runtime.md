@@ -56,7 +56,7 @@ OpenPI 的训练与推理实现统一维护在独立 openpi 仓库；RMBench 提
 
 数据、模型、训练产物和评测结果的实体保存在原仓库约定目录，worktree 通过软链接访问。
 各仓库用自己的 AGENTS.md、环境说明和一键脚本定义依赖与共享目录：RMBench 复用已有入口，openpi 和 robot-bridge 补齐入口。
-集群路径放在各仓库被 Git 忽略的 `.local/README.zh-CN.md`；命令中的相对路径以对应仓库根目录为起点。
+环境路径由各仓库被 Git 忽略的 `.local/create_worktree.sh` 提供；命令中的相对路径以对应仓库根目录为起点。
 
 运行环境按组件分别配置：OpenPI 使用 Python 3.11，bridge 服务使用其声明的 Python ≥3.11，RMBench 仿真使用现有 Python 3.10 profile；OpenDM、Mem-0 各用独立 policy 环境。
 启动记录包含源码 commit、解释器、依赖锁文件 hash、模型路径、端口及 GPU 分配。
@@ -179,7 +179,7 @@ DM05 使用已有 history/nohistory 正式 checkpoint；Mem-0 使用官方 m1mix
 
 两个 drawer 模型共同引用 `drawer_sorting_x1pro_shared_memory_s2m_15hz_v2`：119 episode，15 Hz，horizon 30，query stride 15。
 从 metadata 中固定同一组 5 个 episode，核对原始视频、状态、时间戳与 `anno/sort.json` 后执行回放。
-两个集群的数据路径按 `/mnt/public3/` → `/mnt/public/` 镜像映射，映射配置保存在 `.local/README.zh-CN.md`，checkpoint metadata 保留原值。
+两个集群的数据路径按 `/mnt/public3/` → `/mnt/public/` 镜像映射；运行时通过 `--raw-root` 指定本地数据位置，checkpoint metadata 保留原值。
 
 回放将记录的机器人观测作为输入，递推预测 memory；未来上下文按执行队列中已知的动作构建。
 真实轨迹和标注用于计算位置、旋转、夹爪误差，以及逐字段准确率、转移和时间对齐指标。
@@ -209,7 +209,7 @@ bridge 只把 reset、进程、视频和 episode 生命周期事实交给 record
 字段含义、episode 编号和结果统计沿用 RMBench 约定，复用现有结果读取与汇总工具验证兼容性。
 服务侧的 checkpoint metadata 连同更早的数据转换记录传递到结果目录；额外进程日志集中保存在同一 run 的子目录中。
 每次运行使用唯一目录，启动和退出记录包含进程身份、返回码及已捕获的异常信息。
-开发决策和失败定位结论写入 Git 管理的 `.worklogs/`，正式实验覆盖并验收后清理 smoke 与临时工作空间，正式产物保留在原仓库。
+开发决策和失败定位结论随任务简报保存；正式实验覆盖并验收后清理 smoke，正式产物保留在原仓库。
 
 ### 正式评测前的 smoke
 

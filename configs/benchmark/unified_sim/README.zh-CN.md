@@ -8,4 +8,4 @@ DM05 checkpoint 输出50步，backend显式裁剪前30步；scheduler随每次30
 
 Mem0 swap_T已核实8/100、swap_blocks已核实80/100；九run均有完整历史baseline。formal_gate_ready=true仅表示历史baseline完整，不表示GPU或环境验收已通过。新版只供下一新profile复制并冻结，已启动smoke/formal的executor manifest不更新。
 
-Wegener评审集成本目录后使用其独立bridge/RM-sim/RM-mem0/OD/openpi环境执行。机器完整命令及派生launch manifest位于本worktree ignored `.local/launch-nine/`；路径见 `.local/README.zh-CN.md`。派生manifest仅拆分持久输入与recorder源码alias，原输入及hash证据不变。不新增运行时实现。
+执行时使用各组件的独立环境，创建方式见 [环境说明](../../../docs/worktree_env/README.zh-CN.md)。机器路径通过本次运行的 launch manifest 指定，实际命令和配置按 RMBench 实验规范保存到对应 run。派生 manifest 仅拆分持久输入与 recorder 源码 alias，原输入及 hash 证据保持一致。

@@ -36,4 +36,4 @@ hash、组件 commit、解释器、实际服务 metadata、配置、命令和退
   transition_accuracy 只衡量采样 GT 发生变化处的类别正确率，不表示事件检测精确率。
   汇总 accuracy/MAE 按有效样本数加权，转移按转移数加权。
 
-ignored `eval_result/` 应软链到原 repo 的同名实体目录。本机路径放 `.local/README.zh-CN.md`。
+worktree 的共享链接由 [环境入口](../worktree_env/README.zh-CN.md) 创建；数据位置通过 `--raw-root` 指定，实验产物位置遵循 RMBench 的实验规范。

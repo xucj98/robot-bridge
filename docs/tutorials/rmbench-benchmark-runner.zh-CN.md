@@ -2,7 +2,7 @@
 
 入口编排 Runner → Robot Server → Simulation Scheduler → Policy Server。bridge 只记录
 生命周期事实；RMBench recorder 写入评测产物。正式 GPU 运行由父任务分配。
-机器路径放 ignored `.local/README.zh-CN.md`，使用本 worktree 独立 `.venv`。
+独立环境由本库的 `.local/create_worktree.sh` 创建，见 [环境说明](../worktree_env/README.zh-CN.md)。实验路径通过启动参数和 manifest 指定。
 
 ## 实际 scheduler 入口
 

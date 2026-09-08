@@ -6,8 +6,6 @@
 
 它固定在 WORKSPACE_ROOT/robot-bridge 创建 worktree，链接本库审计过的共享实体并安装独立 .venv。BASE_COMMIT 同时选择目标源码和该 commit 的受管安装逻辑；早于此本地入口合约的 commit 会在创建前拒绝。包装器从 linked worktree 的 .local 调用时仍解析回稳定原源库，不会把临时 worktree 当作共享源。
 
-代码或文档任务只需要源码时，直接在原源库执行 git worktree add 创建自己的 WORKSPACE_ROOT/robot-bridge，不要调用本地安装入口。
-
 ## 共享实体
 
 | worktree 路径 | 源实体约束 |

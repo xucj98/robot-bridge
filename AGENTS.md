@@ -14,12 +14,4 @@ server 负责请求分发，controller 负责设备细节，scheduler 负责任�
 
 仿真评测的结果格式和保存位置由仿真器侧决定；相关任务同时阅读仿真库的实验规范。
 
-## 工作区与交付
-
-讨论、只读调查和监控无需创建环境。修改代码和独立 review 使用自己的 worktree，已有工作区继续使用；文档修改无需安装环境。
-
-需要完整环境时，从原仓库 `/mnt/public/xcj/Projects/robot-bridge` 调用 `.local/create_worktree.sh <base-commit> <new-branch-name> <workspace-root>`。这个本地入口调用本库受 Git 管理的脚本，由后者建立所需共享软链接，安装当前 worktree 的独立环境。
-
-命令从仓库根目录执行，设备配置和测试按开发规范处理。交付 commit、验证结论和成果位置，按任务安排清理临时文件与 workspace；仍在运行的服务明确交接负责人。
-
-本集群后续工作日志统一写入 `/mnt/public/xcj/Projects/agent-workflow/.worklogs/<task-id>.md`。跨库工作前读取目标库 `AGENTS.md`。
+命令从仓库根目录执行，设备配置和测试按开发规范处理。
