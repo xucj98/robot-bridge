@@ -266,3 +266,7 @@ Pi05full正式10:03:53结束，100accepted92Success，summary status completed/e
 McClintock真实事后审计rearrange PASS01:27:35UTC、observe s3PASS01:29:59、swapTs2PASS01:30:56、swapblockss1PASS01:42:36。父保留rearrange先启动后验收违规记录，从01:32UTC授权同run继续；无追补prelaunch批准。observe正式01:33:30启动wrapper2844495/runner2851641，GPU1ports19310；swapT正式01:41:43启动wrapper2869208/runner2876649，GPU7ports19170。swapblocks原GPU7烟测2Success590/607steps，换GPU4需新smoke。
 Boole遇Terra服务capacity error；不换模型，正式DMnohist/Piserial远端nohup不受影响父接管，重试只交接不重启run。
 Euler单任务FA2预案首稿9eb90ea尚未合入，要求简化<100行中文README无env变量、复杂内容ignored脚本、metadata复制祖先而不只hash引用；修订中。
+
+## 10:18 小时检查
+
+本机单任务训练27120/30000，一小时+1500，剩约1h55m，ETA12:13；下次03:18UTC。正式DMhistory8done1success、Memputback22done22success、DMnohist3done0success、Piserial33done11success，未记录runtimeerror；Piserial50marker尚无，预计03:00UTC前后检查。
