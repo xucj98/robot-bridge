@@ -270,3 +270,9 @@ Euler单任务FA2预案首稿9eb90ea尚未合入，要求简化<100行中文READ
 ## 10:18 小时检查
 
 本机单任务训练27120/30000，一小时+1500，剩约1h55m，ETA12:13；下次03:18UTC。正式DMhistory8done1success、Memputback22done22success、DMnohist3done0success、Piserial33done11success，未记录runtimeerror；Piserial50marker尚无，预计03:00UTC前后检查。
+
+## 用户澄清：batch48唯一有效训练metadata
+
+用户质疑为何batch48最终仍保存56。父实查两配置checkpoint_dir相同，retry launcher使用实际batch48但未更新根metadata；根train_config为56，run_manifest仍failed_initialization_launch_failure。前述'复制两套并解释优先'方案撤回：checkpoint/eval应只继承实际batch48训练metadata与真实数据转换祖先；失败56仅.worklogs记录，不当作batch48训练祖先。Euler准备训练结束后基于真实retry证据归正权威metadata，明确修复时间不伪造launch-time，当前不修改活训练树。
+Tesla私有eval launcher review另2P1：formal未绑定smoke checkpointSHA、GPUguard只数字格式。已转Euler最小修复并复核，未放行单任务eval。
+PiFull docs原bridge合5a0ef67；原RM主表冲突由作者基于7af489d保留80%合并文件解决，commit aa74f4d。Carver误把本机GPU4作远端cleanup证据已撤回，实际ssh wuwen-1 hostname与PiPIDs absent验证补齐；产物PASS不变。正在迁持久日志后准备cleanup。
