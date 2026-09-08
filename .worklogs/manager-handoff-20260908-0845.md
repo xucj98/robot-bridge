@@ -31,3 +31,7 @@ wash-cup与下一轮memory/plugin/UI重构未经确认不实施。用户最新�
 
 用户确认新设计文档由本人删除，旧方案存在问题；停止寻找/恢复，待用户返回由manager重新讨论并撰写方案。不存在文件不再列为丢失事故。
 用户授权在保持active turn期间完成既有收尾：除900rollouts和单任务100仍运行依赖外，已验收workspace、旧bridge结果副本、train/eval smoke和本任务/tmp临时产物可清理。删除前核验留存正式结果/metadata/command、源提交refs及活进程路径；不触碰活任务source/env/cache/gate/manifest，不批量清空/tmp或共享依赖cache。Beauvoir统一执行待审清单，Volta核8run迁移备份与旧入口依赖。
+
+## 用户授权回滚原bridge uv.lock
+
+未找到可核实修改者。差异为PyPI registry/artifact URL改清华镜像，另cycler0.12.1两条artifact记录缺size/upload-time；归一化URL后仅此元数据差异，无已见版本/hash变化。用户明确不知来源则回滚，已仅git restore --source=HEAD --worktree -- uv.lock。改前SHA19ab1398e1aa8bae995c5fb8d527cae7fd83ac02f3f3b96bd7e33514b1baa693，恢复后d0b8ab334df0387d2d53dcf7c6acc29a48252b733b0d6c187e46e19136180b58。未sync/install或修改任何env；不能归因某agent。
