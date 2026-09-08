@@ -236,3 +236,10 @@ James独立比较三执行树，bridge生产差异仅Jason保留正确image_ts�
 本机Mem0swap单任务训练stdout最新24180/30000，上一小时22710→24180约1470step/h，无此段OOM/traceback；剩约4h，估12:15完成，下次例行01:18UTC。
 Bohr两drawer模型各5ep离线已10/10exit0、GPU1释放，17,393frames每模型。初报full robotMAE.014099/actionMAE.014667，serial.013627/.014180；memory转移统计full completed.600/15、drawer.700/30，serial各1.0。独立Terra max Huygens(01a07e52-b2c7-7f73-96ea-0f7c9ccecf32)审计中，结果不是正式真机success。结果根bridge-drawer-offline-execution-20260908-wuwen1-gpu1-20260907T234000Z，原bridge eval_result持久，检查日志软链实体亦须持久。
 Boole下一批s1无accepted，在checkpoint metadata真实路径scope校验退出；仅private alias修正继续s2，不改runtime。
+
+## 08:35 交接与offline收尾
+
+Drawer独立Huygens PASS，10NPZ重算、两ckpt全树hash、11软链持久性通过；中文记录ee6e32a集成为ea55585，路径docs/bench/drawer-pi05-offline-replay-20260908.zh-CN.md。执行与review两workspace5worktrees已无force安全清理，表观16.20GiB、实际约164MiB，持久结果/日志完整。
+DMhistory有效正式run更正为bridge-runtime-integration-20260908-dm05-history-formal100-exact-r5-20260907T233332Z，launcher2571981/runner2572004；先前startup均0accepted（cache identity、frozen manifest、private变量和sidecar修正），不作为正式成绩。08:34结果3done1success无runtimeerror。Pi05full41done38success，Memputback6done6success。
+Wegener/Jason/Hubble均正式nohup handoff后关闭agent槽位，不停止运行，不改树。父接管监测，Pi05full约00:50UTC检查50marker。
+Mem0剩四任务转交Terra max Lovelace(01a07e67-a731-72f3-ac22-0fb34176f87e)，独立bridge-mem0-remaining-execution-20260908，GPU1/6/7。Boole只负责GPU0DMnohistory与5Piserial：serial烟测2accepted普通Fail/Success，Terra max Russell(01a07e6d-ee9b-7ae1-911d-a4238d1911df)独立审计中，后审DM。
