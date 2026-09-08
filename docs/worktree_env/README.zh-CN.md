@@ -8,9 +8,18 @@
 
 代码或文档任务只需要源码时，直接在原源库执行 git worktree add 创建自己的 WORKSPACE_ROOT/robot-bridge，不要调用本地安装入口。
 
+## 共享实体
+
+| worktree 路径 | 源实体约束 |
+| --- | --- |
+| logs、eval_result | ignored 且没有 tracked 冲突；缺失时只在稳定源目录创建。现有 eval 结果保留原位，不迁移。 |
+| .local | 指向稳定源目录的本机入口；入口文件必须是可执行的 create_worktree.sh。 |
+
+脚本逐项检查目录类型、git ls-files、git check-ignore 和已有 source 软链接；目标已有文件、目录或软链接时拒绝。bridge 不创建 checkpoint、dataset 或 openpi 根目录，继续由各自仓库的 config 或环境参数引用。
+
 ## 安装后检查与实验
 
-入口只创建环境，不启动服务、机器人、GPU 任务或实验。安装成功后，从新 worktree 根目录运行 CPU 基础检查：
+入口只创建环境，不启动服务、机器人、GPU 任务或实验。安装成功后，从新 worktree 根目录运行：
 
     .venv/bin/python scripts/worktree_env_smoke.py
 
