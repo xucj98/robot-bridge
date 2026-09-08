@@ -290,3 +290,7 @@ PiFull六worktrees及两个workspace已完成精确cleanup，持久result/log/so
 ## 用户新增：仿真器负责结果、RMBench两层归组
 
 用户要求本阶段eval_result仍归RMBench，与实验记录一致；目录严格<exp-group>/<run>，当前时间戳batch一个一组实质退化单层。结果格式/持久化应属于仿真器侧，robot-bridge不理解RM格式。Terra max Zeno(01a07f02-8a2a-7b20-847e-bbd447b6e380)独立simulator-owned-eval-results-20260908审计并最小重构，先报职责/预算，优先移动现有代码不新框架，不改step/scheduler算法、不碰activeeval实体。运行任务结束后另整理已有结果到稳定实验组并更新链接。Euler原生single预案同步RM两层目录/logs分离。
+
+## 11:18 小时检查
+
+train28590/30000，小时+1470，剩约58m ETA12:15。下次04:18UTC核训练结束/exit0/30k权重，随后按用户手工batch48metadata，无特殊兼容。正式DMhistory12done1success、Memputback31/31、DMnohist7done1success、Piserial67done25success，无runtimeerror记录。
