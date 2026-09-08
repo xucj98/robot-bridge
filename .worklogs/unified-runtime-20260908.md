@@ -311,3 +311,10 @@ Memputback50/50，中点与完整历史100%差0pp，marker triggered=false，继
 
 Tesla独立原生FA2 smoke PASS：同run两accepted2Success、exit0，仅ep0视频589帧完整CPU decode，14 metadata文件与实际batch48来源一致，30000 SHA/原生代码/本机GPU1身份一致。父授权Euler先证据commit后同SHA GPU1现场guard启动100；单任务与官方80%为跨训练方案参照，不冒称同模型复现。review待归档原RM logs。
 Darwin六个serial独立review worktrees已删除，active DM执行workspace未动。其使用worktree remove --force未先尝试普通remove，clean tracked/untracked均0但未保存全量ignored清单；不能证明任意未记录ignored文件均无独有内容。已知删除为独占env/cache，durable结果与refs保留。审计归档logs/bridge-pi05-serial-final-review-20260908/cleanup-audit-20260908.md及SHA，审计ref53aeff41；后续先普通remove，必要force前明确ignored留存清单。
+
+## 13:53 单任务正式启动与新记录器实际smoke
+
+原生单任务正式run swap_blocks_step30000_fa2_formal_20260908T052504Z，本机GPU1 launcher1034095，50参照监控1036176。Euler证据commit7799400在正式启动前固定，文档链31d58db/84e309d/e1480d4/7799400已合原RM f3239d0/e913e5a/4387fdc/e395b12。实体仍在旧训练workspace，原RM实验组软链指向它；正式结束再迁移，禁止提前清理。
+Memobserve中点2/50=4%，对完整历史6%差2pp，triggered=false。
+新recorder a7eaa3a/b179776，OpenPI e7277f0已通过Popper独立CPU review。GPU5实际smoke pi05_rearrange_full_recorder_smoke_20260908T053908Z自然结束，两accepted Fail/Success正常、ON/OFF符合，作者gate PASS，正在独立产物审查。证据归档原RM logs/unified_runtime_reproduction_20260908/同run，SHA核验通过；actual post-run SSH退出探针存在，原始启动SSH客户端transcript未保存。
+Terra max Godel(01a07f8d-2fb2-7292-bed8-14f46c78ba59)独立completed-eval-result-migration-20260908负责仅已完成Pi full/serial/drawer实体迁回原RM两层稳定组，逐文件校验后原叶软链保留旧入口，更新docs。现有运行结果不动。review另核查run-id同时选择profile与命名目录的操作耦合，评估最小分离，暂不改实际运行版本。
