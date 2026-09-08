@@ -33,7 +33,9 @@ Full-state 的 memory 按每个 action frame 评分（17,393 行）；serial-sof
 
 外层 `CUDA_VISIBLE_DEVICES=1`、`PYTHONPATH=<bridge worktree>` 和 `MPLBACKEND=Agg` 只在后续审计中补录，未伪称为 launch-time 环境文件。结果根为：
 
-`/mnt/public/xcj/Projects/robot-bridge/eval_result/bridge-drawer-offline-execution-20260908-wuwen1-gpu1-20260907T234000Z`
+`bridge-drawer-offline-execution-20260908-wuwen1-gpu1-20260907T234000Z` 是上方实际 launch argv 使用的原 bridge 入口；它保留为兼容软链。
+
+归档后的 canonical 结果根为 [`RMBench/eval_result/pi05_drawer_offline_replay_20260908/pi05_drawer_offline_replay_20260907`](../../../RMBench/eval_result/pi05_drawer_offline_replay_20260908/pi05_drawer_offline_replay_20260907)。该组只表示离线回放证据，不属于 nine-simulation 正式 success-rate 组。
 
 checkpoint 全树摘要：full `9c2a6eb51d5e76ed02ad5f04390d3b6dfc751e4b73e82fa427c4d438c0652906`；serial `e961bf623eb527a91b3609763edcab620aea1203da7d7e813e489a17d91fe6a5`。RMBench launch commit 为 `fd533233e4003d43dfe4506cba760e5fa23cddf9`；bridge/OpenPI lock SHA-256 分别为 `d0b8ab334df0387d2d53dcf7c6acc29a48252b733b0d6c187e46e19136180b58`、`5e3a9a0a12d9a6048afea5591f4520c98585499cbd4a8343dcabfe2aaed94e3d`。
 
@@ -46,4 +48,4 @@ checkpoint 全树摘要：full `9c2a6eb51d5e76ed02ad5f04390d3b6dfc751e4b73e82fa4
 - `offline_replay_validation.json`：10 个 NPZ 的独立重算和 full/serial 对齐规则。
 - `symlink_target_audit.json`：11 个软链和 stdout 持久性检查。
 
-这些 JSON 及每集的 config、metrics、NPZ、JPG 都在上述结果根；不把任何源代码快照写入 metadata。
+这些 JSON 及每集的 config、metrics、NPZ、JPG 都在上述 RMBench canonical 结果根；不把任何源代码快照写入 metadata。

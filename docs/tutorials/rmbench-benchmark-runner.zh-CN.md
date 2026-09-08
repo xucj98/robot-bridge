@@ -44,13 +44,13 @@ terminal后等待scheduler末帧update及正常退出，非零/超时才停止�
 
 第50与100集对完整历史 baseline 作主比较，绝对差严格大于10个百分点才记录触发，使用整数
 交叉乘法避免浮点边界。first50 仅辅助，不 OR 主触发。Mem0 不完整 baseline 明确标注。
-触发不会修改 seed/模型/配置或混跑。drawer 实际执行由独立 offline 入口负责。
+触发不会修改 seed/模型/配置或混跑。drawer 实际执行由独立 offline 入口负责；其结果归档与格式由 RMBench 持有，bridge 只保留兼容入口。
 
 ### 2026-09-08 Pi05 full-key-state 正式复现
 
 `pi05_rearrange_full` 完成 100 个 accepted rollout，结果为 92/100（92%），`_result.txt`
 完成时间为 10:03:53。产物位于
-[`eval_result/bridge-pi05-smoke-execution-20260908-pi05-full-formal-f1_formal/pi05_rearrange_full`](../../eval_result/bridge-pi05-smoke-execution-20260908-pi05-full-formal-f1_formal/pi05_rearrange_full)。
+[`RMBench/eval_result/unified_runtime_reproduction_20260908/pi05_rearrange_full_formal_20260908`](../../../RMBench/eval_result/unified_runtime_reproduction_20260908/pi05_rearrange_full_formal_20260908)。原 bridge 结果叶保留为指向该实体的兼容软链。
 
 | gate | 本次 | 历史 complete baseline | 差异 | 判定 |
 | --- | ---: | ---: | ---: | --- |
@@ -65,7 +65,7 @@ checkpoint、任务配置与门限，但 92/100 与历史 93/100 不能宣称位
 
 `pi05_rearrange_serial` 完成 100 个 accepted rollout，34/100（34%），`_result.txt` 时间为
 12:16:29；产物位于
-[`eval_result/bridge-remaining-evals-20260908-pi05-serial-f2-083400_formal/pi05_rearrange_serial`](../../eval_result/bridge-remaining-evals-20260908-pi05-serial-f2-083400_formal/pi05_rearrange_serial)。
+[`RMBench/eval_result/unified_runtime_reproduction_20260908/pi05_rearrange_serial_formal_20260908`](../../../RMBench/eval_result/unified_runtime_reproduction_20260908/pi05_rearrange_serial_formal_20260908)。原 bridge 结果叶保留为指向该实体的兼容软链。
 
 | gate | 本次 | 历史 complete baseline | 差异 | 判定 |
 | --- | ---: | ---: | ---: | --- |
