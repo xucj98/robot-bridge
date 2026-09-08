@@ -67,7 +67,7 @@ from pathlib import Path
 
 class Recorder:
     def __init__(self, context):
-        self.run_dir = Path(__file__).parent / "recorded" / context["experiment_group"] / context["run_id"]
+        self.run_dir = Path(__file__).parent / "recorded" / context["experiment_group"] / context.get("result_run", context["run_id"])
         self.run_dir.mkdir(parents=True)
         self.events, self.context, self.finished = [], dict(context), None
 
@@ -152,11 +152,24 @@ def test_smoke_keeps_reset_scheduler_and_video_lifecycle(tmp_path: Path):
     run_dir = runner.run()
 
     assert run_dir.parts[-2:] == ("unified_runtime_reproduction_20260908", "fake-run")
+    assert "result_run" not in runner.result_recorder.context
     assert [(item["seed"], item["video"]["enabled"]) for item in robot.reset_requests] == [(100000, True), (100001, False)]
     assert all(item["config"]["overrides"]["test_num"] == 100 for item in robot.reset_requests)
     assert robot.closed and runner.result_recorder.finished["status"] == "completed"
     assert [kind for kind, _ in runner.result_recorder.events].count("process") == 4
     assert [kind for kind, _ in runner.result_recorder.events].count("episode") == 2
+
+
+def test_result_run_is_delegated_without_changing_manifest_selection(tmp_path: Path):
+    manifest, root, _ = _prepared_manifest(tmp_path)
+    runner = _runner(tmp_path, manifest, root, _Robot(), mode="smoke", result_run="opaque-smoke",
+                     bridge_root=_git_root(tmp_path / "bridge"))
+
+    run_dir = runner.run()
+
+    assert runner.run_id == "fake-run"
+    assert runner.result_recorder.context["result_run"] == "opaque-smoke"
+    assert run_dir.parts[-2:] == ("unified_runtime_reproduction_20260908", "opaque-smoke")
 
 
 def test_rejected_seed_retries_and_retains_accepted_reset_failure(tmp_path: Path):

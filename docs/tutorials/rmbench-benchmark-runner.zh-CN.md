@@ -15,6 +15,7 @@ controller 实际 reset 响应，入口读取顶层 `instruction`，写入 simul
 ```bash
 .venv/bin/python scripts/launch/rmbench_benchmark.py \
   --manifest "$MANIFEST" --run-id dm05_swap_blocks_history \
+  --result-run dm05_swap_blocks_history_smoke_20260908T000000Z \
   --experiment-group unified_runtime_reproduction_20260908 \
   --result-recorder "$RMBENCH_ROOT/script/eval_diagnostics.py" --mode smoke \
   --source-root "RMBench=$RMBENCH_ROOT" --source-root "OpenDM=$OPENDM_ROOT" \
@@ -33,6 +34,9 @@ RMBench recorder 在原仓库写入 `eval_result/<experiment_group>/<run>`，非
 它保留原 `_result.txt`、eval log、诊断、视频、config、command 与 metadata 继承；记录 source
 commit/hash，不复制代码快照。`experiment_group` 按稳定实验目的命名，model、history、smoke
 和正式 run 归在同组，时间戳只用于 run 名。
+
+`--run-id` 只选择 manifest 中的 canonical run。可选 `--result-run` 是原样交给 recorder 的
+结果 leaf 标签；未提供时由 recorder 使用其默认命名。bridge 不生成结果路径或时间格式。
 
 smoke 固定两个 accepted rollout，视频分别 ON/OFF。`usr_args.test_num=2`，
 profile 的100保留为输入审计值。只要求任务正常完成、产物有效，不要求模型两次成功。reset.overrides.test_num固定沿profile100供instruction生成。

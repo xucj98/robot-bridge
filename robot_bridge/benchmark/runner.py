@@ -246,6 +246,7 @@ class _Supervisor:
 class BenchmarkRunner:
     def __init__(self, *, manifest_path: str | Path, run_id: str, experiment_group: str,
                  result_recorder: str | Path, robot_url: str, policy_url: str, scheduler_command: str, mode: str,
+                 result_run: str | None = None,
                  robot_command: str | None = None, policy_command: str | None = None,
                  source_roots: Mapping[str, str | Path] | None = None, gpu: str | None = None,
                  scheduler_config: str | Path | None = None,
@@ -256,6 +257,7 @@ class BenchmarkRunner:
         if mode not in {"smoke", "formal"} or episode_timeout <= 0 or poll_interval <= 0 or startup_timeout <= 0 or not math.isfinite(startup_timeout):
             raise ValueError("invalid benchmark mode or timeout")
         self.manifest_path, self.run_id, self.experiment_group = Path(manifest_path).resolve(), run_id, experiment_group
+        self.result_run = result_run
         self.robot_url, self.policy_url = robot_url, policy_url
         self.recorder_module = _load_result_recorder(result_recorder)
         self.scheduler_command, self.mode = scheduler_command, mode
@@ -596,6 +598,8 @@ class BenchmarkRunner:
             "metadata_sources": sources,
             "source_resolver": self._source,
         }
+        if self.result_run is not None:
+            context["result_run"] = self.result_run
         if smoke:
             context["smoke_verification"] = smoke
         for label, candidates in sources:
@@ -706,6 +710,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run one audited RMBench simulation through robot-bridge")
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--run-id")
+    parser.add_argument("--result-run", help="Opaque result label delegated to the selected recorder")
     parser.add_argument("--drawer-model")
     parser.add_argument("--experiment-group")
     parser.add_argument("--result-recorder", help="RMBench recorder Python file")
@@ -727,7 +732,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest_path = Path(args.manifest).resolve()
         manifest = _load_manifest(manifest_path)
         if args.drawer_model:
-            if any((args.run_id, args.experiment_group, args.result_recorder, args.scheduler_config)):
+            if any((args.run_id, args.result_run, args.experiment_group, args.result_recorder, args.scheduler_config)):
                 raise InputNotReady("--drawer-model only prints the fixed replay plan")
             print(json.dumps(drawer_replay_plan(manifest, args.drawer_model, args.mode == "formal"), ensure_ascii=False, indent=2))
             return 0
@@ -735,6 +740,7 @@ def main(argv: list[str] | None = None) -> int:
         if missing:
             raise InputNotReady("missing required simulation arguments: " + ", ".join(missing))
         print(BenchmarkRunner(manifest_path=manifest_path, run_id=args.run_id, experiment_group=args.experiment_group,
+              result_run=args.result_run,
               result_recorder=args.result_recorder,
               robot_url=args.robot_url, policy_url=args.policy_url, scheduler_command="", mode=args.mode,
               scheduler_config=args.scheduler_config,
