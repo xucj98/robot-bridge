@@ -286,3 +286,7 @@ McClintock swapblocks GPU4s2独立PASS02:54:01UTC：seed100001正常Fail1000step
 
 用户明确：修改Mem0代码阻止新训练混用既有目录；当前训练结束后手工改成batch48权威metadata，不写额外历史兼容代码，作为正常batch48结果。父选默认已有目录failfast，不加overwrite/resume框架。Terra max Kepler(01a07efe-f0e9-7690-af4a-4863a7efcef3)独立mem0-training-run-dir-guard-20260908最小实现，考虑DDP创建/传播失败、防止同名checkpoint覆盖，预算生产20–50行至多约80行，后独立review；不改活train树。Euler已指示撤回历史迁移特判，eval只正常复制权威metadata，保留两P1通用修复。
 PiFull六worktrees及两个workspace已完成精确cleanup，持久result/log/source refs完整。swapblocks最后formal10:56:29启动wrapper3030074/runner3037218，GPU4ports19440，batch bridge-mem0-remaining-execution-20260908-swapblocks-gpu4-formal100-19440-0908_formal，全部九profiles均进入过formal。
+
+## 用户新增：仿真器负责结果、RMBench两层归组
+
+用户要求本阶段eval_result仍归RMBench，与实验记录一致；目录严格<exp-group>/<run>，当前时间戳batch一个一组实质退化单层。结果格式/持久化应属于仿真器侧，robot-bridge不理解RM格式。Terra max Zeno(01a07f02-8a2a-7b20-847e-bbd447b6e380)独立simulator-owned-eval-results-20260908审计并最小重构，先报职责/预算，优先移动现有代码不新框架，不改step/scheduler算法、不碰activeeval实体。运行任务结束后另整理已有结果到稳定实验组并更新链接。Euler原生single预案同步RM两层目录/logs分离。
