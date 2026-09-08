@@ -50,3 +50,4 @@
 | [image-transport-optimization.md](bench/image-transport-optimization.md) | 2026-06 | 图像 resize+JPEG 传输优化（设计沿用至今） |
 | [robot-server-optimization.md](bench/robot-server-optimization.md) | 2026-06 | 单进程时代的 CPU/线程优化（架构已被多进程重构取代） |
 | [x2robot-x1pro-sdk-stream.md](bench/x2robot-x1pro-sdk-stream.md) | 2026-06 | SDK 流式接口特性测量与选型（流并发/缓冲结论仍有效） |
+| [drawer-pi05-offline-replay-20260908.zh-CN.md](bench/drawer-pi05-offline-replay-20260908.zh-CN.md) | 2026-09-08 | 两个 Pi0.5 drawer 模型的 5 episode offline replay 验收 |
