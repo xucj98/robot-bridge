@@ -42,6 +42,7 @@
 | [policy-manager.md](design/policy-manager.md) | as-built | Policy Manager 实现设计：目录布局、后端描述符、训练服务器列表、同步队列、多实例生命周期与显存换算、控制面协议 |
 | [launcher.md](design/launcher.md) | as-built | 主臂机上的常驻启动器：ssh 授权、现场设置热改（写 `~/.robot_bridge_env.sh`）、经 tmux 会话启停主臂/从臂/scheduler |
 | [unified-sim-real-runtime.md](design/unified-sim-real-runtime.md) | 设计提案 | 统一 canonical openpi、RMBench 仿真 controller、sim/real rollout 与组合式 scheduler 的目标架构、迁移计划和验收标准 |
+| [shared-memory-schema-and-scheduler.zh-CN.md](design/shared-memory-schema-and-scheduler.zh-CN.md) | 设计提案（2026-09-09） | 统一 memory 语义、模型表示、反馈时序与多字段 replay/UI；含 wash-cup 数据规则 |
 
 ## bench/ — 实验与优化报告
 
