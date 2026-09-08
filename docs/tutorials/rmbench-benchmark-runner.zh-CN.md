@@ -46,6 +46,21 @@ terminal后等待scheduler末帧update及正常退出，非零/超时才停止�
 交叉乘法避免浮点边界。first50 仅辅助，不 OR 主触发。Mem0 不完整 baseline 明确标注。
 触发不会修改 seed/模型/配置或混跑。drawer 实际执行由独立 offline 入口负责。
 
+### 2026-09-08 Pi05 full-key-state 正式复现
+
+`pi05_rearrange_full` 完成 100 个 accepted rollout，结果为 92/100（92%），`_result.txt`
+完成时间为 10:03:53。产物位于
+[`eval_result/bridge-pi05-smoke-execution-20260908-pi05-full-formal-f1_formal/pi05_rearrange_full`](../../eval_result/bridge-pi05-smoke-execution-20260908-pi05-full-formal-f1_formal/pi05_rearrange_full)。
+
+| gate | 本次 | 历史 complete baseline | 差异 | 判定 |
+| --- | ---: | ---: | ---: | --- |
+| 50 accepted | 46/50 | 93/100 | 1pp | 在 10pp 内 |
+| 100 accepted | 92/100 | 93/100 | 1pp | 在 10pp 内 |
+
+来源为统一 bridge runtime `2a3bc0d`、RMBench `cb884f8` 与独立 OpenPI worktree
+`4d2468f`；`config.yaml` 保留 checkpoint/输入 hash 和继承 metadata。该复现沿用相同
+checkpoint、任务配置与门限，但 92/100 与历史 93/100 不能宣称位级相同。
+
 ## CPU 验证
 
 测试使用真实 RMBench recorder，仅机器人生命周期和视频解码替身，不使用 GPU：
