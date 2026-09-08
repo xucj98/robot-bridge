@@ -276,3 +276,8 @@ Euler单任务FA2预案首稿9eb90ea尚未合入，要求简化<100行中文READ
 用户质疑为何batch48最终仍保存56。父实查两配置checkpoint_dir相同，retry launcher使用实际batch48但未更新根metadata；根train_config为56，run_manifest仍failed_initialization_launch_failure。前述'复制两套并解释优先'方案撤回：checkpoint/eval应只继承实际batch48训练metadata与真实数据转换祖先；失败56仅.worklogs记录，不当作batch48训练祖先。Euler准备训练结束后基于真实retry证据归正权威metadata，明确修复时间不伪造launch-time，当前不修改活训练树。
 Tesla私有eval launcher review另2P1：formal未绑定smoke checkpointSHA、GPUguard只数字格式。已转Euler最小修复并复核，未放行单任务eval。
 PiFull docs原bridge合5a0ef67；原RM主表冲突由作者基于7af489d保留80%合并文件解决，commit aa74f4d。Carver误把本机GPU4作远端cleanup证据已撤回，实际ssh wuwen-1 hostname与PiPIDs absent验证补齐；产物PASS不变。正在迁持久日志后准备cleanup。
+
+## 10:59 Pi serial 50检查及最后formal放行
+
+Piserial50accepted15success=30%，完整历史36%差6pp，first50历史同15/50，midpoint triggered=false；当前55done16success，继续100。
+McClintock swapblocks GPU4s2独立PASS02:54:01UTC：seed100001正常Fail1000steps/1000帧，100002Success609steps/OFFnone；newGPUportsidentity、lineage、clean/gate/reader/ownedcleanup通过。父已授权Lovelace同GPU4/19440–19442formal100，baseline80%（历史first50=38/50），实际启动待STATUS反馈。
