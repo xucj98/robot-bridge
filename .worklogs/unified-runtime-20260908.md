@@ -318,3 +318,10 @@ Darwin六个serial独立review worktrees已删除，active DM执行workspace未�
 Memobserve中点2/50=4%，对完整历史6%差2pp，triggered=false。
 新recorder a7eaa3a/b179776，OpenPI e7277f0已通过Popper独立CPU review。GPU5实际smoke pi05_rearrange_full_recorder_smoke_20260908T053908Z自然结束，两accepted Fail/Success正常、ON/OFF符合，作者gate PASS，正在独立产物审查。证据归档原RM logs/unified_runtime_reproduction_20260908/同run，SHA核验通过；actual post-run SSH退出探针存在，原始启动SSH客户端transcript未保存。
 Terra max Godel(01a07f8d-2fb2-7292-bed8-14f46c78ba59)独立completed-eval-result-migration-20260908负责仅已完成Pi full/serial/drawer实体迁回原RM两层稳定组，逐文件校验后原叶软链保留旧入口，更新docs。现有运行结果不动。review另核查run-id同时选择profile与命名目录的操作耦合，评估最小分离，暂不改实际运行版本。
+
+## 14:06 用户指定主表与实验组组织
+
+用户明确：重构前官方m1mix5个run统一mem0_official_m1mix_sdpa_reproduction组，重构后9个run统一unified_runtime_reproduction_20260908组，原RM eval_result与experiments使用相同组名。后组若与前结果基本一致不进主表新列，组记录保留比较证据。主表现有bridge full92/serial34列将移入后组记录，历史列保持。
+父只读数完整结果：前组observe6/100、rearrange84/100、putback100/100、swapblocks80/100、swapT8/100，主表漏84和100，已交Terra max Hypatia(01a07fa0-c804-78c0-96cc-f4c3137e87be)独立eval-experiment-records-20260908修改主表/前后README。Godel负责迁移实体和链接，drawer独立pi05_drawer_offline_replay_20260908组，不混入后9run；不迁active结果或共享模型实体。
+后组已完成435/900：Pi full100/92、serial100/34；DMhistory22/2、nohistory18/3、Memputback59/59、observe58/2、rearrange38/30、swapT25/3、swapblocks15/13（以上次序done/success）。原生单任务3done3success，不算900。此次按用户查询刷新，下一例行约07:06UTC，中点/结束另查。
+recorder实际smoke独立PASS700帧/8继承hash/旧reader，补最小可选--result-run以分离profile选择与目录命名，原canonical manifest复用；交作者实现后独立复核及新2rollout验证，不重跑100。
