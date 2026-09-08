@@ -294,3 +294,9 @@ PiFull六worktrees及两个workspace已完成精确cleanup，持久result/log/so
 ## 11:18 小时检查
 
 train28590/30000，小时+1470，剩约58m ETA12:15。下次04:18UTC核训练结束/exit0/30k权重，随后按用户手工batch48metadata，无特殊兼容。正式DMhistory12done1success、Memputback31/31、DMnohist7done1success、Piserial67done25success，无runtimeerror记录。
+
+## 12:18 训练完成与Pi serial 100
+
+本机Mem0单任务训练12:17:11+08正常结束，retry exitcode0、stdout Training finished，step30000.pt=15299533548bytes。已授权Euler先确认owned退出和CPUglobalstep30000，再依用户手工整理真实batch48metadata及convert祖先（无迁移compat代码），待独立metareview后分配本机GPU smoke。
+Piserial100done34Success无runtimeerror，历史36%差2pp（50时15/50差6pp），Terra max独立finalreview已安排，主表需保留full92/Mem80。正式DMhistory15done1success、Memputback41/41、DMnohist11done2success。
+Mem0目录保护352793d已由Ptolemy独立新workspace CPU/Gloo验证PASS后合原RM4fdbccf；作者自起CLI ephemeral审查无持久证据未作为parent验收。独立reviewer曾误装旧非活reviewtree环境已如实报告，最终结论仅来自独立新tree；待统一cleanup。
