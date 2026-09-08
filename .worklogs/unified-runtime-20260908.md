@@ -281,3 +281,8 @@ PiFull docs原bridge合5a0ef67；原RM主表冲突由作者基于7af489d保留80
 
 Piserial50accepted15success=30%，完整历史36%差6pp，first50历史同15/50，midpoint triggered=false；当前55done16success，继续100。
 McClintock swapblocks GPU4s2独立PASS02:54:01UTC：seed100001正常Fail1000steps/1000帧，100002Success609steps/OFFnone；newGPUportsidentity、lineage、clean/gate/reader/ownedcleanup通过。父已授权Lovelace同GPU4/19440–19442formal100，baseline80%（历史first50=38/50），实际启动待STATUS反馈。
+
+## 用户授权：Mem0训练目录保护与手工metadata修正
+
+用户明确：修改Mem0代码阻止新训练混用既有目录；当前训练结束后手工改成batch48权威metadata，不写额外历史兼容代码，作为正常batch48结果。父选默认已有目录failfast，不加overwrite/resume框架。Terra max Kepler(01a07efe-f0e9-7690-af4a-4863a7efcef3)独立mem0-training-run-dir-guard-20260908最小实现，考虑DDP创建/传播失败、防止同名checkpoint覆盖，预算生产20–50行至多约80行，后独立review；不改活train树。Euler已指示撤回历史迁移特判，eval只正常复制权威metadata，保留两P1通用修复。
+PiFull六worktrees及两个workspace已完成精确cleanup，持久result/log/source refs完整。swapblocks最后formal10:56:29启动wrapper3030074/runner3037218，GPU4ports19440，batch bridge-mem0-remaining-execution-20260908-swapblocks-gpu4-formal100-19440-0908_formal，全部九profiles均进入过formal。
