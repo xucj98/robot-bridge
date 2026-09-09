@@ -494,7 +494,10 @@ class X1ProController(RobotControllerBase):
             for i in range(len(arms)):
                 ts = base + (i + 1) * self._dt
                 self._action_queue.insert(ts, arms[i])
-                self._action_exec_queue.put((ts, arms[i], epoch))
+                # Only accepted execute commands require a final endpoint
+                # send. UDP teleop and retained cut anchors keep their
+                # existing interpolation-only behavior.
+                self._action_exec_queue.put((ts, arms[i], epoch, True))
                 timestamps.append(ts)
             self._execution_progress.enqueue(timestamps)
 
@@ -559,7 +562,7 @@ class X1ProController(RobotControllerBase):
             exec_ts = self._delay_estimator.convert(master_ts, slave_recv_ts)
             action = np.asarray(action, dtype=np.float32)
             self._action_queue.insert(exec_ts, action)
-            self._action_exec_queue.put((exec_ts, action, self._execution_epoch))
+            self._action_exec_queue.put((exec_ts, action, self._execution_epoch, False))
 
     def on_udp(self, msg: dict, addr: tuple):
         """Handle a decoded UDP message from the server's UDP listener."""

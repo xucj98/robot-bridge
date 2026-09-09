@@ -11,6 +11,7 @@ import pytest
 from robot_bridge.scheduler.openpi import OpenPiScheduler
 from robot_bridge.scheduler.openpi_offline import OpenPiOfflineScheduler
 from robot_bridge.scheduler.openpi_simulation import OpenPiSimulationScheduler
+from robot_bridge.scheduler.openpi_takeover import OpenPiTakeoverScheduler
 
 
 def _memory_config(
@@ -143,6 +144,9 @@ def _scheduler_clients(monkeypatch: pytest.MonkeyPatch, policy_metadata: dict[st
         return policy if url == "ws://policy" else robot
 
     monkeypatch.setattr("robot_bridge.scheduler.base.WebSocketClient", factory)
+    # Takeover imports the same concrete client for its master connection.
+    # Keep this unit test entirely in-process for all three scheduler types.
+    monkeypatch.setattr("robot_bridge.scheduler.openpi_takeover.WebSocketClient", factory)
     return policy, robot
 
 
@@ -228,6 +232,134 @@ def test_live_and_offline_memory_v1_use_completion_evidence(
     assert trace["planned_k"] == trace["actual_k"] == 15
     assert update["model_index"] == 14
     assert update["row_number"] == 15
+
+
+def _tagged_actions(*, horizon: int, robot_dim: int) -> np.ndarray:
+    return np.repeat(np.arange(horizon, dtype=np.float32)[:, None], robot_dim, axis=1)
+
+
+def _make_memory_scheduler(
+    monkeypatch: pytest.MonkeyPatch,
+    scheduler_type: type[OpenPiScheduler | OpenPiOfflineScheduler | OpenPiTakeoverScheduler],
+    *,
+    completion: str,
+):
+    metadata = _policy_metadata(completion=completion)
+    _scheduler_clients(monkeypatch, metadata)
+    if scheduler_type is OpenPiOfflineScheduler:
+        return scheduler_type(
+            "ws://policy",
+            "ws://robot",
+            latency_step=2,
+            move_steps=2,
+            master_source="dataset",
+            phase_source="dataset",
+        )
+    if scheduler_type is OpenPiTakeoverScheduler:
+        scheduler = scheduler_type(
+            "ws://policy",
+            "ws://robot",
+            "ws://master",
+            latency_step=2,
+            move_steps=2,
+            control_hz=10.0,
+            debug_iterations=1,
+        )
+    else:
+        scheduler = scheduler_type(
+            "ws://policy",
+            "ws://robot",
+            latency_step=2,
+            move_steps=2,
+            control_hz=10.0,
+            debug_iterations=1,
+        )
+    scheduler._single_step = False
+    return scheduler
+
+
+@pytest.mark.parametrize(
+    "scheduler_type",
+    [OpenPiScheduler, OpenPiOfflineScheduler, OpenPiTakeoverScheduler],
+)
+def test_synchronous_memory_drain_executes_row_zero(
+    monkeypatch: pytest.MonkeyPatch,
+    scheduler_type: type[OpenPiScheduler | OpenPiOfflineScheduler | OpenPiTakeoverScheduler],
+) -> None:
+    """A drain has no overlap, so input future rows and action slicing are zero-latency."""
+
+    scheduler = _make_memory_scheduler(monkeypatch, scheduler_type, completion="synchronous_rows")
+    assert scheduler._memory_context is not None
+    first_obs = _robot_obs(completed=0, queued=0)
+    scheduler.build_obs_request()
+    scheduler.build_policy_obs(first_obs)
+    first_actions = _tagged_actions(horizon=20, robot_dim=28)
+    request = scheduler.build_act_request(
+        {
+            "actions": first_actions,
+            "memory_prediction_ids": _prediction_ids(scheduler._memory_context, horizon=20),
+        },
+        first_obs,
+    )
+    scheduler.after_execute(request)
+
+    drain_request = scheduler.build_obs_request()
+    assert drain_request["wait_condition"] == {"action_queue_remaining": 0}
+    assert scheduler._iter_latency == 0
+    if scheduler_type is OpenPiOfflineScheduler:
+        assert scheduler._iter_master_future_count == 0
+    else:
+        assert scheduler._iter_future == 0
+
+    second_obs = _robot_obs(completed=15, queued=0)
+    scheduler.build_policy_obs(second_obs)
+    second_actions = _tagged_actions(horizon=20, robot_dim=28)
+    second_request = scheduler.build_act_request(
+        {
+            "actions": second_actions,
+            "memory_prediction_ids": _prediction_ids(scheduler._memory_context, horizon=20),
+        },
+        second_obs,
+    )
+    np.testing.assert_array_equal(second_request["actions"]["arms"][:, 0], np.arange(15, dtype=np.float32))
+
+
+@pytest.mark.parametrize("scheduler_type", [OpenPiScheduler, OpenPiOfflineScheduler])
+def test_non_synchronous_memory_keeps_configured_pipeline_latency(
+    monkeypatch: pytest.MonkeyPatch,
+    scheduler_type: type[OpenPiScheduler | OpenPiOfflineScheduler],
+) -> None:
+    scheduler = _make_memory_scheduler(monkeypatch, scheduler_type, completion="wait_condition")
+    assert scheduler._memory_context is not None
+    first_obs = _robot_obs(completed=0, queued=0)
+    scheduler.build_obs_request()
+    scheduler.build_policy_obs(first_obs)
+    first_actions = _tagged_actions(horizon=20, robot_dim=28)
+    request = scheduler.build_act_request(
+        {
+            "actions": first_actions,
+            "memory_prediction_ids": _prediction_ids(scheduler._memory_context, horizon=20),
+        },
+        first_obs,
+    )
+    scheduler.after_execute(request)
+
+    pipeline_request = scheduler.build_obs_request()
+    assert pipeline_request["wait_condition"] == {"action_queue_remaining": 2}
+    assert scheduler._iter_latency == 2
+    second_obs = _robot_obs(completed=15, queued=2)
+    scheduler.build_policy_obs(second_obs)
+    second_actions = _tagged_actions(horizon=20, robot_dim=28)
+    second_request = scheduler.build_act_request(
+        {
+            "actions": second_actions,
+            "memory_prediction_ids": _prediction_ids(scheduler._memory_context, horizon=20),
+        },
+        second_obs,
+    )
+    np.testing.assert_array_equal(
+        second_request["actions"]["arms"][:, 0], np.arange(2, 17, dtype=np.float32)
+    )
 
 
 def _simulation_obs(*, completed: int, queued: int, logical_step: int) -> dict[str, Any]:

@@ -196,6 +196,16 @@ class MemoryContext:
         return str(self._completion)
 
     @property
+    def waits_for_synchronous_completion(self) -> bool:
+        """Whether the next observation drains an accepted memory chunk.
+
+        A scheduler must use zero-latency geometry for this iteration when it
+        asks the controller to use a zero-row ``wait_condition``.
+        """
+
+        return self._await_observation and self.completion == "synchronous_rows"
+
+    @property
     def requires_execution_progress(self) -> bool:
         return any(update.get("event") in _COMPLETION_EVENTS for update in self._updates.values())
 
@@ -575,7 +585,7 @@ class MemoryContext:
     def apply_wait_condition(self, request: dict[str, Any]) -> None:
         """Make synchronous schemas wait for the accepted chunk before obs."""
 
-        if self._await_observation and self.completion == "synchronous_rows":
+        if self.waits_for_synchronous_completion:
             request["wait_condition"] = {"action_queue_remaining": 0}
 
     def set_value(self, field: str, value: int) -> None:

@@ -244,20 +244,34 @@ class X1Controller(RobotControllerBase):
                 before = self._action_queue.last_at_or_before(now)
                 after = self._action_queue.first_strictly_after(now)
 
-                if before is None or after is None:
-                    # Queue drained (or empty): hold last target.  Once per
-                    # drain event — expected at startup/pauses, a pipeline
-                    # stall (inference not keeping up) when continuous.
+                if before is None:
+                    # Queue empty: hold last target. Once per drain event —
+                    # expected at startup/pauses, a pipeline stall
+                    # (inference not keeping up) when continuous.
                     if last_exec_time is not None:
                         last_exec_time = None
                         logger.warning("Exec loop: action queue drained")
                     continue
 
+                if after is None:
+                    # Interpolation consumes ``before`` while it has a later
+                    # endpoint. At an accepted chunk's end there is no such
+                    # endpoint, but the final command still needs one real
+                    # hand-off before synchronous feedback consumes its row.
+                    # A retained cut anchor is not tracker-pending and stays
+                    # a hold pose, so it cannot make fresh feedback.
+                    if not self._execution_progress.is_pending(before[0]):
+                        if last_exec_time is not None:
+                            last_exec_time = None
+                            logger.warning("Exec loop: action queue drained")
+                        continue
+                    action = before[1]
+                else:
+                    alpha = (now - before[0]) / max(after[0] - before[0], 1e-9)
+                    action = before[1] * (1 - alpha) + after[1] * alpha
+
                 if not self._running_mode_ok:
                     continue
-
-                alpha = (now - before[0]) / max(after[0] - before[0], 1e-9)
-                action = before[1] * (1 - alpha) + after[1] * alpha
 
                 exec_start = time.time()
                 try:

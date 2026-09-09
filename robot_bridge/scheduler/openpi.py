@@ -241,6 +241,7 @@ class OpenPiScheduler(SchedulerBase):
         self._iter_auto_starting = True
         self._iter_latency = self._latency_step
         self._iter_future = min(self._iter_latency, self._state_future_size)
+        self._iter_memory_drain = False
         self._anchor_probe = False
         logger.info(
             "latency_step=%d seq_len=%d interpolate_factor=%d has_phase=%s "
@@ -762,8 +763,12 @@ class OpenPiScheduler(SchedulerBase):
         # it between calls; obs/act of one iteration must agree.  Fresh
         # autonomous start is snapshotted for the same reason: state,
         # interpolation anchor, and action slice must make one decision.
-        self._iter_latency = self._latency_step
         self._iter_auto_starting = self._auto_starting
+        self._iter_memory_drain = (
+            self._memory_context is not None
+            and self._memory_context.waits_for_synchronous_completion
+        )
+        self._iter_latency = 0 if self._iter_memory_drain else self._latency_step
         self._iter_future = min(self._iter_latency, self._state_future_size)
 
         dt = self._state_step / self._policy_hz

@@ -23,7 +23,9 @@ def test_tracker_counts_only_actual_worker_handoffs_at_observation_time_base():
 
     # Scheduling time passing is not an execution event.
     assert tracker.observe(10.0) == {"completed": 0, "queued": 3}
+    assert tracker.is_pending(1.0)
     assert tracker.mark_processed(1.0, 1.5)
+    assert not tracker.is_pending(1.0)
     assert tracker.mark_processed(2.0, 2.5)
     assert not tracker.mark_processed(2.0, 2.6)  # repeated interpolation tick
 
@@ -77,7 +79,6 @@ def test_x1_exec_thread_does_not_complete_a_lone_overdue_proposal():
     controller, sent = _bare_x1_controller()
     scheduled = time.time() - 1.0
     controller._action_queue.insert(scheduled, np.zeros(14, dtype=np.float32))
-    controller._execution_progress.enqueue([scheduled])
 
     thread = threading.Thread(target=controller._exec_loop, daemon=True)
     thread.start()
@@ -86,8 +87,40 @@ def test_x1_exec_thread_does_not_complete_a_lone_overdue_proposal():
     thread.join(timeout=1.0)
 
     assert not thread.is_alive()
-    assert sent == []  # no ``after`` anchor, so the real loop sent nothing
-    assert controller._execution_progress.observe(time.time()) == {"completed": 0, "queued": 1}
+    assert sent == []  # retained/unregistered anchors are hold poses
+    assert controller._execution_progress.observe(time.time()) == {"completed": 0, "queued": 0}
+
+
+@pytest.mark.parametrize(
+    ("command_count", "label"),
+    [(1, "single_row"), (6, "three_rows_factor_two")],
+)
+def test_x1_exec_thread_handoffs_the_final_accepted_command(command_count, label):
+    """Accepted chunks report every real hand-off, including their endpoint."""
+
+    del label  # keeps the parameterized test id descriptive
+    controller, sent = _bare_x1_controller()
+    actions = np.arange(command_count * 14, dtype=np.float32).reshape(command_count, 14)
+    controller.execute({"arms": actions})
+
+    thread = threading.Thread(target=controller._exec_loop, daemon=True)
+    thread.start()
+    try:
+        _wait_for(
+            lambda: controller._execution_progress.observe(time.time())["completed"] == command_count
+        )
+    finally:
+        controller._stop.set()
+        thread.join(timeout=1.0)
+
+    assert not thread.is_alive()
+    assert controller._execution_progress.observe(time.time()) == {
+        "completed": command_count,
+        "queued": 0,
+    }
+    # The final endpoint is sent exactly as the accepted controller command,
+    # rather than being inferred from its scheduled timestamp.
+    np.testing.assert_array_equal(sent[-1], actions[-1])
 
 
 def test_x1_clear_actions_keeps_only_the_real_execution_anchor():
@@ -192,6 +225,14 @@ def _wait_for(predicate, timeout: float = 1.0) -> None:
     assert predicate()
 
 
+def _drain_events(event_queue: queue.Queue, events: list[tuple]) -> None:
+    while True:
+        try:
+            events.append(event_queue.get_nowait())
+        except queue.Empty:
+            return
+
+
 def test_x1pro_worker_does_not_complete_a_lone_overdue_proposal(monkeypatch):
     action_queue, event_queue, stop, thread, actions = _start_fake_x1pro_worker(monkeypatch)
     scheduled = time.time() - 1.0
@@ -204,6 +245,43 @@ def test_x1pro_worker_does_not_complete_a_lone_overdue_proposal(monkeypatch):
         stop.set()
         thread.join(timeout=1.0)
     assert not thread.is_alive()
+
+
+@pytest.mark.parametrize(
+    ("command_count", "label"),
+    [(1, "single_row"), (6, "three_rows_factor_two")],
+)
+def test_x1pro_worker_handoffs_the_final_accepted_command(monkeypatch, command_count, label):
+    """The actual worker emits evidence for the last accepted endpoint once."""
+
+    del label
+    action_queue, event_queue, stop, thread, sent = _start_fake_x1pro_worker(monkeypatch)
+    start = time.time() + 0.03
+    actions = np.arange(command_count * 14, dtype=np.float32).reshape(command_count, 14)
+    timestamps = [start + (index + 1) / 200.0 for index in range(command_count)]
+    for timestamp, action in zip(timestamps, actions, strict=True):
+        action_queue.put((timestamp, action, 7, True))
+
+    events: list[tuple] = []
+
+    def all_commands_handed_off() -> bool:
+        _drain_events(event_queue, events)
+        return {event[0] for event in events} == set(timestamps)
+
+    try:
+        _wait_for(all_commands_handed_off)
+    finally:
+        stop.set()
+        thread.join(timeout=1.0)
+
+    assert not thread.is_alive()
+    tracker = ExecutionProgressTracker()
+    tracker.enqueue(timestamps)
+    for timestamp, handoff_time, _action, _epoch in events:
+        tracker.mark_processed(timestamp, handoff_time)
+    assert tracker.observe(time.time()) == {"completed": command_count, "queued": 0}
+    assert sum(event[0] == timestamps[-1] for event in events) == 1
+    np.testing.assert_array_equal(sent[-1], actions[-1])
 
 
 def test_x1pro_worker_cut_removes_an_overdue_unprocessed_anchor(monkeypatch):

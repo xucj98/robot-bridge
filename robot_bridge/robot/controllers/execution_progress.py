@@ -78,6 +78,18 @@ class ExecutionProgressTracker:
             bisect.insort_right(self._processed_at, handoff)
             return True
 
+    def is_pending(self, timestamp: float) -> bool:
+        """Whether an accepted controller command still needs a hand-off.
+
+        An execution loop uses this only for its final queue endpoint. A
+        retained interpolation anchor was already sent or was never an
+        accepted controller command, so it remains a hold pose rather than
+        generating another transport call.
+        """
+
+        with self._lock:
+            return bool(self._pending.get(float(timestamp), 0))
+
     def observe(self, timestamp: float) -> dict[str, int]:
         """Return a non-mutating progress snapshot at *timestamp*.
 

@@ -216,6 +216,8 @@ class OpenPiOfflineScheduler(SchedulerBase):
         # are known.  The source only decides their values (GT vs
         # pending queue).  latency_step = 0 → no known future.
         self._master_future_count = min(self._latency_step, self._state_future_size)
+        self._iter_latency = self._latency_step
+        self._iter_master_future_count = self._master_future_count
 
         prompts = self._policy_meta.get("prompts") or []
         if self._prompt_config is not None:
@@ -309,13 +311,19 @@ class OpenPiOfflineScheduler(SchedulerBase):
     # Build requests (subclass interface)
     # ------------------------------------------------------------------
     def build_obs_request(self) -> Dict[str, Any]:
+        memory_drain = (
+            self._memory_context is not None
+            and self._memory_context.waits_for_synchronous_completion
+        )
+        self._iter_latency = 0 if memory_drain else self._latency_step
+        self._iter_master_future_count = min(self._iter_latency, self._state_future_size)
         dt = self._state_step / self._policy_hz
         history_ts = [-i * dt for i in range(self._state_history_size, 0, -1)] + [0.0]
 
         req = {
             "cmd": "get_obs",
             "slave_state_ts": history_ts,
-            "master_state_ts": history_ts + [(i + 1) * dt for i in range(self._master_future_count)],
+            "master_state_ts": history_ts + [(i + 1) * dt for i in range(self._iter_master_future_count)],
             "image_ts": [0.0],
         }
         if self._s2m:
@@ -329,7 +337,7 @@ class OpenPiOfflineScheduler(SchedulerBase):
             req["image_format"] = self._image_format
 
         if not self._auto_starting:
-            req["wait_condition"] = {"action_queue_remaining": self._latency_step}
+            req["wait_condition"] = {"action_queue_remaining": self._iter_latency}
 
         if self._memory_context is not None:
             self._memory_context.apply_wait_condition(req)
@@ -379,7 +387,7 @@ class OpenPiOfflineScheduler(SchedulerBase):
 
         # Mask padded (inpainting) master frames
         if master_pad > 0 and self._memory_context is None:
-            state[past_count + self._master_future_count :, -1] = 1.0
+            state[past_count + self._iter_master_future_count :, -1] = 1.0
 
         images = robot_obs["images"]
         if self._image_format is not None and self._image_format.get("encoding") == "jpeg":
@@ -446,7 +454,7 @@ class OpenPiOfflineScheduler(SchedulerBase):
                 )
             feedback["memory_ids"] = predicted.copy()
 
-        start = self._latency_step
+        start = self._iter_latency
         end = start + self._move_steps
         if end > len(actions):
             raise ValueError(

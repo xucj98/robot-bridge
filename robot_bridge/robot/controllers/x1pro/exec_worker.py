@@ -70,9 +70,12 @@ def exec_worker_main(
 
     Args:
         sdk_url: SDK connection URL.
-        action_queue: Queue of ``(ts, action_np, epoch)`` tuples — execute
-            action at wall-clock time ``ts``.  Two-item tuples remain valid
-            for local tools that do not need a cut epoch.
+        action_queue: Queue of ``(ts, action_np, epoch, complete_endpoint)``
+            tuples — execute action at wall-clock time ``ts``. A true
+            ``complete_endpoint`` makes the worker send the final accepted
+            execute command once even without a later interpolation endpoint.
+            Two- and three-item legacy tuples remain valid for local tools
+            and keep interpolation-only endpoint behavior.
         stop_event: Set when the controller is shutting down.
         ready_event: Set when the SDK connection is established.
         control_hz: Tick frequency for sampling + execution.
@@ -113,6 +116,7 @@ def exec_worker_main(
     last_exec_time = None
     interval_window = collections.deque(maxlen=INTERVAL_WINDOW)
     last_sent_action = None
+    last_terminal_command = None
 
     while not stop_event.is_set():
         # 1. Drain queue → buffer (non-blocking)
@@ -124,8 +128,12 @@ def exec_worker_main(
             if len(item) == 2:
                 ts, action = item
                 epoch = 0
-            else:
+                complete_endpoint = False
+            elif len(item) == 3:
                 ts, action, epoch = item
+                complete_endpoint = False
+            else:
+                ts, action, epoch, complete_endpoint = item
             if action is None:
                 # Cut marker (clear_actions): a timestamp-only truncation
                 # leaves an overdue, unprocessed proposal as ``before`` for
@@ -136,10 +144,11 @@ def exec_worker_main(
                 dropped = buffer.count_after(float("-inf"))
                 buffer.clear()
                 if last_sent_action is not None:
-                    buffer.insert(ts, (last_sent_action.copy(), epoch))
+                    buffer.insert(ts, (last_sent_action.copy(), epoch, False))
+                last_terminal_command = None
                 logger.info("Exec worker: cut, dropped %d queued actions", dropped)
                 continue
-            buffer.insert(ts, (action, epoch))
+            buffer.insert(ts, (action, epoch, bool(complete_endpoint)))
 
         # 2. Tick at control_hz
         time.sleep(max(0, next_tick - time.time()))
@@ -151,11 +160,32 @@ def exec_worker_main(
         after = buffer.first_strictly_after(now)
 
         if before is not None and after is not None:
-            before_action, before_epoch = before[1]
-            after_action, _ = after[1]
+            before_action, before_epoch, _ = before[1]
+            after_action, _, _ = after[1]
             alpha = (now - before[0]) / max(after[0] - before[0], 1e-9)
             action = before_action * (1 - alpha) + after_action * alpha
+            terminal_command = None
 
+        elif before is not None:
+            before_action, before_epoch, complete_endpoint = before[1]
+            terminal_command = (before[0], before_epoch)
+            if not complete_endpoint or terminal_command == last_terminal_command:
+                if last_exec_time is not None:
+                    last_exec_time = None
+                    logger.warning("Exec worker: action queue drained")
+                continue
+            # The final accepted command lacks an ``after`` endpoint to
+            # interpolate toward. Send it once and report the same successful
+            # worker hand-off evidence used for earlier rows.
+            action = before_action
+
+        else:
+            if last_exec_time is not None:
+                last_exec_time = None
+                logger.warning("Exec worker: action queue drained")
+            continue
+
+        if before is not None:
             exec_start = time.time()
             try:
                 _do_execute(robot, action)
@@ -171,6 +201,8 @@ def exec_worker_main(
                     execution_event_queue.put(
                         (before[0], time.time(), last_sent_action, before_epoch)
                     )
+                if terminal_command is not None:
+                    last_terminal_command = terminal_command
 
             if last_exec_time is not None:
                 interval_ms = (exec_start - last_exec_time) * 1000
@@ -190,9 +222,5 @@ def exec_worker_main(
                             p95, p95_threshold_ms, len(interval_window),
                         )
             last_exec_time = exec_start
-        
-        elif last_exec_time is not None:
-            last_exec_time = None
-            logger.warning("Exec worker: action queue drained")
 
     logger.info("Exec worker: shutting down")

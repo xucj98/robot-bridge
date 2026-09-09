@@ -11,6 +11,11 @@ checkpoint 的真实输入 transform 负责 full one-hot 或 serial token 编码
 实际执行时刻提交 feedback；它不从动作尾部解码或重编码 padded state。`memory=[]` 不
 要求任一 memory wire field。scheduler 不解析训练配置，也不复制编码或 decoder。
 
+`synchronous_rows` 的已接受 chunk 会让下一次观测排空 controller queue；该轮同时
+采用同步几何：不请求 pipeline future rows，并从模型 row 0 开始执行。其他轮次仍按
+配置的非零 `latency_step` 保持原有流水线。完成证据是 controller 执行线程或 worker
+成功 handoff 的命令，不是手臂已物理到位的声明。
+
 `execution.rows` 是 Memory v1 checkpoint 的固定执行长度；控制面不会提供
 `adjust_move_steps`。action-row 反馈的 index 是 0-based model index，必须小于 H；
 diagnostics 同时记录人读的 1-based row number。`last_executed` 只在真实执行进度
