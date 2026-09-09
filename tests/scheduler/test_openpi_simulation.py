@@ -316,6 +316,36 @@ def test_terminal_observation_does_not_enqueue_actions() -> None:
     assert scheduler.build_act_request({"actions": np.zeros((4, 32), dtype=np.float32)}, terminal_obs) is None
 
 
+def test_terminal_observation_skips_policy_infer_and_records_f0_trace() -> None:
+    from types import SimpleNamespace
+
+    scheduler = _f0_scheduler({"kind": "index", "value": 49})
+    source_obs = _obs(100)
+    scheduler.build_policy_obs(source_obs)
+    request = scheduler.build_act_request({"actions": _f0_actions()}, source_obs)
+    assert request is not None
+    scheduler.after_execute(request)
+
+    policy_requests: list[dict] = []
+
+    def policy_call(request: dict) -> dict:
+        policy_requests.append(request)
+        return {"status": "ok", "actions": _f0_actions()}
+
+    scheduler._policy_reset_pending = False
+    scheduler._policy_client = SimpleNamespace(call=policy_call)
+    scheduler._robot_client = SimpleNamespace(
+        call=lambda request: {"status": "ok", "obs": _obs(110, terminal=True)}
+    )
+
+    assert scheduler.run_iteration() == "skip"
+    assert [request["cmd"] for request in policy_requests if request["cmd"] == "infer"] == []
+
+    trace = scheduler.get_status()["memory_diagnostics"]["traces"][-1]
+    assert trace["actual_k"] == 10
+    assert trace["next_query"] is False
+
+
 def test_reset_request_carries_simulation_contract_fields() -> None:
     class RobotClient:
         def __init__(self) -> None:
