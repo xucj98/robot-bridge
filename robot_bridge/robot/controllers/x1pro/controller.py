@@ -43,6 +43,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from robot_bridge.robot.controllers.base import RobotControllerBase
+from robot_bridge.robot.controllers.execution_progress import ExecutionProgressTracker
 
 from .buffers import TimestampedBuffer
 from .delay_estimator import DelayEstimator
@@ -110,6 +111,7 @@ class X1ProController(RobotControllerBase):
 
         # Action queue (timestamped, for master_state query)
         self._action_queue = TimestampedBuffer(action_buf_size)
+        self._execution_progress = ExecutionProgressTracker()
         self._dt = 1.0 / self.control_hz
 
         # Delay estimator for UDP teleop (converts master_ts → slave_ts)
@@ -262,6 +264,18 @@ class X1ProController(RobotControllerBase):
             }
         return super().handle_configure(request)
 
+    def get_metadata(self) -> Dict[str, Any]:
+        return {
+            "capabilities": {
+                "execution_progress": {
+                    "observation": "execution_progress",
+                    "completed": "completed",
+                    "queued": "queued",
+                    "unit": "control_commands",
+                },
+            },
+        }
+
     def get_obs(self, slave_state_ts: Optional[List[float]] = None,
                 master_state_ts: Optional[List[float]] = None,
                 image_ts: Optional[List[float]] = None,
@@ -342,7 +356,9 @@ class X1ProController(RobotControllerBase):
         else:
             logger.debug("OBS LAG: %.1fms (slowest=%s)", lag_ms, slowest)
 
-        result = {}
+        result = {
+            "execution_progress": self._execution_progress.observe(latest_ts),
+        }
 
         # Query slave state
         if slave_state_ts is not None:
@@ -432,10 +448,13 @@ class X1ProController(RobotControllerBase):
         else:
             base = now
 
+        timestamps = []
         for i in range(len(arms)):
             ts = base + (i + 1) * self._dt
             self._action_queue.insert(ts, arms[i])
             self._action_exec_queue.put((ts, arms[i]))
+            timestamps.append(ts)
+        self._execution_progress.enqueue(timestamps)
 
         if blocking:
             while not self._stop_event.is_set():
@@ -467,6 +486,7 @@ class X1ProController(RobotControllerBase):
         """
         cut = time.time()
         dropped = self._action_queue.drop_after(cut)
+        self._execution_progress.drop_after(cut)
         self._action_exec_queue.put((cut, None))
         logger.info("clear_actions: dropped %d queued actions", dropped)
         return dropped
@@ -755,6 +775,7 @@ class X1ProController(RobotControllerBase):
         # (commanded zero pose + gripper open/close ramp) would be
         # served as an out-of-distribution master context.
         self._action_queue.clear()
+        self._execution_progress.clear_pending()
         logger.info("Homing done, action queue cleared")
 
     def shutdown(self):

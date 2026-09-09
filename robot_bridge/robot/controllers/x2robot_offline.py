@@ -360,6 +360,18 @@ class X2RobotOfflineController(RobotControllerBase):
         logger.info("Configured: %s", applied)
         return {"status": "ok", "applied": applied}
 
+    def get_metadata(self) -> Dict[str, Any]:
+        return {
+            "capabilities": {
+                "execution_progress": {
+                    "observation": "execution_progress",
+                    "completed": "completed",
+                    "queued": "queued",
+                    "unit": "policy_rows",
+                },
+            },
+        }
+
     def _ensure_initialized(self):
         if self._initialized:
             return
@@ -705,7 +717,12 @@ class X2RobotOfflineController(RobotControllerBase):
             self._load_episode(self._ep_idx)
             self._ep_init = True
 
-        result: Dict[str, Any] = {}
+        result: Dict[str, Any] = {
+            "execution_progress": {
+                "completed": int(self._current_frame),
+                "queued": len(self._queue),
+            },
+        }
 
         if slave_state_ts is not None:
             result["slave_state"] = np.stack([

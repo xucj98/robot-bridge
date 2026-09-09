@@ -89,6 +89,11 @@ class RMBenchSimWorker:
                     for name in CAMERA_NAMES
                 },
                 "logical_step": {"dtype": "int", "source": "take_action_cnt"},
+                "execution_progress": {
+                    "completed": {"dtype": "int", "source": "take_action_cnt"},
+                    "queued": {"dtype": "int", "source": "action queue"},
+                    "unit": "policy_rows",
+                },
                 "episode_status": {"source": "RMBench task status"},
                 "episode_done": {"dtype": "bool", "source": "episode_status.terminal"},
             },
@@ -98,6 +103,12 @@ class RMBenchSimWorker:
             "capabilities": {
                 "commands": ["reset", "get_obs", "execute", "clear_actions", "get_episode_status", "is_idle"],
                 "wait_condition": {"action_queue_remaining": "logical action count"},
+                "execution_progress": {
+                    "observation": "execution_progress",
+                    "completed": "completed",
+                    "queued": "queued",
+                    "unit": "policy_rows",
+                },
                 "reset": {"seed_preflight": True, "video_output_path": True},
             },
         }
@@ -194,6 +205,10 @@ class RMBenchSimWorker:
             result = {
                 "qpos": self._extract_qpos(raw_obs),
                 "logical_step": self._logical_step(),
+                "execution_progress": {
+                    "completed": self._logical_step(),
+                    "queued": len(self._queue),
+                },
                 "episode_status": status,
                 "episode_done": status["terminal"],
                 "episode_info": self._episode_info,

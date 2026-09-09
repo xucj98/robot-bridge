@@ -49,6 +49,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from robot_bridge.robot.controllers.base import RobotControllerBase
+from robot_bridge.robot.controllers.execution_progress import ExecutionProgressTracker
 from robot_bridge.robot.controllers.x1pro.buffers import TimestampedBuffer
 
 logger = logging.getLogger(__name__)
@@ -93,6 +94,7 @@ class X1Controller(RobotControllerBase):
         # wall time, and get_obs(master_state_ts) queries its history.
         # (x1pro needed two copies only because of its process split.)
         self._action_queue = TimestampedBuffer(action_buf_size)
+        self._execution_progress = ExecutionProgressTracker()
 
         # --- ROS ---
         import rospy
@@ -301,6 +303,18 @@ class X1Controller(RobotControllerBase):
             }
         return super().handle_configure(request)
 
+    def get_metadata(self) -> Dict[str, Any]:
+        return {
+            "capabilities": {
+                "execution_progress": {
+                    "observation": "execution_progress",
+                    "completed": "completed",
+                    "queued": "queued",
+                    "unit": "control_commands",
+                },
+            },
+        }
+
     def get_obs(self, slave_state_ts: Optional[List[float]] = None,
                 master_state_ts: Optional[List[float]] = None,
                 image_ts: Optional[List[float]] = None,
@@ -349,7 +363,9 @@ class X1Controller(RobotControllerBase):
         else:
             logger.debug("OBS LAG: %.1fms (slowest=%s)", lag_ms, slowest)
 
-        result = {}
+        result = {
+            "execution_progress": self._execution_progress.observe(latest_ts),
+        }
 
         if slave_state_ts is not None:
             slave_states = []
@@ -407,8 +423,12 @@ class X1Controller(RobotControllerBase):
         last = self._action_queue.latest()
         base = max(now, last[0]) if last is not None else now
 
+        timestamps = []
         for i in range(len(arms)):
-            self._action_queue.insert(base + (i + 1) * self._dt, arms[i])
+            timestamp = base + (i + 1) * self._dt
+            self._action_queue.insert(timestamp, arms[i])
+            timestamps.append(timestamp)
+        self._execution_progress.enqueue(timestamps)
 
         if blocking:
             while not self._stop.is_set():
@@ -427,7 +447,9 @@ class X1Controller(RobotControllerBase):
         needed).  Executed history stays: it is the ``master_state``
         the policy is fed, and the exec thread's interpolation anchor.
         """
-        dropped = self._action_queue.drop_after(time.time())
+        cut = time.time()
+        dropped = self._action_queue.drop_after(cut)
+        self._execution_progress.drop_after(cut)
         logger.info("clear_actions: dropped %d queued actions", dropped)
         return dropped
 
@@ -511,6 +533,7 @@ class X1Controller(RobotControllerBase):
         # queries fall back to the measured slave pose (same rationale
         # as x1pro).
         self._action_queue.clear()
+        self._execution_progress.clear_pending()
         logger.info("Homing done, action queue cleared")
 
     def shutdown(self):

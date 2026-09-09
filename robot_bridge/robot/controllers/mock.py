@@ -56,6 +56,7 @@ class MockRobotController(RobotControllerBase):
             "arms": {"__type__": "np.ndarray", "shape": [75, 14], "dtype": "float32"},
         })
         self._executed_actions: List[Dict[str, np.ndarray]] = []
+        self._execution_completed = 0
         logger.info("MockRobotController initialised (obs_keys=%s)", list(self._obs_schema.keys()))
 
     def get_obs(
@@ -88,7 +89,12 @@ class MockRobotController(RobotControllerBase):
             corresponding ``*_ts`` parameter was provided.  Empty dict
             if all are None.
         """
-        result: Dict[str, Any] = {}
+        result: Dict[str, Any] = {
+            "execution_progress": {
+                "completed": self._execution_completed,
+                "queued": 0,
+            },
+        }
 
         if slave_state_ts is not None:
             n = len(slave_state_ts)
@@ -129,6 +135,19 @@ class MockRobotController(RobotControllerBase):
         self._executed_actions.append(
             {k: v.copy() for k, v in actions.items()}
         )
+        self._execution_completed += len(actions["arms"])
+
+    def get_metadata(self) -> Dict[str, Any]:
+        return {
+            "capabilities": {
+                "execution_progress": {
+                    "observation": "execution_progress",
+                    "completed": "completed",
+                    "queued": "queued",
+                    "unit": "policy_rows",
+                },
+            },
+        }
 
     def is_idle(self) -> bool:
         """Always True — mock executes instantly."""
