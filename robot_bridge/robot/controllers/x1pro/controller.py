@@ -112,6 +112,12 @@ class X1ProController(RobotControllerBase):
         # Action queue (timestamped, for master_state query)
         self._action_queue = TimestampedBuffer(action_buf_size)
         self._execution_progress = ExecutionProgressTracker()
+        # Serialise producer/cut updates with worker-result draining.  The
+        # epoch makes an in-flight pre-cut worker event harmless when it
+        # reaches the parent after takeover/reset.
+        self._action_execution_lock = threading.Lock()
+        self._execution_epoch = 0
+        self._last_executed_action: Optional[np.ndarray] = None
         self._dt = 1.0 / self.control_hz
 
         # Delay estimator for UDP teleop (converts master_ts → slave_ts)
@@ -125,6 +131,7 @@ class X1ProController(RobotControllerBase):
         self._mp_ctx = ctx
         self._stream_data_queue: mp.Queue = ctx.Queue()
         self._action_exec_queue: mp.Queue = ctx.Queue()
+        self._execution_event_queue: mp.Queue = ctx.Queue()
         self._stop_event: mp.Event = ctx.Event()
         self._stream_ready: mp.Event = ctx.Event()
         self._exec_ready: mp.Event = ctx.Event()
@@ -143,7 +150,14 @@ class X1ProController(RobotControllerBase):
         from .exec_worker import exec_worker_main
         self._exec_proc = ctx.Process(
             target=exec_worker_main,
-            args=(sdk_url, self._action_exec_queue, self._stop_event, self._exec_ready, self.control_hz),
+            args=(
+                sdk_url,
+                self._action_exec_queue,
+                self._stop_event,
+                self._exec_ready,
+                self.control_hz,
+                self._execution_event_queue,
+            ),
             name="exec_worker",
             daemon=True,
         )
@@ -264,6 +278,27 @@ class X1ProController(RobotControllerBase):
             }
         return super().handle_configure(request)
 
+    def _drain_execution_events_locked(self) -> None:
+        """Apply worker hand-off evidence while holding the action lock.
+
+        The child reports every successful interpolation send.  A registered
+        controller command is consumed only once by ``mark_processed``; later
+        sends in that same interpolation interval merely refresh the real
+        action anchor.  Events from an old cut epoch are intentionally ignored
+        so an in-flight pre-takeover proposal cannot become new feedback or a
+        post-cut parent anchor.
+        """
+
+        while True:
+            try:
+                command_ts, handoff_ts, action, epoch = self._execution_event_queue.get_nowait()
+            except _queue.Empty:
+                return
+            if epoch != self._execution_epoch:
+                continue
+            self._execution_progress.mark_processed(command_ts, handoff_ts)
+            self._last_executed_action = np.array(action, dtype=np.float32, copy=True)
+
     def get_metadata(self) -> Dict[str, Any]:
         return {
             "capabilities": {
@@ -356,9 +391,14 @@ class X1ProController(RobotControllerBase):
         else:
             logger.debug("OBS LAG: %.1fms (slowest=%s)", lag_ms, slowest)
 
-        result = {
-            "execution_progress": self._execution_progress.observe(latest_ts),
-        }
+        # Bind progress to this exact returned observation time base.  A
+        # no-image control/UI query may drain newer worker events, but the
+        # tracker snapshot below still leaves those events queued for an older
+        # camera-aligned observation.
+        with self._action_execution_lock:
+            self._drain_execution_events_locked()
+            execution_progress = self._execution_progress.observe(latest_ts)
+        result = {"execution_progress": execution_progress}
 
         # Query slave state
         if slave_state_ts is not None:
@@ -441,20 +481,22 @@ class X1ProController(RobotControllerBase):
         """
         arms = np.asarray(actions["arms"], dtype=np.float32)
 
-        now = time.time()
-        last = self._action_queue.latest()
-        if last is not None:
-            base = max(now, last[0])
-        else:
-            base = now
+        with self._action_execution_lock:
+            now = time.time()
+            last = self._action_queue.latest()
+            if last is not None:
+                base = max(now, last[0])
+            else:
+                base = now
 
-        timestamps = []
-        for i in range(len(arms)):
-            ts = base + (i + 1) * self._dt
-            self._action_queue.insert(ts, arms[i])
-            self._action_exec_queue.put((ts, arms[i]))
-            timestamps.append(ts)
-        self._execution_progress.enqueue(timestamps)
+            epoch = self._execution_epoch
+            timestamps = []
+            for i in range(len(arms)):
+                ts = base + (i + 1) * self._dt
+                self._action_queue.insert(ts, arms[i])
+                self._action_exec_queue.put((ts, arms[i], epoch))
+                timestamps.append(ts)
+            self._execution_progress.enqueue(timestamps)
 
         if blocking:
             while not self._stop_event.is_set():
@@ -478,16 +520,22 @@ class X1ProController(RobotControllerBase):
         enqueued before the cut are dropped even if the worker has not
         drained them yet.
 
-        Only the future is dropped.  The executed history stays — it is
-        what ``get_obs(master_state_ts)`` serves the policy — and it
-        keeps the worker's interpolation anchor, so the next action
-        (e.g. the first teleop packet) is approached from the pose the
-        arm was actually commanded to, not jumped to.
+        All unprocessed proposals are dropped, including entries whose
+        scheduled timestamp is already in the past but which the worker has
+        not handled.  The only surviving anchor is the action the worker most
+        recently sent; it lets the next teleop/autonomous segment attach to
+        the real command rather than an old model proposal.
         """
-        cut = time.time()
-        dropped = self._action_queue.drop_after(cut)
-        self._execution_progress.drop_after(cut)
-        self._action_exec_queue.put((cut, None))
+        with self._action_execution_lock:
+            self._drain_execution_events_locked()
+            cut = time.time()
+            self._execution_epoch += 1
+            dropped = self._execution_progress.clear_pending()
+            anchor = self._last_executed_action
+            self._action_queue.clear()
+            if anchor is not None:
+                self._action_queue.insert(cut, anchor)
+            self._action_exec_queue.put((cut, None, self._execution_epoch))
         logger.info("clear_actions: dropped %d queued actions", dropped)
         return dropped
 
@@ -506,11 +554,12 @@ class X1ProController(RobotControllerBase):
         and adds the jitter buffer delay.  The resulting exec_ts is pushed
         to the exec worker's queue.
         """
-        slave_recv_ts = time.time()
-        exec_ts = self._delay_estimator.convert(master_ts, slave_recv_ts)
-        action = np.asarray(action, dtype=np.float32)
-        self._action_queue.insert(exec_ts, action)
-        self._action_exec_queue.put((exec_ts, action))
+        with self._action_execution_lock:
+            slave_recv_ts = time.time()
+            exec_ts = self._delay_estimator.convert(master_ts, slave_recv_ts)
+            action = np.asarray(action, dtype=np.float32)
+            self._action_queue.insert(exec_ts, action)
+            self._action_exec_queue.put((exec_ts, action, self._execution_epoch))
 
     def on_udp(self, msg: dict, addr: tuple):
         """Handle a decoded UDP message from the server's UDP listener."""
@@ -774,8 +823,13 @@ class X1ProController(RobotControllerBase):
         # exactly the fresh-start state.  Without this the queue tail
         # (commanded zero pose + gripper open/close ramp) would be
         # served as an out-of-distribution master context.
-        self._action_queue.clear()
-        self._execution_progress.clear_pending()
+        with self._action_execution_lock:
+            self._drain_execution_events_locked()
+            self._execution_epoch += 1
+            self._action_queue.clear()
+            self._execution_progress.clear_pending()
+            self._last_executed_action = None
+            self._action_exec_queue.put((time.time(), None, self._execution_epoch))
         logger.info("Homing done, action queue cleared")
 
     def shutdown(self):

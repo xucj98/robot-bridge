@@ -95,6 +95,12 @@ class X1Controller(RobotControllerBase):
         # (x1pro needed two copies only because of its process split.)
         self._action_queue = TimestampedBuffer(action_buf_size)
         self._execution_progress = ExecutionProgressTracker()
+        # ``clear_actions`` must not race an already-sampled interpolation:
+        # otherwise an overdue proposal can be published after the cut and
+        # become the next anchor.  The lock is held only around one cheap ROS
+        # publish pair and the queue/cut update.
+        self._action_execution_lock = threading.Lock()
+        self._last_executed_action: Optional[np.ndarray] = None
 
         # --- ROS ---
         import rospy
@@ -234,38 +240,46 @@ class X1Controller(RobotControllerBase):
             next_tick += self._dt
             now = time.time()
 
-            before = self._action_queue.last_at_or_before(now)
-            after = self._action_queue.first_strictly_after(now)
+            with self._action_execution_lock:
+                before = self._action_queue.last_at_or_before(now)
+                after = self._action_queue.first_strictly_after(now)
 
-            if before is None or after is None:
-                # Queue drained (or empty): hold last target.  Once per
-                # drain event — expected at startup/pauses, a pipeline
-                # stall (inference not keeping up) when continuous.
+                if before is None or after is None:
+                    # Queue drained (or empty): hold last target.  Once per
+                    # drain event — expected at startup/pauses, a pipeline
+                    # stall (inference not keeping up) when continuous.
+                    if last_exec_time is not None:
+                        last_exec_time = None
+                        logger.warning("Exec loop: action queue drained")
+                    continue
+
+                if not self._running_mode_ok:
+                    continue
+
+                alpha = (now - before[0]) / max(after[0] - before[0], 1e-9)
+                action = before[1] * (1 - alpha) + after[1] * alpha
+
+                exec_start = time.time()
+                try:
+                    self._publish_action(action)
+                except Exception as e:
+                    logger.warning("Exec loop: publish failed: %s", e)
+                else:
+                    # A scheduled timestamp alone is not execution evidence:
+                    # only this successful exec-thread hand-off may consume a
+                    # controller command.  Use the completion time, not the
+                    # tick start, for the sensor-time snapshot.
+                    self._execution_progress.mark_processed(before[0], time.time())
+                    self._last_executed_action = np.array(action, dtype=np.float32, copy=True)
+
                 if last_exec_time is not None:
-                    last_exec_time = None
-                    logger.warning("Exec loop: action queue drained")
-                continue
-
-            if not self._running_mode_ok:
-                continue
-
-            alpha = (now - before[0]) / max(after[0] - before[0], 1e-9)
-            action = before[1] * (1 - alpha) + after[1] * alpha
-
-            exec_start = time.time()
-            try:
-                self._publish_action(action)
-            except Exception as e:
-                logger.warning("Exec loop: publish failed: %s", e)
-
-            if last_exec_time is not None:
-                interval_ms = (exec_start - last_exec_time) * 1000
-                if interval_ms > jitter_threshold_ms:
-                    logger.warning(
-                        "EXEC jitter: %.1fms (threshold=%.1fms)",
-                        interval_ms, jitter_threshold_ms,
-                    )
-            last_exec_time = exec_start
+                    interval_ms = (exec_start - last_exec_time) * 1000
+                    if interval_ms > jitter_threshold_ms:
+                        logger.warning(
+                            "EXEC jitter: %.1fms (threshold=%.1fms)",
+                            interval_ms, jitter_threshold_ms,
+                        )
+                last_exec_time = exec_start
 
     def _publish_action(self, action: np.ndarray):
         """Publish one (14,) action as a PosCmd pair."""
@@ -419,16 +433,17 @@ class X1Controller(RobotControllerBase):
         """
         arms = np.asarray(actions["arms"], dtype=np.float32)
 
-        now = time.time()
-        last = self._action_queue.latest()
-        base = max(now, last[0]) if last is not None else now
+        with self._action_execution_lock:
+            now = time.time()
+            last = self._action_queue.latest()
+            base = max(now, last[0]) if last is not None else now
 
-        timestamps = []
-        for i in range(len(arms)):
-            timestamp = base + (i + 1) * self._dt
-            self._action_queue.insert(timestamp, arms[i])
-            timestamps.append(timestamp)
-        self._execution_progress.enqueue(timestamps)
+            timestamps = []
+            for i in range(len(arms)):
+                timestamp = base + (i + 1) * self._dt
+                self._action_queue.insert(timestamp, arms[i])
+                timestamps.append(timestamp)
+            self._execution_progress.enqueue(timestamps)
 
         if blocking:
             while not self._stop.is_set():
@@ -442,14 +457,22 @@ class X1Controller(RobotControllerBase):
     def clear_actions(self) -> int:
         """Drop not-yet-executed actions; the arm holds its last target.
 
-        Single process — the exec thread samples the same buffer, so a
-        direct ``drop_after`` is immediately visible (no cut marker
-        needed).  Executed history stays: it is the ``master_state``
-        the policy is fed, and the exec thread's interpolation anchor.
+        The execution/cut lock prevents a sampled old interpolation from
+        publishing after this call.  Every unprocessed proposal is removed,
+        including an overdue one; only the last action actually published is
+        retained as the next interpolation anchor.
         """
-        cut = time.time()
-        dropped = self._action_queue.drop_after(cut)
-        self._execution_progress.drop_after(cut)
+        with self._action_execution_lock:
+            cut = time.time()
+            # ``cut`` cannot mean just timestamps in the future: a lagging
+            # exec thread may not have touched an overdue proposal yet.  Keep
+            # only the last action it really handed off as the next
+            # interpolation anchor.
+            dropped = self._execution_progress.clear_pending()
+            anchor = self._last_executed_action
+            self._action_queue.clear()
+            if anchor is not None:
+                self._action_queue.insert(cut, anchor)
         logger.info("clear_actions: dropped %d queued actions", dropped)
         return dropped
 
@@ -532,8 +555,10 @@ class X1Controller(RobotControllerBase):
         # Task reset: drop the commanded-action history so master_state
         # queries fall back to the measured slave pose (same rationale
         # as x1pro).
-        self._action_queue.clear()
-        self._execution_progress.clear_pending()
+        with self._action_execution_lock:
+            self._action_queue.clear()
+            self._execution_progress.clear_pending()
+            self._last_executed_action = None
         logger.info("Homing done, action queue cleared")
 
     def shutdown(self):

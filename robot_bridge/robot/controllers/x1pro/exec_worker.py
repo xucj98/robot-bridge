@@ -64,16 +64,22 @@ def exec_worker_main(
     stop_event: "mp.Event",
     ready_event: "mp.Event",
     control_hz: float = 100.0,
+    execution_event_queue: "mp.Queue | None" = None,
 ):
     """Main function for the exec worker process.
 
     Args:
         sdk_url: SDK connection URL.
-        action_queue: Queue of ``(ts, action_np)`` tuples — 
-            execute action at wall-clock time ``ts``.  
+        action_queue: Queue of ``(ts, action_np, epoch)`` tuples — execute
+            action at wall-clock time ``ts``.  Two-item tuples remain valid
+            for local tools that do not need a cut epoch.
         stop_event: Set when the controller is shutting down.
         ready_event: Set when the SDK connection is established.
         control_hz: Tick frequency for sampling + execution.
+        execution_event_queue: Optional queue back to the controller.  A
+            successful transport hand-off emits ``(command_ts, handoff_ts,
+            action, epoch)`` so scheduler feedback can count actual worker
+            processing instead of scheduled timestamps.
     """
     _setup_logging()
 
@@ -106,6 +112,7 @@ def exec_worker_main(
     next_tick = time.time()
     last_exec_time = None
     interval_window = collections.deque(maxlen=INTERVAL_WINDOW)
+    last_sent_action = None
 
     while not stop_event.is_set():
         # 1. Drain queue → buffer (non-blocking)
@@ -114,16 +121,25 @@ def exec_worker_main(
                 item = action_queue.get_nowait()
             except queue.Empty:
                 break
-            ts, action = item
+            if len(item) == 2:
+                ts, action = item
+                epoch = 0
+            else:
+                ts, action, epoch = item
             if action is None:
-                # Cut marker (clear_actions): drop everything scheduled
-                # after ``ts``.  It travels the same queue as the
-                # actions, so anything enqueued before the cut and not
-                # yet drained is dropped too.
-                dropped = buffer.drop_after(ts)
+                # Cut marker (clear_actions): a timestamp-only truncation
+                # leaves an overdue, unprocessed proposal as ``before`` for
+                # the first post-cut interpolation.  Replace every proposed
+                # endpoint with the actual action last sent by this worker.
+                # The marker travels FIFO with actions, so it also covers
+                # commands the worker had not drained before the cut.
+                dropped = buffer.count_after(float("-inf"))
+                buffer.clear()
+                if last_sent_action is not None:
+                    buffer.insert(ts, (last_sent_action.copy(), epoch))
                 logger.info("Exec worker: cut, dropped %d queued actions", dropped)
                 continue
-            buffer.insert(ts, action)
+            buffer.insert(ts, (action, epoch))
 
         # 2. Tick at control_hz
         time.sleep(max(0, next_tick - time.time()))
@@ -135,14 +151,26 @@ def exec_worker_main(
         after = buffer.first_strictly_after(now)
 
         if before is not None and after is not None:
+            before_action, before_epoch = before[1]
+            after_action, _ = after[1]
             alpha = (now - before[0]) / max(after[0] - before[0], 1e-9)
-            action = before[1] * (1 - alpha) + after[1] * alpha
+            action = before_action * (1 - alpha) + after_action * alpha
 
             exec_start = time.time()
             try:
                 _do_execute(robot, action)
             except Exception as e:
                 logger.warning("Exec worker: execute failed: %s", e)
+            else:
+                last_sent_action = action.copy()
+                if execution_event_queue is not None:
+                    # ``before`` identifies the scheduled controller command
+                    # whose interval actually reached this worker.  Report a
+                    # post-send timestamp so an observation cannot claim it
+                    # before the transport call completed.
+                    execution_event_queue.put(
+                        (before[0], time.time(), last_sent_action, before_epoch)
+                    )
 
             if last_exec_time is not None:
                 interval_ms = (exec_start - last_exec_time) * 1000
