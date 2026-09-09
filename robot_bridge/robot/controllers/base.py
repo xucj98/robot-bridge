@@ -96,7 +96,10 @@ Observation (timestamped query)::
         latency, so a wall-clock count would return an observation
         that still has N + lag steps ahead of its own t=0 — silently
         inflating the effective pipeline latency and time-shifting
-        every executed chunk by the lag.
+        every executed chunk by the lag. Physical controllers also make
+        a zero-row drain wait for successful transport hand-off evidence
+        at that same observation base; this is not a claim that a robot
+        has reached the target.
 
     This lets the scheduler issue a single atomic request that both
     waits for the right execution moment and returns the observation,

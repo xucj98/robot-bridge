@@ -7,6 +7,7 @@ import copy
 import numpy as np
 import pytest
 
+from robot_bridge.robot.controllers.execution_progress import ExecutionProgressTracker
 from robot_bridge.scheduler.memory_context import MemoryContext
 
 _PHASES = ["observe", "move", "press"]
@@ -314,6 +315,45 @@ def test_control_command_progress_maps_each_interpolated_policy_row() -> None:
     assert _values(context)["phase"] == 0  # 19 complete policy rows → model row 18.
     context.observe(_progress(40, 20))
     assert _values(context)["phase"] == 1  # 20 complete policy rows → model row 19.
+
+
+def test_control_command_prefix_handoff_maps_a_late_endpoint_to_its_model_row() -> None:
+    """A real-time tick can skip commands but still reaches a later row."""
+
+    config = _config(
+        updates={
+            "phase": {
+                "source": "selected",
+                "event": "action_completed",
+                "row": {"kind": "last_executed"},
+                "frequency": "every",
+            }
+        }
+    )
+    config["protocol"]["execution"]["rows"] = 3
+    context = _context(config)
+    _configure_progress(context, unit="control_commands")
+    prediction = context.decode_prediction({"memory_prediction_ids": _prediction_ids(context)})
+
+    tracker = ExecutionProgressTracker()
+    context.accept(
+        prediction,
+        executed_rows=range(3),
+        commands_per_row=(1, 1, 1),
+        robot_obs=_progress(0, 0),
+    )
+    tracker.enqueue([1.0, 2.0, 3.0])
+    # Only target 3 was actually handed to transport. Its successful hand-off
+    # proves the executor advanced through the accepted trajectory prefix.
+    assert tracker.mark_processed(3.0, 4.0)
+    progress = tracker.observe(4.0)
+    context.observe(_progress(progress["completed"], progress["queued"]))
+
+    trace = context.diagnostics()["traces"][-1]
+    assert trace["actual_k"] == 3
+    assert trace["updates"][-1]["fields"]["phase"]["model_index"] == 2
+    assert _values(context)["phase"] == 2
+    assert trace["next_consumption"] is None
 
 
 def test_p1_row30_baseline_and_independent_row20_selector_keep_predictions_distinct() -> None:

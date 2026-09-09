@@ -586,6 +586,12 @@ class X1ProController(RobotControllerBase):
         points too — correct: the condition is about the command
         timeline relative to t=0 (queue_end - t0 <= N steps), not
         about what is still pending in wall time.
+
+        A zero-row drain additionally waits for a successful worker hand-off
+        through the returned observation's time base. Expired timestamps do
+        not prove that a child-process SDK call completed. Nonzero pipeline
+        waits deliberately retain their time-queue semantics so inference can
+        overlap the remaining actions.
         """
         if "action_queue_remaining" in condition:
             threshold = int(condition["action_queue_remaining"])
@@ -594,7 +600,13 @@ class X1ProController(RobotControllerBase):
                 _, needed_ts = collect_needed()
                 if all(t is not None for t in needed_ts):
                     base = min(needed_ts)
-                    if self._action_queue.count_after(base) <= threshold:
+                    with self._action_execution_lock:
+                        self._drain_execution_events_locked()
+                        scheduled_remaining = self._action_queue.count_after(base)
+                        handoff_pending = self._execution_progress.observe(base)["queued"]
+                    if scheduled_remaining <= threshold and (
+                        threshold != 0 or handoff_pending == 0
+                    ):
                         return
                 if time.time() > deadline:
                     raise ValueError(

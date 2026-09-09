@@ -35,7 +35,10 @@ def test_tracker_counts_only_actual_worker_handoffs_at_observation_time_base():
     tracker.enqueue([4.0, 5.0])
     assert tracker.drop_after(4.5) == 1
     assert tracker.mark_processed(4.0, 4.1)
-    assert tracker.observe(5.0) == {"completed": 3, "queued": 1}
+    # The hand-off of position 4 confirms the executor consumed the still
+    # pending prefix [3, 4]; it is not merely a fourth SDK-send count.
+    assert tracker.observe(3.0) == {"completed": 2, "queued": 2}
+    assert tracker.observe(5.0) == {"completed": 4, "queued": 0}
 
 
 def test_tracker_snapshot_is_bound_to_each_observation_time_base():
@@ -58,6 +61,32 @@ def test_tracker_clear_pending_preserves_completed_evidence():
     assert tracker.observe(10.0) == {"completed": 1, "queued": 0}
 
 
+def test_tracker_late_handoff_confirms_the_pending_trajectory_prefix():
+    tracker = ExecutionProgressTracker()
+    tracker.enqueue([1.0, 2.0, 3.0])
+
+    # A delayed real-time tick skips targets 1 and 2 and hands target 3 to
+    # transport. The success proves the executor advanced to position 3; it
+    # must not leave the skipped prefix pending or map feedback to row 1.
+    assert tracker.mark_processed(3.0, 4.0)
+    assert tracker.observe(3.5) == {"completed": 0, "queued": 3}
+    assert tracker.observe(4.0) == {"completed": 3, "queued": 0}
+    assert not tracker.mark_processed(2.0, 4.1)
+
+
+def test_tracker_partial_prefix_and_cut_do_not_create_late_progress():
+    tracker = ExecutionProgressTracker()
+    tracker.enqueue([1.0, 2.0, 3.0])
+    assert tracker.mark_processed(2.0, 2.5)
+    assert tracker.observe(3.0) == {"completed": 2, "queued": 1}
+
+    # A takeover/reset cut removes the unconfirmed tail. A late old event
+    # cannot contribute a new position after the cut.
+    assert tracker.clear_pending() == 1
+    assert not tracker.mark_processed(3.0, 3.5)
+    assert tracker.observe(4.0) == {"completed": 2, "queued": 0}
+
+
 def _bare_x1_controller() -> tuple[X1Controller, list[np.ndarray]]:
     """Use the real exec loop without bringing up ROS or hardware."""
 
@@ -73,6 +102,38 @@ def _bare_x1_controller() -> tuple[X1Controller, list[np.ndarray]]:
     sent: list[np.ndarray] = []
     controller._publish_action = lambda action: sent.append(np.array(action, copy=True))
     return controller, sent
+
+
+def _seed_x1_observation(controller: X1Controller, timestamp: float) -> None:
+    """Give a bare X1 controller a stable future observation time base."""
+
+    controller._pose_l = TimestampedBuffer(4)
+    controller._pose_r = TimestampedBuffer(4)
+    controller._pose_l.append(timestamp, np.zeros(7, dtype=np.float32))
+    controller._pose_r.append(timestamp, np.zeros(7, dtype=np.float32))
+    controller._images = {}
+
+
+def _start_waiting_get_obs(controller) -> tuple[threading.Thread, threading.Event, dict]:
+    """Run the real single wait-condition observation call in a thread."""
+
+    returned = threading.Event()
+    result: dict = {}
+
+    def _query() -> None:
+        try:
+            result["obs"] = controller.get_obs(
+                slave_state_ts=[0.0],
+                wait_condition={"action_queue_remaining": 0},
+            )
+        except (RuntimeError, ValueError) as exc:  # surfaced by the owning test thread
+            result["error"] = exc
+        finally:
+            returned.set()
+
+    thread = threading.Thread(target=_query, daemon=True)
+    thread.start()
+    return thread, returned, result
 
 
 def test_x1_exec_thread_does_not_complete_a_lone_overdue_proposal():
@@ -121,6 +182,68 @@ def test_x1_exec_thread_handoffs_the_final_accepted_command(command_count, label
     # The final endpoint is sent exactly as the accepted controller command,
     # rather than being inferred from its scheduled timestamp.
     np.testing.assert_array_equal(sent[-1], actions[-1])
+
+
+def test_x1_zero_wait_returns_only_after_handoff_matches_observation_time_base():
+    """A synchronous get_obs must not mistake an expired timestamp for a send."""
+
+    controller, sent = _bare_x1_controller()
+    _seed_x1_observation(controller, time.time() + 1.0)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def delayed_publish(action):
+        entered.set()
+        assert release.wait(timeout=1.0)
+        sent.append(np.array(action, copy=True))
+
+    controller._publish_action = delayed_publish
+    controller.execute({"arms": np.zeros((1, 14), dtype=np.float32)})
+    exec_thread = threading.Thread(target=controller._exec_loop, daemon=True)
+    exec_thread.start()
+    obs_thread, returned, result = _start_waiting_get_obs(controller)
+    try:
+        assert entered.wait(timeout=1.0)
+        time.sleep(0.03)
+        assert not returned.is_set()
+
+        release.set()
+        assert returned.wait(timeout=1.0)
+    finally:
+        release.set()
+        controller._stop.set()
+        exec_thread.join(timeout=1.0)
+        obs_thread.join(timeout=1.0)
+
+    assert not exec_thread.is_alive()
+    assert not obs_thread.is_alive()
+    assert "error" not in result
+    assert result["obs"]["execution_progress"] == {"completed": 1, "queued": 0}
+    assert len(sent) == 1
+
+
+def test_x1_late_tick_handoff_consumes_the_trajectory_prefix():
+    """A late tick sends only target 3 but reports positions 1..3 consumed."""
+
+    controller, sent = _bare_x1_controller()
+    actions = np.repeat(np.arange(1, 4, dtype=np.float32)[:, None], 14, axis=1)
+    controller.execute({"arms": actions})
+    # Do not start the loop until all three endpoints are overdue. The real
+    # interpolation loop must jump to the latest target rather than replaying
+    # expired commands.
+    time.sleep(0.04)
+    thread = threading.Thread(target=controller._exec_loop, daemon=True)
+    thread.start()
+    try:
+        _wait_for(lambda: controller._execution_progress.observe(time.time())["completed"] == 3)
+    finally:
+        controller._stop.set()
+        thread.join(timeout=1.0)
+
+    assert not thread.is_alive()
+    assert len(sent) == 1
+    np.testing.assert_array_equal(sent[0], actions[-1])
+    assert controller._execution_progress.observe(time.time()) == {"completed": 3, "queued": 0}
 
 
 def test_x1_clear_actions_keeps_only_the_real_execution_anchor():
@@ -216,6 +339,56 @@ def _start_fake_x1pro_worker(monkeypatch: pytest.MonkeyPatch):
     return action_queue, event_queue, stop, thread, actions
 
 
+def _bare_x1pro_controller() -> X1ProController:
+    """Use real X1Pro controller methods with in-process fake worker queues."""
+
+    controller = object.__new__(X1ProController)
+    controller.control_hz = 200.0
+    controller._dt = 1.0 / controller.control_hz
+    controller._stop_event = threading.Event()
+    controller._action_queue = TimestampedBuffer(32)
+    controller._execution_progress = ExecutionProgressTracker()
+    controller._action_execution_lock = threading.Lock()
+    controller._execution_epoch = 0
+    controller._last_executed_action = None
+    controller._action_exec_queue = queue.Queue()
+    controller._execution_event_queue = queue.Queue()
+    return controller
+
+
+def _seed_x1pro_observation(controller: X1ProController, timestamp: float) -> None:
+    """Give a bare X1Pro controller a stable future observation time base."""
+
+    for name, value in (
+        ("_pose_l", np.zeros(6, dtype=np.float32)),
+        ("_pose_r", np.zeros(6, dtype=np.float32)),
+        ("_gripper_l", 0.0),
+        ("_gripper_r", 0.0),
+    ):
+        buffer = TimestampedBuffer(4)
+        buffer.append(timestamp, value)
+        setattr(controller, name, buffer)
+
+
+def _start_controller_x1pro_worker(controller: X1ProController) -> tuple[threading.Event, threading.Thread]:
+    ready = threading.Event()
+    thread = threading.Thread(
+        target=exec_worker_mod.exec_worker_main,
+        args=(
+            "fake://robot",
+            controller._action_exec_queue,
+            controller._stop_event,
+            ready,
+            controller.control_hz,
+            controller._execution_event_queue,
+        ),
+        daemon=True,
+    )
+    thread.start()
+    assert ready.wait(timeout=1.0)
+    return ready, thread
+
+
 def _wait_for(predicate, timeout: float = 1.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -231,6 +404,78 @@ def _drain_events(event_queue: queue.Queue, events: list[tuple]) -> None:
             events.append(event_queue.get_nowait())
         except queue.Empty:
             return
+
+
+def test_x1pro_zero_wait_returns_only_after_worker_handoff_matches_observation_time_base(monkeypatch):
+    """The parent drains worker evidence before completing a synchronous obs."""
+
+    _install_fake_x1pro_sdk(monkeypatch)
+    controller = _bare_x1pro_controller()
+    _seed_x1pro_observation(controller, time.time() + 1.0)
+    entered = threading.Event()
+    release = threading.Event()
+    sent: list[np.ndarray] = []
+
+    def delayed_execute(_robot, action):
+        entered.set()
+        assert release.wait(timeout=1.0)
+        sent.append(np.array(action, copy=True))
+
+    monkeypatch.setattr(exec_worker_mod, "_do_execute", delayed_execute)
+    _, worker = _start_controller_x1pro_worker(controller)
+    controller.execute({"arms": np.zeros((1, 14), dtype=np.float32)})
+    obs_thread, returned, result = _start_waiting_get_obs(controller)
+    try:
+        assert entered.wait(timeout=1.0)
+        time.sleep(0.03)
+        assert not returned.is_set()
+
+        release.set()
+        assert returned.wait(timeout=1.0)
+    finally:
+        release.set()
+        controller._stop_event.set()
+        worker.join(timeout=1.0)
+        obs_thread.join(timeout=1.0)
+
+    assert not worker.is_alive()
+    assert not obs_thread.is_alive()
+    assert "error" not in result
+    assert result["obs"]["execution_progress"] == {"completed": 1, "queued": 0}
+    assert len(sent) == 1
+
+
+def test_x1pro_late_worker_tick_consumes_the_trajectory_prefix(monkeypatch):
+    """The real worker may skip expired endpoints without leaving them pending."""
+
+    _install_fake_x1pro_sdk(monkeypatch)
+    controller = _bare_x1pro_controller()
+    sent: list[np.ndarray] = []
+    monkeypatch.setattr(
+        exec_worker_mod,
+        "_do_execute",
+        lambda _robot, action: sent.append(np.array(action, copy=True)),
+    )
+    actions = np.repeat(np.arange(1, 4, dtype=np.float32)[:, None], 14, axis=1)
+    controller.execute({"arms": actions})
+    time.sleep(0.04)
+    _, worker = _start_controller_x1pro_worker(controller)
+
+    def prefix_handed_off() -> bool:
+        with controller._action_execution_lock:
+            controller._drain_execution_events_locked()
+            return controller._execution_progress.observe(time.time())["completed"] == 3
+
+    try:
+        _wait_for(prefix_handed_off)
+    finally:
+        controller._stop_event.set()
+        worker.join(timeout=1.0)
+
+    assert not worker.is_alive()
+    assert len(sent) == 1
+    np.testing.assert_array_equal(sent[0], actions[-1])
+    assert controller._execution_progress.observe(time.time()) == {"completed": 3, "queued": 0}
 
 
 def test_x1pro_worker_does_not_complete_a_lone_overdue_proposal(monkeypatch):
@@ -256,9 +501,11 @@ def test_x1pro_worker_handoffs_the_final_accepted_command(monkeypatch, command_c
 
     del label
     action_queue, event_queue, stop, thread, sent = _start_fake_x1pro_worker(monkeypatch)
-    start = time.time() + 0.03
+    # Keep the normal-tick case comfortably wider than the worker tick. The
+    # separate late-tick test below intentionally exercises skipped endpoints.
+    start = time.time() + 0.05
     actions = np.arange(command_count * 14, dtype=np.float32).reshape(command_count, 14)
-    timestamps = [start + (index + 1) / 200.0 for index in range(command_count)]
+    timestamps = [start + (index + 1) * 0.03 for index in range(command_count)]
     for timestamp, action in zip(timestamps, actions, strict=True):
         action_queue.put((timestamp, action, 7, True))
 
