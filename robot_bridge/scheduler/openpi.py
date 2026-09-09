@@ -276,7 +276,7 @@ class OpenPiScheduler(SchedulerBase):
         self._memory_slice = None
         self._memory_context = MemoryContext.from_checkpoint_metadata(
             self._policy_meta,
-            robot_dim=self._master_end,
+            robot_dim=int(self._policy_meta.get("action_dim", self._master_end)),
             padded_dim=self._state_width,
         )
         self._pending_memory_prediction: tuple[
@@ -351,6 +351,17 @@ class OpenPiScheduler(SchedulerBase):
         self._memory_spec = None
         self._has_memory = self._memory_context.has_fields
         self._memory_representation = self._memory_context.spec.representation
+        self._memory_input_state_dim = self._memory_context.spec.robot_dim
+        if self._memory_input_state_dim < self._master_end:
+            raise ValueError(
+                "Memory v1 robot_dim cannot hold this scheduler's slave/master state layout: "
+                f"{self._memory_input_state_dim} < {self._master_end}"
+            )
+        if self._has_phase and self._phase_col >= self._memory_input_state_dim:
+            raise ValueError(
+                "Memory v1 robot_dim cannot hold the checkpoint phase column; "
+                "use a matching robot-state transform or remove legacy key_state metadata"
+            )
 
     def _configure_memory_execution_progress(self):
         assert self._memory_context is not None
@@ -823,7 +834,10 @@ class OpenPiScheduler(SchedulerBase):
             [slave_seq, np.repeat(slave_seq[-1:], self._state_future_size, axis=0)]
         )
 
-        state = np.zeros((self._state_seq_len, self._state_width), dtype=np.float32)
+        input_state_width = (
+            self._memory_input_state_dim if self._memory_context is not None else self._state_width
+        )
+        state = np.zeros((self._state_seq_len, input_state_width), dtype=np.float32)
         state[:, : self._slave_dim] = slave_seq
 
         if not self._iter_auto_starting:
@@ -843,7 +857,7 @@ class OpenPiScheduler(SchedulerBase):
                 )
             state[:, self._slave_dim : self._master_end] = master_seq
             # Mask padded (inpainting) master frames
-            if master_pad > 0:
+            if master_pad > 0 and self._memory_context is None:
                 state[self._state_seq_len - master_pad :, -1] = 1.0
         else:
             # Training-style drop-master: every row's master is the
@@ -858,7 +872,7 @@ class OpenPiScheduler(SchedulerBase):
             current_slave = slave_seq[self._state_history_size]
             state[:, self._slave_dim : self._master_end] = current_slave
             dm = self._policy_meta.get("random_drop_master")
-            if dm is None or dm > 0:
+            if (dm is None or dm > 0) and self._memory_context is None:
                 state[:, -1] = 1.0
 
         # Snapshot the context epoch together with the inputs — if a
@@ -891,7 +905,7 @@ class OpenPiScheduler(SchedulerBase):
             "state": state,
         }
         if self._memory_context is not None:
-            self._memory_context.add_inputs(policy_obs, state)
+            self._memory_context.add_inputs(policy_obs)
         elif self._memory_ids is not None:
             policy_obs["key_state_input_ids"] = self._memory_ids.copy()
         return policy_obs
@@ -945,12 +959,11 @@ class OpenPiScheduler(SchedulerBase):
         lo, hi = self._action_cols
         if (
             self._memory_context is not None
-            and self._memory_context.spec.representation == "joint_dense"
-            and actions.shape[-1] < self._memory_context.spec.padded_dim
+            and actions.shape[-1] != self._memory_context.spec.robot_dim
         ):
             raise ValueError(
-                "Joint-dense Memory v1 actions must include the model padded width "
-                f"{self._memory_context.spec.padded_dim}, got {actions.shape[-1]}"
+                "Memory v1 actions must contain only the declared robot width "
+                f"{self._memory_context.spec.robot_dim}, got {actions.shape[-1]}"
             )
         if actions.shape[-1] < hi:
             raise ValueError(
@@ -1034,11 +1047,9 @@ class OpenPiScheduler(SchedulerBase):
         # after the robot accepts execute (``after_execute``); a failed
         # action RPC must not advance phase or recurrent memory.
         feedback = {"context_epoch": self._iter_context_epoch}
-        if self._memory_context is not None:
-            memory_result = dict(policy_result)
-            memory_result["actions"] = actions
+        if self._memory_context is not None and self._memory_context.requires_prediction:
             self._pending_memory_prediction = (
-                self._memory_context.decode_prediction(memory_result),
+                self._memory_context.decode_prediction(policy_result),
                 robot_obs,
                 tuple(range(start, end)),
                 (max(1, self._interpolate_factor),) * self._move_steps,
@@ -1107,7 +1118,7 @@ class OpenPiScheduler(SchedulerBase):
                 self._memory_context.discard_prediction(pending_memory[0], "stale context after execute")
             return
 
-        if self._memory_context is not None:
+        if self._memory_context is not None and self._memory_context.requires_prediction:
             if pending_memory is None:
                 raise RuntimeError("Missing Memory v1 prediction for accepted action chunk")
             prediction, source_obs, rows, commands_per_row = pending_memory

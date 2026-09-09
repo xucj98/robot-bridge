@@ -163,13 +163,14 @@ def _robot_obs(*, completed: int, queued: int, rows: int = 2) -> dict[str, Any]:
     }
 
 
-def _dense_actions(context, *, horizon: int, padded_dim: int) -> np.ndarray:
-    actions = np.zeros((horizon, padded_dim), dtype=np.float32)
-    start, stop = context.spec.dense_offsets[0]
-    for row in range(horizon):
-        actions[row, start:stop] = -1.0
-        actions[row, start + row % (stop - start)] = 10.0
-    return actions
+def _robot_actions(*, horizon: int, robot_dim: int) -> np.ndarray:
+    return np.zeros((horizon, robot_dim), dtype=np.float32)
+
+
+def _prediction_ids(context, *, horizon: int) -> np.ndarray:
+    return np.asarray(
+        [[row % len(context.spec.field_values[0])] for row in range(horizon)], dtype=np.int32
+    )
 
 
 @pytest.mark.parametrize("scheduler_type", [OpenPiScheduler, OpenPiOfflineScheduler])
@@ -205,12 +206,14 @@ def test_live_and_offline_memory_v1_use_completion_evidence(
     first_obs = _robot_obs(completed=0, queued=0)
     scheduler.build_obs_request()
     first_input = scheduler.build_policy_obs(first_obs)
-    np.testing.assert_array_equal(
-        first_input["state"][..., 28:32], np.tile([1.0, 0.0, 0.0, 0.0], (3, 1))
-    )
+    assert first_input["state"].shape == (3, 28)
+    np.testing.assert_array_equal(first_input["memory_input_ids"], [0])
 
-    actions = _dense_actions(scheduler._memory_context, horizon=20, padded_dim=32)
-    request = scheduler.build_act_request({"actions": actions}, first_obs)
+    actions = _robot_actions(horizon=20, robot_dim=28)
+    prediction_ids = _prediction_ids(scheduler._memory_context, horizon=20)
+    request = scheduler.build_act_request(
+        {"actions": actions, "memory_prediction_ids": prediction_ids}, first_obs
+    )
     np.testing.assert_array_equal(request["actions"]["arms"].shape, (15, 14))
     scheduler.after_execute(request)
 
@@ -218,9 +221,7 @@ def test_live_and_offline_memory_v1_use_completion_evidence(
     # the accepted chunk; it does not treat acceptance as completion.
     assert scheduler.build_obs_request()["wait_condition"] == {"action_queue_remaining": 0}
     next_input = scheduler.build_policy_obs(_robot_obs(completed=15, queued=0))
-    np.testing.assert_array_equal(
-        next_input["state"][..., 28:32], np.tile([0.0, 0.0, 1.0, 0.0], (3, 1))
-    )
+    np.testing.assert_array_equal(next_input["memory_input_ids"], [2])
 
     trace = scheduler.get_status()["memory_diagnostics"]["traces"][-1]
     update = trace["updates"][-1]["fields"]["stage"]
@@ -267,11 +268,15 @@ def test_simulation_memory_v1_supports_independent_row20_diagnostic() -> None:
     assert scheduler._move_steps == 30
     first_obs = _simulation_obs(completed=0, queued=0, logical_step=10)
     first_input = scheduler.build_policy_obs(first_obs)
-    np.testing.assert_array_equal(first_input["state"][14:18], [1.0, 0.0, 0.0, 0.0])
+    assert first_input["state"].shape == (14,)
+    np.testing.assert_array_equal(first_input["memory_input_ids"], [0])
 
     assert scheduler._memory_context is not None
-    actions = _dense_actions(scheduler._memory_context, horizon=50, padded_dim=32)
-    request = scheduler.build_act_request({"actions": actions}, first_obs)
+    actions = _robot_actions(horizon=50, robot_dim=14)
+    prediction_ids = _prediction_ids(scheduler._memory_context, horizon=50)
+    request = scheduler.build_act_request(
+        {"actions": actions, "memory_prediction_ids": prediction_ids}, first_obs
+    )
     assert request is not None
     scheduler.after_execute(request)
     assert scheduler.build_obs_request()["wait_condition"] == {"action_queue_remaining": 0}
@@ -279,10 +284,116 @@ def test_simulation_memory_v1_supports_independent_row20_diagnostic() -> None:
     next_input = scheduler.build_policy_obs(_simulation_obs(completed=30, queued=0, logical_step=40))
     # Model row 20 has category 3; row 30 would have category 1.  The
     # independent index selector must retain row 20, never substitute a tail.
-    np.testing.assert_array_equal(next_input["state"][14:18], [0.0, 0.0, 0.0, 1.0])
+    np.testing.assert_array_equal(next_input["memory_input_ids"], [3])
     trace = scheduler._memory_context.diagnostics()["traces"][-1]
     update = trace["updates"][-1]["fields"]["stage"]
     assert trace["planned_k"] == trace["actual_k"] == 30
     assert update["selector"] == {"kind": "index", "value": 19}
     assert update["model_index"] == 19
     assert update["row_number"] == 20
+
+
+def _no_memory_config(*, horizon: int = 50, rows: int = 30) -> dict[str, Any]:
+    config = _memory_config(
+        robot_dim=14,
+        padded_dim=32,
+        horizon=horizon,
+        rows=rows,
+        completion="synchronous_rows",
+        selector={"kind": "last_executed"},
+    )
+    config["memory"] = []
+    protocol = config["protocol"]
+    protocol["input"] = {"train": {}, "infer": {}}
+    protocol["target"]["fields"] = {}
+    protocol["representation"]["encoding"] = {}
+    protocol["feedback"]["updates"] = {}
+    return config
+
+
+def _serial_memory_config(*, horizon: int = 50, rows: int = 30) -> dict[str, Any]:
+    config = _memory_config(
+        robot_dim=14,
+        padded_dim=32,
+        horizon=horizon,
+        rows=rows,
+        completion="synchronous_rows",
+        selector={"kind": "query"},
+    )
+    protocol = config["protocol"]
+    protocol["target"] = {
+        "layout": "query",
+        "fields": {"stage": {"anchor": "query", "offset": 0, "stride": 0}},
+    }
+    protocol["representation"] = {
+        "kind": "serial_token",
+        "encoding": {"stage": "token"},
+        "robot_dim": 14,
+        "padded_dim": 32,
+        "normalization": "model_config",
+        "loss": {"kind": "cross_entropy", "weight": 1.0},
+        "current_condition": {"train": "reference", "infer": "selected"},
+    }
+    protocol["feedback"]["updates"] = {
+        "stage": {
+            "source": "selected",
+            "event": "query_selected",
+            "row": {"kind": "query"},
+            "frequency": "every",
+        }
+    }
+    return config
+
+
+def _simulation_scheduler(memory_config: dict[str, Any]) -> OpenPiSimulationScheduler:
+    scheduler = object.__new__(OpenPiSimulationScheduler)
+    scheduler._policy_meta = {
+        "model_action_dim": 32,
+        "action_horizon": 50,
+        "query_stride": 30,
+        "memory_config": memory_config,
+    }
+    scheduler._move_steps_config = None
+    scheduler._prompt_config = None
+    scheduler._robot_client = _Client(_controller_metadata(), [])
+    scheduler.init_state()
+    return scheduler
+
+
+def test_simulation_no_memory_schema_keeps_robot_only_wire() -> None:
+    scheduler = _simulation_scheduler(_no_memory_config())
+    first_obs = _simulation_obs(completed=0, queued=0, logical_step=10)
+
+    policy_input = scheduler.build_policy_obs(first_obs)
+    assert policy_input["state"].shape == (14,)
+    assert "memory_input_ids" not in policy_input
+    request = scheduler.build_act_request(
+        {"actions": _robot_actions(horizon=50, robot_dim=14)}, first_obs
+    )
+    assert request is not None
+    scheduler.after_execute(request)
+    assert scheduler._memory_context is not None
+    assert scheduler._memory_context.status()["fields"] == []
+
+
+def test_simulation_serial_uses_policy_selected_ids_not_legacy_sidecars() -> None:
+    scheduler = _simulation_scheduler(_serial_memory_config())
+    first_obs = _simulation_obs(completed=0, queued=0, logical_step=10)
+    policy_input = scheduler.build_policy_obs(first_obs)
+    np.testing.assert_array_equal(policy_input["memory_input_ids"], [0])
+
+    request = scheduler.build_act_request(
+        {
+            "actions": _robot_actions(horizon=50, robot_dim=14),
+            "memory_prediction_ids": np.asarray([[3]], dtype=np.int32),
+            # A conflicting legacy diagnostic proves the scheduler does not
+            # invent another serial selection from key_state output/logits.
+            "key_state_prediction": np.asarray([1], dtype=np.int32),
+        },
+        first_obs,
+    )
+    assert request is not None
+    scheduler.after_execute(request)
+
+    next_input = scheduler.build_policy_obs(_simulation_obs(completed=0, queued=30, logical_step=10))
+    np.testing.assert_array_equal(next_input["memory_input_ids"], [3])

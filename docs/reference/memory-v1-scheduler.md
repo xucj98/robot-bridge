@@ -3,10 +3,13 @@
 > 与代码同步维护的 as-built 文档；最后核对：2026-09-10。
 
 带 `metadata.memory_config` 的 checkpoint 由 `openpi_client.memory_config` 解析。
-真机、offline 和 RMBench simulation scheduler 都复用同一个 `MemoryContext`：它按
-metadata 的字段顺序写入 dense/token 输入，调用轻量包的解码器，并在 controller
-确认实际执行后才提交 completion 反馈。scheduler 不解析训练配置，也不复制编码或
-decoder。
+真机、offline 和 RMBench simulation scheduler 都复用同一个 `MemoryContext`：每次
+infer 在原有机器人 `state`、images 与 prompt 旁发送有序的 `memory_input_ids`（`(F,)`）；
+checkpoint 的真实输入 transform 负责 full one-hot 或 serial token 编码。输出 transform
+保留已解码的 `memory_prediction_ids`，full 为 `(H, F)`、serial 为 `(1, F)`，而 `actions`
+始终只包含机器人动作。`MemoryContext` 检查该 layout 和类别范围，按 controller 确认的
+实际执行时刻提交 feedback；它不从动作尾部解码或重编码 padded state。`memory=[]` 不
+要求任一 memory wire field。scheduler 不解析训练配置，也不复制编码或 decoder。
 
 `execution.rows` 是 Memory v1 checkpoint 的固定执行长度；控制面不会提供
 `adjust_move_steps`。action-row 反馈的 index 是 0-based model index，必须小于 H；

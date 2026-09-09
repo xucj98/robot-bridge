@@ -131,18 +131,14 @@ def _configure_progress(context: MemoryContext, unit: str = "policy_rows") -> No
     )
 
 
-def _dense_actions(context: MemoryContext) -> np.ndarray:
+def _prediction_ids(context: MemoryContext) -> np.ndarray:
     """Give every model row deliberately different two-field predictions."""
 
-    actions = np.zeros((_HORIZON, 16), dtype=np.float32)
-    phase_start, phase_stop = context.spec.dense_offsets[0]
-    side_start, side_stop = context.spec.dense_offsets[1]
+    result = np.zeros((_HORIZON, len(context.spec.field_names)), dtype=np.int32)
     for row in range(_HORIZON):
-        actions[row, phase_start:phase_stop] = -1.0
-        actions[row, side_start:side_stop] = -1.0
-        actions[row, phase_start + row % len(_PHASES)] = 10.0
-        actions[row, side_start + (row + 1) % len(_SIDES)] = 9.0
-    return actions
+        result[row, 0] = row % len(_PHASES)
+        result[row, 1] = (row + 1) % len(_SIDES)
+    return result
 
 
 def _accept_dense(context: MemoryContext, prediction, *, commands_per_row=None) -> None:
@@ -179,12 +175,13 @@ def test_joint_dense_encodes_semantic_cache_and_updates_multiple_fields_on_accep
     )
     state = np.zeros((3, 16), dtype=np.float32)
     policy_obs: dict = {}
-    context.add_inputs(policy_obs, state)
-    np.testing.assert_array_equal(state[:, 2:5], [[1, 0, 0]] * 3)
-    np.testing.assert_array_equal(state[:, 5:8], [[1, 0, 0]] * 3)
-    assert policy_obs == {}
+    context.add_inputs(policy_obs)
+    np.testing.assert_array_equal(policy_obs["memory_input_ids"], [0, 0])
+    # The scheduler never writes categorical one-hot values into a padded
+    # robot state. The policy input transform owns that encoding.
+    np.testing.assert_array_equal(state, np.zeros_like(state))
 
-    prediction = context.decode_prediction({"actions": _dense_actions(context)})
+    prediction = context.decode_prediction({"memory_prediction_ids": _prediction_ids(context)})
     _accept_dense(context, prediction)
 
     assert _values(context) == {"phase": 1, "side": 1}
@@ -212,18 +209,16 @@ def test_serial_uses_logits_and_query_feedback_without_an_action_row() -> None:
     context.set_value("side", 2)
     np.testing.assert_array_equal(context.input_ids(), [0, 2])
 
-    logits = np.asarray(
-        [
-            [-1.0, 0.0, 8.0],
-            [-2.0, 7.0, 0.0],
-        ],
-        dtype=np.float32,
+    # Serial policy inference returns the IDs selected by the actual action
+    # conditioning path. Runtime does not re-argmax its diagnostic logits.
+    prediction = context.decode_prediction(
+        {"memory_prediction_ids": np.asarray([[2, 1]], dtype=np.int32)}
     )
-    prediction = context.decode_prediction({"key_state_logits": logits})
 
     np.testing.assert_array_equal(prediction.selected_ids, [[2, 1]])
     assert _values(context) == {"phase": 2, "side": 1}
     trace = context.diagnostics()["traces"][-1]
+    np.testing.assert_array_equal(trace["memory_input_ids"], [0, 2])
     assert trace["updates"][0]["event"] == "query_selected"
     assert trace["updates"][0]["fields"]["phase"]["row_number"] == 1
 
@@ -263,7 +258,7 @@ def test_completion_uses_actual_policy_rows_and_records_next_consumption() -> No
         )
     )
     _configure_progress(context)
-    prediction = context.decode_prediction({"actions": _dense_actions(context)})
+    prediction = context.decode_prediction({"memory_prediction_ids": _prediction_ids(context)})
     _accept_dense(context, prediction)
 
     context.observe(_progress(20, 10))
@@ -312,7 +307,7 @@ def test_control_command_progress_maps_each_interpolated_policy_row() -> None:
         )
     )
     _configure_progress(context, unit="control_commands")
-    prediction = context.decode_prediction({"actions": _dense_actions(context)})
+    prediction = context.decode_prediction({"memory_prediction_ids": _prediction_ids(context)})
     _accept_dense(context, prediction, commands_per_row=(2,) * _ROWS)
 
     context.observe(_progress(39, 21))
@@ -341,7 +336,7 @@ def test_p1_row30_baseline_and_independent_row20_selector_keep_predictions_disti
     row20 = _context(index_config)
     for context in (row30, row20):
         _configure_progress(context)
-        prediction = context.decode_prediction({"actions": _dense_actions(context)})
+        prediction = context.decode_prediction({"memory_prediction_ids": _prediction_ids(context)})
         _accept_dense(context, prediction)
         context.observe(_progress(30, 0))
 
@@ -373,7 +368,7 @@ def test_p2_only_treats_identical_actual_predictions_as_row_selection_equivalent
     explicit = _context(_config(updates=explicit_updates))
     for context in (last, explicit):
         _configure_progress(context)
-        prediction = context.decode_prediction({"actions": _dense_actions(context)})
+        prediction = context.decode_prediction({"memory_prediction_ids": _prediction_ids(context)})
         _accept_dense(context, prediction)
         context.observe(_progress(30, 0))
     assert _values(last) == _values(explicit)
@@ -393,12 +388,12 @@ def test_rejected_or_interrupted_chunk_never_applies_completion_feedback() -> No
         )
     )
     _configure_progress(context)
-    rejected = context.decode_prediction({"actions": _dense_actions(context)})
+    rejected = context.decode_prediction({"memory_prediction_ids": _prediction_ids(context)})
     context.discard_prediction(rejected, "execute rejected")
     assert _values(context)["phase"] == 0
     assert context.diagnostics()["traces"][-1]["discarded"] == "execute rejected"
 
-    accepted = context.decode_prediction({"actions": _dense_actions(context)})
+    accepted = context.decode_prediction({"memory_prediction_ids": _prediction_ids(context)})
     _accept_dense(context, accepted)
     context.drop_pending("takeover")
     context.observe(_progress(30, 0))
@@ -421,6 +416,42 @@ def test_invalid_or_missing_execution_progress_is_a_startup_error() -> None:
     )
     with pytest.raises(ValueError, match="policy_rows or control_commands"):
         _configure_progress(context, unit="ticks")
-    prediction = context.decode_prediction({"actions": _dense_actions(context)})
+    prediction = context.decode_prediction({"memory_prediction_ids": _prediction_ids(context)})
     with pytest.raises(RuntimeError, match="without an execution_progress"):
         _accept_dense(context, prediction)
+
+
+def test_prediction_ids_require_public_layout_and_categorical_range() -> None:
+    context = _context(_config())
+    expected = _prediction_ids(context)
+
+    with pytest.raises(ValueError, match="missing memory_prediction_ids"):
+        context.decode_prediction({})
+    with pytest.raises(ValueError, match=r"expected \(50, 2\)"):
+        context.decode_prediction({"memory_prediction_ids": expected[:-1]})
+    with pytest.raises(TypeError, match="integer categorical IDs"):
+        context.decode_prediction({"memory_prediction_ids": expected.astype(np.float32)})
+    invalid = expected.copy()
+    invalid[0, 1] = len(_SIDES)
+    with pytest.raises(ValueError, match="out-of-range category for 'side'"):
+        context.decode_prediction({"memory_prediction_ids": invalid})
+
+
+def test_no_memory_schema_does_not_require_a_wire_field() -> None:
+    config = _config()
+    config["memory"] = []
+    protocol = config["protocol"]
+    protocol["input"] = {"train": {}, "infer": {}}
+    protocol["target"]["fields"] = {}
+    protocol["representation"]["encoding"] = {}
+    protocol["feedback"]["updates"] = {}
+    context = _context(config)
+
+    assert not context.has_fields
+    assert not context.requires_prediction
+    assert context.prediction_shape == (_HORIZON, 0)
+    policy_obs: dict[str, object] = {}
+    context.add_inputs(policy_obs)
+    assert policy_obs == {}
+    with pytest.raises(RuntimeError, match="does not request memory_prediction_ids"):
+        context.decode_prediction({"memory_prediction_ids": np.zeros((_HORIZON, 0), dtype=np.int32)})

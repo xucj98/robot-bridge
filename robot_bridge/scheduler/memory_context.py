@@ -262,52 +262,67 @@ class MemoryContext:
                 raise RuntimeError(f"Unsupported ordinary inference memory source {source!r}")
         return values
 
-    def add_inputs(self, policy_obs: dict[str, Any], state: np.ndarray) -> None:
-        """Write the cache into the appropriate policy input representation."""
+    @property
+    def prediction_shape(self) -> tuple[int, int]:
+        """Return the public policy-output shape for this memory schema."""
 
-        if self.spec.representation == "joint_dense":
-            if state.shape[-1] < self.spec.padded_dim:
-                raise ValueError(
-                    f"Policy state width {state.shape[-1]} is smaller than memory padded_dim={self.spec.padded_dim}"
-                )
-            encoded = np.asarray(self.spec.encode_dense_ids(self.input_ids()), dtype=np.float32).reshape(-1)
-            cursor = 0
-            for start, stop in self.spec.dense_offsets:
-                width = int(stop) - int(start)
-                if width <= 0 or cursor + width > len(encoded):
-                    raise ValueError("Memory model spec has invalid dense offsets")
-                state[..., int(start) : int(stop)] = encoded[cursor : cursor + width]
-                cursor += width
-            if cursor != len(encoded):
-                raise ValueError("Memory dense encoding does not match model spec offsets")
-        elif self.spec.representation == "serial_token":
-            policy_obs["key_state_input_ids"] = self.input_ids()
-        else:  # The lightweight validator rejects this today; keep the runtime explicit.
-            raise ValueError(f"Unsupported Memory v1 representation {self.spec.representation!r}")
+        rows = self.action_horizon if self.spec.target_layout == "action_rows" else 1
+        return rows, len(self.spec.field_names)
+
+    @property
+    def requires_prediction(self) -> bool:
+        """Whether this schema needs a memory field in a policy response."""
+
+        return self.has_fields
+
+    def add_inputs(self, policy_obs: dict[str, Any]) -> None:
+        """Attach the semantic cache to a new-schema policy request.
+
+        Encoding belongs to the checkpoint's input transform.  In particular,
+        the scheduler must never synthesize dense padded-state coordinates: a
+        full model and a serial model receive the same ordered categorical IDs.
+        """
+
+        if self.has_fields:
+            policy_obs["memory_input_ids"] = self.input_ids()
 
     def decode_prediction(self, policy_result: Mapping[str, Any]) -> MemoryPrediction:
-        """Decode a query using the API-owned decoder and a fixed cache snapshot."""
+        """Read the already-decoded IDs returned by a new-schema policy.
 
-        previous = self._ids.copy()
-        if self.spec.representation == "joint_dense":
-            actions = np.asarray(policy_result.get("actions"))
-            if actions.ndim != 2 or actions.shape[0] < self.spec.action_horizon:
-                raise ValueError(
-                    "Joint-dense Memory v1 output must contain at least action_horizon rows; "
-                    f"got {actions.shape} for H={self.spec.action_horizon}"
-                )
-            selected = np.asarray(
-                self.spec.decode_dense_actions(actions[: self.spec.action_horizon], previous), dtype=np.int32
+        ``memory_prediction_ids`` survives the policy output transform while
+        ``actions`` is deliberately robot-only.  The runtime therefore checks
+        the public layout and categorical bounds here instead of recovering
+        memory from action coordinates or re-running a representation decoder.
+        """
+
+        if not self.has_fields:
+            raise RuntimeError("A no-memory schema does not request memory_prediction_ids")
+        if "memory_prediction_ids" not in policy_result:
+            raise ValueError("Memory v1 policy response is missing memory_prediction_ids")
+
+        raw_selected = np.asarray(policy_result["memory_prediction_ids"])
+        if raw_selected.dtype == np.bool_ or not np.issubdtype(raw_selected.dtype, np.integer):
+            raise TypeError("memory_prediction_ids must contain integer categorical IDs")
+        expected_shape = self.prediction_shape
+        if raw_selected.shape != expected_shape:
+            raise ValueError(
+                "memory_prediction_ids has shape "
+                f"{raw_selected.shape}; expected {expected_shape} for "
+                f"{self.spec.target_layout} Memory v1 output"
             )
-        elif self.spec.representation == "serial_token":
-            if "key_state_logits" not in policy_result:
-                raise ValueError("Serial Memory v1 policy response is missing key_state_logits")
-            selected = np.asarray(
-                self.spec.decode_token_logits(np.asarray(policy_result["key_state_logits"]), previous), dtype=np.int32
-            ).reshape(1, -1)
-        else:  # pragma: no cover - guarded by the light client
-            raise ValueError(f"Unsupported Memory v1 representation {self.spec.representation!r}")
+        selected = raw_selected.astype(np.int32, copy=True)
+        for field_index, values in enumerate(self.spec.field_values):
+            field_ids = selected[:, field_index]
+            if np.any(field_ids < 0) or np.any(field_ids >= len(values)):
+                raise ValueError(
+                    "memory_prediction_ids contains an out-of-range category for "
+                    f"{self.spec.field_names[field_index]!r}"
+                )
 
+        # A field configured with infer.source=initial intentionally does not
+        # consume its cache.  Keep the exact request-side IDs in the trace so
+        # a serial decoder can be audited against the condition it used.
+        previous = self.input_ids()
         if selected.shape[1:] != (len(self.spec.field_names),):
             raise ValueError(
                 f"Decoded Memory v1 fields have shape {selected.shape}; expected (*, {len(self.spec.field_names)})"
@@ -318,6 +333,7 @@ class MemoryContext:
             "config_id": self.spec.config_id,
             "representation": self.spec.representation,
             "target_layout": self.spec.target_layout,
+            "memory_input_ids": previous.tolist(),
             "target_references": copy.deepcopy(self._canonical_config["protocol"]["target"]["fields"]),
             "feedback_rules": copy.deepcopy(self._updates),
             "selected_rows": self._labels_for_rows(selected),

@@ -668,10 +668,15 @@ class OpenPiSimulationScheduler(SchedulerBase):
         images = robot_obs.get("images")
         if not isinstance(images, dict):
             raise TypeError("Simulation observation images must be a mapping")
-        state = np.zeros(self._state_width, dtype=np.float32)
-        state[:14] = qpos
-        if self._memory_context is None and self._dense_memory is not None:
-            state[self._memory_slice] = self._dense_memory
+        if self._memory_context is not None:
+            # New-schema input transforms receive the original robot state and
+            # own categorical encoding/padding themselves.
+            state = np.array(qpos, dtype=np.float32, copy=True)
+        else:
+            state = np.zeros(self._state_width, dtype=np.float32)
+            state[:14] = qpos
+            if self._dense_memory is not None:
+                state[self._memory_slice] = self._dense_memory
 
         episode_info = robot_obs.get("episode_info") or {}
         episode_prompt = None
@@ -687,7 +692,7 @@ class OpenPiSimulationScheduler(SchedulerBase):
             "prompt": episode_prompt or self._prompt,
         }
         if self._memory_context is not None:
-            self._memory_context.add_inputs(policy_obs, state)
+            self._memory_context.add_inputs(policy_obs)
         elif self._memory_ids is not None:
             policy_obs["key_state_input_ids"] = self._memory_ids.copy()
         return policy_obs
@@ -709,14 +714,23 @@ class OpenPiSimulationScheduler(SchedulerBase):
         if self._episode_terminal:
             return None
         actions = np.asarray(policy_result["actions"], dtype=np.float32)
-        if actions.ndim != 2 or actions.shape[1] < 14:
+        if actions.ndim != 2:
+            raise ValueError(f"Pi0.5 actions must have shape (N, columns), got {actions.shape}")
+        if self._memory_context is not None:
+            expected_width = self._memory_context.spec.robot_dim
+            if actions.shape[1] != expected_width:
+                raise ValueError(
+                    "Memory v1 Pi0.5 actions must contain only the declared robot width "
+                    f"{expected_width}, got {actions.shape[1]}"
+                )
+        elif actions.shape[1] < 14:
             raise ValueError(f"Pi0.5 actions must have shape (N, >=14), got {actions.shape}")
         if len(actions) < self._move_steps:
             raise ValueError(
                 f"Pi0.5 returned {len(actions)} actions, fewer than move_steps={self._move_steps}"
             )
 
-        if self._memory_context is not None:
+        if self._memory_context is not None and self._memory_context.requires_prediction:
             self._candidate_memory_prediction = (
                 self._memory_context.decode_prediction(policy_result),
                 robot_obs,
@@ -755,7 +769,7 @@ class OpenPiSimulationScheduler(SchedulerBase):
         }
 
     def after_execute(self, act_req: dict[str, Any]):
-        if self._memory_context is not None:
+        if self._memory_context is not None and self._memory_context.requires_prediction:
             candidate = self._candidate_memory_prediction
             self._candidate_memory_prediction = None
             if candidate is None:

@@ -164,7 +164,11 @@ class OpenPiOfflineScheduler(SchedulerBase):
         self._memory_slice = None
         self._memory_context = MemoryContext.from_checkpoint_metadata(
             self._policy_meta,
-            robot_dim=self._slave_dim if self._s2m else self._master_end,
+            robot_dim=int(
+                self._policy_meta.get(
+                    "action_dim", self._slave_dim if self._s2m else self._master_end
+                )
+            ),
             padded_dim=self._state_width,
         )
         self._pending_memory_prediction: tuple[
@@ -256,6 +260,18 @@ class OpenPiOfflineScheduler(SchedulerBase):
         self._memory_spec = None
         self._has_memory = self._memory_context.has_fields
         self._memory_representation = self._memory_context.spec.representation
+        self._memory_input_state_dim = self._memory_context.spec.robot_dim
+        required_state_dim = self._slave_dim if self._s2m else self._master_end
+        if self._memory_input_state_dim < required_state_dim:
+            raise ValueError(
+                "Memory v1 robot_dim cannot hold this offline scheduler's state layout: "
+                f"{self._memory_input_state_dim} < {required_state_dim}"
+            )
+        if self._has_phase and self._phase_col >= self._memory_input_state_dim:
+            raise ValueError(
+                "Memory v1 robot_dim cannot hold the checkpoint phase column; "
+                "use a matching robot-state transform or remove legacy key_state metadata"
+            )
 
     def _configure_memory_execution_progress(self):
         assert self._memory_context is not None
@@ -338,7 +354,10 @@ class OpenPiOfflineScheduler(SchedulerBase):
             [slave_seq, np.repeat(slave_seq[-1:], self._state_future_size, axis=0)]
         )
 
-        state = np.zeros((self._state_seq_len, self._state_width), dtype=np.float32)
+        input_state_width = (
+            self._memory_input_state_dim if self._memory_context is not None else self._state_width
+        )
+        state = np.zeros((self._state_seq_len, input_state_width), dtype=np.float32)
         state[:, : self._slave_dim] = slave_seq
         master_pad = 0
         if not self._s2m:
@@ -359,7 +378,7 @@ class OpenPiOfflineScheduler(SchedulerBase):
             state[:, self._memory_slice] = self._dense_memory
 
         # Mask padded (inpainting) master frames
-        if master_pad > 0:
+        if master_pad > 0 and self._memory_context is None:
             state[past_count + self._master_future_count :, -1] = 1.0
 
         images = robot_obs["images"]
@@ -377,7 +396,7 @@ class OpenPiOfflineScheduler(SchedulerBase):
             "state": state[0] if self._s2m else state,
         }
         if self._memory_context is not None:
-            self._memory_context.add_inputs(policy_obs, state)
+            self._memory_context.add_inputs(policy_obs)
         elif self._memory_ids is not None:
             policy_obs["key_state_input_ids"] = self._memory_ids.copy()
         return policy_obs
@@ -400,17 +419,16 @@ class OpenPiOfflineScheduler(SchedulerBase):
         if actions.ndim != 2:
             raise ValueError(f"Policy returned actions with shape {actions.shape}, expected (rows, columns)")
 
-        # Memory is a query-level recurrent value owned exclusively by the
-        # scheduler. Full-state predicts it in the continuous action block;
-        # serial-soft returns it as an extra infer-dictionary field.
+        # New-schema transforms return robot actions separately from the
+        # decoded semantic IDs.  Legacy branches below keep their established
+        # dense-tail / key-state wire contracts.
         if (
             self._memory_context is not None
-            and self._memory_context.spec.representation == "joint_dense"
-            and actions.shape[-1] < self._memory_context.spec.padded_dim
+            and actions.shape[-1] != self._memory_context.spec.robot_dim
         ):
             raise ValueError(
-                "Joint-dense Memory v1 actions must include the model padded width "
-                f"{self._memory_context.spec.padded_dim}, got {actions.shape[-1]}"
+                "Memory v1 actions must contain only the declared robot width "
+                f"{self._memory_context.spec.robot_dim}, got {actions.shape[-1]}"
             )
         if self._memory_context is None and self._memory_representation == "full_state":
             if actions.shape[1] < self._memory_slice.stop:
@@ -454,11 +472,9 @@ class OpenPiOfflineScheduler(SchedulerBase):
                     actions[start:end, self._memory_slice].copy()
                     if self._dense_memory is not None else feedback["memory_ids"][None, :]
                 )
-        if self._memory_context is not None:
-            memory_result = dict(policy_result)
-            memory_result["actions"] = actions
+        if self._memory_context is not None and self._memory_context.requires_prediction:
             self._pending_memory_prediction = (
-                self._memory_context.decode_prediction(memory_result),
+                self._memory_context.decode_prediction(policy_result),
                 robot_obs,
                 tuple(range(start, end)),
                 (1,) * self._move_steps,
@@ -482,7 +498,7 @@ class OpenPiOfflineScheduler(SchedulerBase):
                 assert self._memory_context is not None
                 self._memory_context.discard_prediction(pending_memory[0], "missing execute feedback")
             return
-        if self._memory_context is not None:
+        if self._memory_context is not None and self._memory_context.requires_prediction:
             if pending_memory is None:
                 raise RuntimeError("Missing Memory v1 prediction for accepted offline chunk")
             prediction, source_obs, rows, commands_per_row = pending_memory
