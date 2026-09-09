@@ -26,8 +26,9 @@ Subclass interface (per-iteration hooks)::
         Build the ``get_obs`` request dict specifying which timestamped
         fields to query and optional ``wait_condition``.
 
-    def build_policy_obs(self, robot_obs: dict) -> dict
-        Convert a robot observation into the policy input dict.
+    def build_policy_obs(self, robot_obs: dict) -> dict | None
+        Convert a robot observation into the policy input dict.  Return None
+        when the observation was handled locally and inference should skip.
 
     def build_act_request(self, policy_result: dict, robot_obs: dict) -> dict
         Build the ``execute`` request dict from policy output, including
@@ -265,8 +266,11 @@ class SchedulerBase:
             "image_ts": [0.0],
         }
 
-    def build_policy_obs(self, robot_obs: Dict[str, Any]) -> Dict[str, Any]:
+    def build_policy_obs(self, robot_obs: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Convert robot observation into policy input dict.
+
+        Return ``None`` when this observation has been fully handled locally
+        and the iteration should skip policy inference and execution.
 
         If the robot server returned JPEG-encoded images (list[bytes]),
         the subclass is responsible for decoding them back to ndarray
@@ -505,6 +509,8 @@ class SchedulerBase:
 
         # 2. Build policy input
         policy_obs = self.build_policy_obs(robot_obs)
+        if policy_obs is None:
+            return "skip"
 
         # 3. Infer.  The cmd is transport protocol, not policy input —
         # the base adds it so build_policy_obs stays a pure converter.

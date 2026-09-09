@@ -311,7 +311,7 @@ def test_serial_scheduler_commits_prediction_only_after_execute() -> None:
 def test_terminal_observation_does_not_enqueue_actions() -> None:
     scheduler = _scheduler("full_state")
     terminal_obs = _obs(5, terminal=True)
-    scheduler.build_policy_obs(terminal_obs)
+    assert scheduler.build_policy_obs(terminal_obs) is None
 
     assert scheduler.build_act_request({"actions": np.zeros((4, 32), dtype=np.float32)}, terminal_obs) is None
 
@@ -332,14 +332,21 @@ def test_terminal_observation_skips_policy_infer_and_records_f0_trace() -> None:
         policy_requests.append(request)
         return {"status": "ok", "actions": _f0_actions()}
 
-    scheduler._policy_reset_pending = False
+    robot_requests: list[dict] = []
+
+    def robot_call(request: dict) -> dict:
+        robot_requests.append(request)
+        return {"status": "ok", "obs": _obs(110, terminal=True)}
+
+    scheduler._policy_reset_pending = True
     scheduler._policy_client = SimpleNamespace(call=policy_call)
-    scheduler._robot_client = SimpleNamespace(
-        call=lambda request: {"status": "ok", "obs": _obs(110, terminal=True)}
-    )
+    scheduler._robot_client = SimpleNamespace(call=robot_call)
 
     assert scheduler.run_iteration() == "skip"
-    assert [request["cmd"] for request in policy_requests if request["cmd"] == "infer"] == []
+    assert [request["cmd"] for request in policy_requests] == ["reset"]
+    assert sum(request["cmd"] == "infer" for request in policy_requests) == 0
+    assert scheduler._policy_reset_pending is False
+    assert [request["cmd"] for request in robot_requests] == ["get_obs"]
 
     trace = scheduler.get_status()["memory_diagnostics"]["traces"][-1]
     assert trace["actual_k"] == 10

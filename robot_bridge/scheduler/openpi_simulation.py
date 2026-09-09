@@ -44,21 +44,6 @@ class _LegacyDenseFeedback:
     trace: dict[str, Any] | None = None
 
 
-class _TerminalInferenceSkippingClient:
-    """Forward policy calls except an infer after a terminal simulation observation."""
-
-    def __init__(self, client: Any, scheduler: OpenPiSimulationScheduler):
-        self._client = client
-        self._scheduler = scheduler
-
-    def call(self, request: dict[str, Any]) -> dict[str, Any]:
-        if request.get("cmd") == "infer" and self._scheduler._episode_terminal:
-            # SchedulerBase will immediately turn this into a skipped action
-            # request.  Do not send an inference that cannot be consumed.
-            return {"status": "ok"}
-        return self._client.call(request)
-
-
 class OpenPiSimulationScheduler(SchedulerBase):
     """Drive one RMBench Pi0.5 rollout through ``SimulationController``.
 
@@ -657,7 +642,7 @@ class OpenPiSimulationScheduler(SchedulerBase):
                 field_values[int(np.argmax(tail[local_start:local_stop]))] = 1.0
         return result
 
-    def build_policy_obs(self, robot_obs: dict[str, Any]) -> dict[str, Any]:
+    def build_policy_obs(self, robot_obs: dict[str, Any]) -> dict[str, Any] | None:
         status = robot_obs.get("episode_status") or {}
         if not isinstance(status, dict):
             raise TypeError("Simulation episode_status must be a mapping")
@@ -672,6 +657,10 @@ class OpenPiSimulationScheduler(SchedulerBase):
         self._current_logical_step = logical_step
         self._episode_status = dict(status)
         self._episode_terminal = terminal
+        if terminal:
+            # Feedback/trace above describes the terminal observation.  There
+            # is no next query to infer or action chunk to execute.
+            return None
 
         qpos = np.asarray(robot_obs["qpos"], dtype=np.float32).reshape(-1)
         if qpos.shape != (14,):
@@ -788,24 +777,6 @@ class OpenPiSimulationScheduler(SchedulerBase):
         self._candidate_dense_feedback = None
         self._candidate_token_feedback = None
         self._await_execution = True
-
-    def run_iteration(self) -> str:
-        """Keep terminal observations out of the real policy transport.
-
-        The shared loop learns that an RMBench episode is terminal only while
-        building the policy input.  Its next operation is therefore normally
-        ``infer``.  Use a per-iteration proxy so the shared loop can retain
-        its reset/error/bookkeeping behavior while this scheduler turns that
-        terminal infer into its existing ``build_act_request(...)->None``
-        skip path.
-        """
-
-        policy_client = self._policy_client
-        self._policy_client = _TerminalInferenceSkippingClient(policy_client, self)
-        try:
-            return super().run_iteration()
-        finally:
-            self._policy_client = policy_client
 
     def _loop_step(self) -> bool:
         keep_running = super()._loop_step()
