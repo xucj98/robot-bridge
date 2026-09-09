@@ -68,6 +68,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation as R
 
 from robot_bridge.scheduler.base import SchedulerBase
+from robot_bridge.scheduler.memory_context import MemoryContext, MemoryPrediction
 from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
@@ -261,6 +262,9 @@ class OpenPiScheduler(SchedulerBase):
         representation rules identical to the offline scheduler that is
         used to evaluate these checkpoints.
         """
+        previous_context = getattr(self, "_memory_context", None)
+        if previous_context is not None:
+            previous_context.drop_pending("episode reset")
         self._memory_spec = self._policy_meta.get("memory")
         self._has_memory = self._memory_spec is not None
         self._memory_representation = None
@@ -270,6 +274,18 @@ class OpenPiScheduler(SchedulerBase):
         self._memory_ids = None
         self._dense_memory = None
         self._memory_slice = None
+        self._memory_context = MemoryContext.from_checkpoint_metadata(
+            self._policy_meta,
+            robot_dim=self._master_end,
+            padded_dim=self._state_width,
+        )
+        self._pending_memory_prediction: tuple[
+            MemoryPrediction, Dict[str, Any], tuple[int, ...], tuple[int, ...]
+        ] | None = None
+
+        if self._memory_context is not None:
+            self._init_memory_config()
+            return
 
         if not self._has_memory:
             return
@@ -310,8 +326,51 @@ class OpenPiScheduler(SchedulerBase):
 
         self._reset_memory()
 
+    def _init_memory_config(self):
+        assert self._memory_context is not None
+        if self._memory_context.action_horizon != self._action_horizon:
+            raise ValueError(
+                "memory_config action_horizon="
+                f"{self._memory_context.action_horizon} does not match checkpoint action_horizon="
+                f"{self._action_horizon}"
+            )
+        if self._move_steps != self._memory_context.execution_rows:
+            logger.warning(
+                "memory_config execution.rows=%d overrides scheduler move_steps=%d",
+                self._memory_context.execution_rows,
+                self._move_steps,
+            )
+            self._move_steps = self._memory_context.execution_rows
+        if self._latency_step + self._move_steps > self._action_horizon:
+            raise ValueError(
+                "Memory v1 requires latency_step + execution.rows <= action_horizon; "
+                f"got {self._latency_step} + {self._move_steps} > {self._action_horizon}"
+            )
+        if self._memory_context.requires_execution_progress:
+            self._configure_memory_execution_progress()
+        self._memory_spec = None
+        self._has_memory = self._memory_context.has_fields
+        self._memory_representation = self._memory_context.spec.representation
+
+    def _configure_memory_execution_progress(self):
+        assert self._memory_context is not None
+        try:
+            response = self._robot_client.call({"cmd": "get_metadata"})
+        except Exception as exc:
+            raise RuntimeError("Could not fetch robot metadata for Memory v1") from exc
+        if response.get("status") != "ok":
+            raise RuntimeError(f"Robot get_metadata failed: {response}")
+        metadata = response.get("metadata")
+        if not isinstance(metadata, dict):
+            raise TypeError("Robot get_metadata response metadata must be a mapping")
+        self._memory_context.configure_execution_progress(metadata)
+
     def _reset_memory(self):
         """Reset recurrent memory to the checkpoint's initial value."""
+        if self._memory_context is not None:
+            self._memory_context.reset()
+            self._pending_memory_prediction = None
+            return
         if not self._has_memory:
             return
         if self._memory_representation == "full_state":
@@ -328,6 +387,8 @@ class OpenPiScheduler(SchedulerBase):
 
     def _memory_value(self):
         """Decode the scheduler-owned representation to a stage id for UI."""
+        if self._memory_context is not None:
+            return None
         if not self._has_memory:
             return None
         if self._memory_ids is not None:
@@ -343,6 +404,8 @@ class OpenPiScheduler(SchedulerBase):
         return index + 1 if float(self._dense_memory[index]) > 0.5 else 0
 
     def _memory_status(self):
+        if self._memory_context is not None:
+            return self._memory_context.status()
         if not self._has_memory:
             return None
         value = self._memory_value()
@@ -357,13 +420,24 @@ class OpenPiScheduler(SchedulerBase):
             "representation": self._memory_representation,
         }
 
-    def _set_memory(self, value: int):
+    def _set_memory(self, value: int, field: str | None = None):
         """Manual stage override from the control UI.
 
         Like a manual phase override, this invalidates an inference made
         with the old context and releases the single-step gate so the stale
         chunk can be dropped immediately.
         """
+        if self._memory_context is not None:
+            if field is None:
+                fields = self._memory_context.spec.field_names
+                if len(fields) != 1:
+                    raise ValueError("Memory v1 manual override requires an explicit field")
+                field = fields[0]
+            self._memory_context.set_value(field, value)
+            self._context_epoch += 1
+            logger.info("Manual memory %s → %d", field, value)
+            self._step_event.set()
+            return
         if not self._has_memory:
             raise ValueError("The current checkpoint has no shared memory")
         if value < 0 or value >= len(self._memory_labels):
@@ -532,6 +606,8 @@ class OpenPiScheduler(SchedulerBase):
         action_horizon, mirroring ``_adjust_latency``).  Larger chunks
         ride out network jitter better but run open-loop longer.
         """
+        if self._memory_context is not None:
+            raise ValueError("Memory v1 execution.rows is fixed by checkpoint metadata")
         max_move = max(1, self._action_horizon - self._latency_step)
         new = min(max(self._move_steps + delta, 1), max_move)
         if new != self._move_steps:
@@ -628,6 +704,9 @@ class OpenPiScheduler(SchedulerBase):
             "has_memory": self._has_memory,
             "memory_representation": self._memory_representation,
             "memory": self._memory_status(),
+            "memory_diagnostics": (
+                None if self._memory_context is None else self._memory_context.diagnostics()
+            ),
         })
         return status
 
@@ -635,11 +714,12 @@ class OpenPiScheduler(SchedulerBase):
         actions = super().control_actions()
         actions.update({
             "adjust_latency": lambda args: self._adjust_latency(int(args["delta"])),
-            "adjust_move_steps": lambda args: self._adjust_move_steps(int(args["delta"])),
             "toggle_single_step": lambda args: self._on_key_s(),
             "step": lambda args: self._step_event.set(),
             "homing": lambda args: self._homing(),
         })
+        if self._memory_context is None:
+            actions["adjust_move_steps"] = lambda args: self._adjust_move_steps(int(args["delta"]))
         if self._has_phase:
             actions["set_phase"] = lambda args: self._set_phase(int(args["phase"]))
             actions["toggle_phase_lock"] = lambda args: self._toggle_phase_lock()
@@ -650,7 +730,11 @@ class OpenPiScheduler(SchedulerBase):
             actions["press_digit"] = lambda args: self._on_digit(int(args["digit"]))
         if self._has_phase and self._prompts:
             actions["toggle_digit_mode"] = lambda args: self._toggle_digit_mode()
-        if self._has_memory and self._memory_labels:
+        if self._memory_context is not None and self._memory_context.has_fields:
+            actions["set_memory"] = lambda args: self._set_memory(
+                int(args["value"]), args.get("field")
+            )
+        elif self._has_memory and self._memory_labels:
             actions["set_memory"] = lambda args: self._set_memory(int(args["value"]))
         return actions
 
@@ -716,6 +800,9 @@ class OpenPiScheduler(SchedulerBase):
         if self._image_format is not None:
             req["image_format"] = self._image_format
 
+        if self._memory_context is not None:
+            self._memory_context.apply_wait_condition(req)
+
         return req
 
     def build_policy_obs(self, robot_obs: Dict[str, Any]) -> Dict[str, Any]:
@@ -728,6 +815,9 @@ class OpenPiScheduler(SchedulerBase):
         training's drop-master form (master := current slave, mask=1
         on every row).
         """
+        if self._memory_context is not None:
+            self._memory_context.observe(robot_obs)
+
         slave_seq = np.asarray(robot_obs["slave_state"], dtype=np.float32)
         slave_seq = np.concatenate(
             [slave_seq, np.repeat(slave_seq[-1:], self._state_future_size, axis=0)]
@@ -781,7 +871,7 @@ class OpenPiScheduler(SchedulerBase):
             # One phase for the whole window.
             state[:, self._phase_col] = self._phase
             self._log_phase_transition(self._phase)
-        if self._memory_representation == "full_state":
+        if self._memory_context is None and self._memory_representation == "full_state":
             # Query-level recurrent state is constant across the model
             # window, matching the shared-memory training conversion.
             state[:, self._memory_slice] = self._dense_memory
@@ -800,7 +890,9 @@ class OpenPiScheduler(SchedulerBase):
             "prompt": self._prompt,
             "state": state,
         }
-        if self._memory_ids is not None:
+        if self._memory_context is not None:
+            self._memory_context.add_inputs(policy_obs, state)
+        elif self._memory_ids is not None:
             policy_obs["key_state_input_ids"] = self._memory_ids.copy()
         return policy_obs
 
@@ -825,20 +917,41 @@ class OpenPiScheduler(SchedulerBase):
         # The main loop is synchronous, so one staged prediction is
         # sufficient. Clear a manual caller's unconsumed value before
         # constructing the next chunk.
+        if self._pending_memory_prediction is not None:
+            prediction, _, _, _ = self._pending_memory_prediction
+            assert self._memory_context is not None
+            self._memory_context.discard_prediction(prediction, "superseded before execute")
+        self._pending_memory_prediction = None
         self._pending_feedback = None
         actions = np.asarray(policy_result["actions"], dtype=np.float32)
+
+        if actions.ndim != 2:
+            raise ValueError(f"Policy returned actions with shape {actions.shape}, expected (rows, columns)")
 
         # The returned width must match the checkpoint's declared
         # data-space action dim — a mismatch means the mode/projection
         # resolution above is out of sync with what the server actually
         # does, and any slice of it would execute garbage.
-        if self._wire_action_dim is not None and actions.shape[-1] != self._wire_action_dim:
+        if (
+            self._memory_context is None
+            and self._wire_action_dim is not None
+            and actions.shape[-1] != self._wire_action_dim
+        ):
             raise ValueError(
                 f"Policy returned actions of width {actions.shape[-1]}, but "
                 f"checkpoint metadata declares action_dim="
                 f"{self._wire_action_dim} (mode={self._policy_meta.get('mode')!r})."
             )
         lo, hi = self._action_cols
+        if (
+            self._memory_context is not None
+            and self._memory_context.spec.representation == "joint_dense"
+            and actions.shape[-1] < self._memory_context.spec.padded_dim
+        ):
+            raise ValueError(
+                "Joint-dense Memory v1 actions must include the model padded width "
+                f"{self._memory_context.spec.padded_dim}, got {actions.shape[-1]}"
+            )
         if actions.shape[-1] < hi:
             raise ValueError(
                 f"Policy returned actions of width {actions.shape[-1]}, too "
@@ -851,6 +964,10 @@ class OpenPiScheduler(SchedulerBase):
         # so its first executable prediction is action 0.
         start = 0 if self._iter_auto_starting else self._iter_latency
         end = start + self._move_steps
+        if end > len(actions):
+            raise ValueError(
+                f"Policy returned {len(actions)} action rows, but this iteration needs rows [0, {end})"
+            )
         master_actions = actions[start:end, lo:hi]
 
         # Interpolation anchor: the command-chain tail — the pose where
@@ -917,7 +1034,16 @@ class OpenPiScheduler(SchedulerBase):
         # after the robot accepts execute (``after_execute``); a failed
         # action RPC must not advance phase or recurrent memory.
         feedback = {"context_epoch": self._iter_context_epoch}
-        if self._memory_representation == "full_state":
+        if self._memory_context is not None:
+            memory_result = dict(policy_result)
+            memory_result["actions"] = actions
+            self._pending_memory_prediction = (
+                self._memory_context.decode_prediction(memory_result),
+                robot_obs,
+                tuple(range(start, end)),
+                (max(1, self._interpolate_factor),) * self._move_steps,
+            )
+        elif self._memory_representation == "full_state":
             if actions.shape[-1] < self._memory_slice.stop:
                 raise ValueError(
                     f"Full-state actions width {actions.shape[-1]} does not "
@@ -965,13 +1091,32 @@ class OpenPiScheduler(SchedulerBase):
         """
         feedback = self._pending_feedback
         self._pending_feedback = None
+        pending_memory = self._pending_memory_prediction
+        self._pending_memory_prediction = None
         if feedback is None:
+            if pending_memory is not None:
+                assert self._memory_context is not None
+                self._memory_context.discard_prediction(pending_memory[0], "missing execute feedback")
             return
 
         self._auto_starting = False
         if feedback["context_epoch"] != self._context_epoch:
             logger.info("Skipping feedback from stale context")
+            if pending_memory is not None:
+                assert self._memory_context is not None
+                self._memory_context.discard_prediction(pending_memory[0], "stale context after execute")
             return
+
+        if self._memory_context is not None:
+            if pending_memory is None:
+                raise RuntimeError("Missing Memory v1 prediction for accepted action chunk")
+            prediction, source_obs, rows, commands_per_row = pending_memory
+            self._memory_context.accept(
+                prediction,
+                executed_rows=rows,
+                commands_per_row=commands_per_row,
+                robot_obs=source_obs,
+            )
 
         if "dense_memory" in feedback:
             self._dense_memory = feedback["dense_memory"]
