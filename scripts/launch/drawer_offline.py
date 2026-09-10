@@ -366,8 +366,24 @@ def _validate_served_metadata(
     *,
     requires_memory_config: bool,
 ) -> None:
+    memory_config = metadata.get("memory_config")
+    if requires_memory_config and not isinstance(memory_config, Mapping):
+        raise ValueError("Memory-sidecar replay requires checkpoint metadata.memory_config")
+    if isinstance(memory_config, Mapping):
+        execution_rows = memory_config["protocol"]["execution"]["rows"]
+        if isinstance(execution_rows, bool) or not isinstance(execution_rows, int) or execution_rows <= 0:
+            raise ValueError("Checkpoint memory_config execution.rows must be a positive integer")
+        if scheduler._move_steps != execution_rows:
+            raise ValueError("Scheduler move_steps does not match checkpoint memory_config execution.rows")
+        if expected_execution_rows is not None and execution_rows != expected_execution_rows:
+            raise ValueError("Checkpoint memory_config execution.rows does not match manifest execution rows")
     for name, value in expected.items():
         actual = metadata.get(name)
+        # Dataset sampling stride is not execution K. Memory v1 owns K in
+        # execution.rows and need not expose a top-level sampling stride.
+        # If the policy does expose sampling stride, still check that value.
+        if name == "query_stride" and actual is None and isinstance(memory_config, Mapping):
+            continue
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             if (
                 not isinstance(actual, (int, float))
@@ -377,8 +393,6 @@ def _validate_served_metadata(
                 raise ValueError(f"Served metadata {name}={actual!r} does not match manifest {value!r}")
         elif actual != value:
             raise ValueError(f"Served metadata {name}={actual!r} does not match manifest {value!r}")
-    if requires_memory_config and not isinstance(metadata.get("memory_config"), Mapping):
-        raise ValueError("Memory-sidecar replay requires checkpoint metadata.memory_config")
     if expected_execution_rows is not None and scheduler._move_steps != expected_execution_rows:
         raise ValueError(
             "Checkpoint memory_config execution.rows does not match manifest: "

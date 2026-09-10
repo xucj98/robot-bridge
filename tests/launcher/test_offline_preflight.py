@@ -114,3 +114,62 @@ def test_main_mismatch_stops_policy_before_episode(launcher, tmp_path, monkeypat
     provenance = json.loads((output / 'provenance.json').read_text())
     assert provenance['source_commits']['OpenPI'] == 'abc'
     assert provenance['policy_runtime']['source']['root'] == 'actual'
+
+
+@pytest.fixture
+def real_wash_timing():
+    # Timing/schema projection of the first real 20k served_metadata.json,
+    # wash_memory_v1_20k_offline5ep/wash_full (2026-09-11).
+    return json.loads((Path(__file__).parent / 'fixtures/wash_full_20k_timing.json').read_text())
+
+
+def test_real_wash_missing_sampling_stride_uses_schema_k(launcher, real_wash_timing):
+    from types import SimpleNamespace
+    assert 'query_stride' not in real_wash_timing
+    expected = {'policy_hz': 15, 'action_horizon': 50, 'query_stride': 7}
+    # Sampling stride 7 is deliberately different from execution K30.
+    launcher._validate_served_metadata(
+        real_wash_timing, expected, 30, SimpleNamespace(_move_steps=30), requires_memory_config=True)
+    real_wash_timing['query_stride'] = None
+    launcher._validate_served_metadata(
+        real_wash_timing, expected, 30, SimpleNamespace(_move_steps=30), requires_memory_config=True)
+    real_wash_timing['query_stride'] = 7
+    launcher._validate_served_metadata(
+        real_wash_timing, expected, 30, SimpleNamespace(_move_steps=30), requires_memory_config=True)
+    real_wash_timing['query_stride'] = 8
+    with pytest.raises(ValueError, match='query_stride'):
+        launcher._validate_served_metadata(
+            real_wash_timing, expected, 30, SimpleNamespace(_move_steps=30), requires_memory_config=True)
+
+
+@pytest.mark.parametrize('expected_k,scheduler_k,schema_k', [(31, 30, 30), (30, 29, 30), (30, 30, 29)])
+def test_execution_k_conflicts_rejected(launcher, real_wash_timing, expected_k, scheduler_k, schema_k):
+    from types import SimpleNamespace
+    real_wash_timing['memory_config']['protocol']['execution']['rows'] = schema_k
+    with pytest.raises(ValueError, match='execution.rows'):
+        launcher._validate_served_metadata(
+            real_wash_timing, {'policy_hz': 15, 'action_horizon': 50}, expected_k,
+            SimpleNamespace(_move_steps=scheduler_k), requires_memory_config=True)
+
+
+@pytest.mark.parametrize('name,value', [('policy_hz', 16), ('action_horizon', 51)])
+def test_real_wash_frequency_horizon_still_checked(launcher, real_wash_timing, name, value):
+    from types import SimpleNamespace
+    real_wash_timing[name] = value
+    with pytest.raises(ValueError, match=name):
+        launcher._validate_served_metadata(
+            real_wash_timing, {'policy_hz': 15, 'action_horizon': 50}, 30,
+            SimpleNamespace(_move_steps=30), requires_memory_config=True)
+
+
+def test_legacy_still_requires_sampling_stride(launcher):
+    from types import SimpleNamespace
+    metadata = {'policy_hz': 15, 'action_horizon': 30, 'query_stride': 15}
+    expected = dict(metadata)
+    launcher._validate_served_metadata(
+        metadata, expected, None, SimpleNamespace(_move_steps=15), requires_memory_config=False)
+    for value in (None, 30):
+        metadata['query_stride'] = value
+        with pytest.raises(ValueError, match='query_stride'):
+            launcher._validate_served_metadata(
+                metadata, expected, None, SimpleNamespace(_move_steps=15), requires_memory_config=False)
