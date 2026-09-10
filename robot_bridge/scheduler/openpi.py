@@ -337,16 +337,25 @@ class OpenPiScheduler(SchedulerBase):
                 logger.info("Prompt %d%s %s", i, marker, prompt)
 
     def _set_prompt(self, index: int):
-        if index >= len(self._prompts):
+        if not 0 <= index < len(self._prompts):
             logger.warning(
                 "No prompt %d (checkpoint has %d prompts)", index, len(self._prompts)
             )
             return
-        if self._prompts[index] == self._prompt:
+        self._apply_prompt(self._prompts[index])
+
+    def _set_prompt_text(self, prompt: str):
+        """Set the literal policy instruction, independent of training metadata."""
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 2000:
+            raise ValueError("prompt must be nonempty text (maximum 2000 characters)")
+        self._apply_prompt(prompt.strip())
+
+    def _apply_prompt(self, prompt: str):
+        if prompt == self._prompt:
             return
-        self._prompt = self._prompts[index]
+        self._prompt = prompt
         self._context_epoch += 1
-        logger.info("Prompt → %d: %s", index, self._prompt)
+        logger.info("Prompt → %s", self._prompt)
         # Same staleness rule as a phase change: a chunk inferred with
         # the old prompt is dropped; release the single-step gate.
         self._step_event.set()
@@ -481,6 +490,7 @@ class OpenPiScheduler(SchedulerBase):
     def control_actions(self) -> Dict[str, Any]:
         actions = super().control_actions()
         actions.update({
+            "set_prompt_text": lambda args: self._set_prompt_text(args.get("prompt")),
             "adjust_latency": lambda args: self._adjust_latency(int(args["delta"])),
             "adjust_move_steps": lambda args: self._adjust_move_steps(int(args["delta"])),
             "toggle_single_step": lambda args: self._on_key_s(),

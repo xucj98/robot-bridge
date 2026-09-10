@@ -236,3 +236,35 @@ def test_robot_server_get_log_cmd(control_stack):
         assert isinstance(resp["lines"], list) and len(resp["lines"]) <= 10
     finally:
         client.close()
+
+
+def test_custom_prompt_text_validates_and_preserves_training_list(control_stack):
+    scheduler = control_stack
+    client = JsonControlClient(PORT + 2)
+    original, prompts, epoch = scheduler._prompt, list(scheduler._prompts), scheduler._context_epoch
+    instruction = "把红杯放到 {box} 旁。\n然后松开夹爪。"
+    try:
+        result = client.call({"cmd": "action", "name": "set_prompt_text", "args": {"prompt": instruction}})
+        assert result["status"] == "ok"
+        state = client.call({"cmd": "status"})["state"]
+        assert state["prompt"] == instruction and state["prompts"] == prompts
+        assert scheduler._context_epoch == epoch + 1
+        # Repeating the same literal text does not invalidate another chunk.
+        client.call({"cmd": "action", "name": "set_prompt_text", "args": {"prompt": instruction}})
+        assert scheduler._context_epoch == epoch + 1
+        for invalid in (None, "", " ", 42, "x" * 2001):
+            result = client.call({"cmd": "action", "name": "set_prompt_text", "args": {"prompt": invalid}})
+            assert result["status"] == "error"
+            assert scheduler._prompt == instruction and scheduler._context_epoch == epoch + 1
+        # Text support remains available when metadata has no prompt presets.
+        scheduler._prompts = []
+        assert "set_prompt_text" in scheduler.control_actions()
+        result = client.call({"cmd": "action", "name": "set_prompt_text", "args": {"prompt": "another task"}})
+        assert result["status"] == "ok" and scheduler._prompt == "another task"
+        scheduler._prompts = ["  original preset spacing  "]
+        client.call({"cmd": "action", "name": "set_prompt", "args": {"index": 0}})
+        assert scheduler._prompt == scheduler._prompts[0]
+    finally:
+        scheduler._prompts = prompts
+        scheduler._set_prompt_text(original)
+        client.close()

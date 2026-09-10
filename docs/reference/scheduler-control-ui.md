@@ -104,6 +104,7 @@ policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理�
 | `set_phase` | `{"phase": 0-9}` | openpi scheduler（带 phase 模型） |
 | `toggle_phase_lock` | — | openpi scheduler（带 phase 模型） |
 | `set_prompt` | `{"index": N}` | openpi scheduler（带 prompt 模型） |
+| `set_prompt_text` | `{"prompt": "完整 instruction"}` | openpi / openpi_takeover，无需预置 prompts |
 | `press_digit` | `{"digit": 0-9}` | openpi scheduler（按 digit_mode 设 phase 或选 prompt） |
 | `toggle_digit_mode` | — | openpi scheduler（phase+prompt 模型） |
 | `adjust_latency` | `{"delta": ±1}` | openpi scheduler |
@@ -118,6 +119,12 @@ policy/robot/master 的日志通过 scheduler 已有的 transport 连接代理�
 
 `status` 返回的 `actions` 字段是当前 scheduler 注册的动作名列表，UI 据此
 决定按钮显示与快捷键绑定。
+
+外部 manual_bridge 操作页通过 `set_prompt_text` 传入自定义指令。支持最多 2000 个
+字符，去掉首尾空白并保留内部换行；空文本及非字符串返回 error。
+该动作更新 `status.prompt` 和下一次 policy 请求的 `prompt`，不改写训练 `prompts`
+列表。与按索引换 prompt 一样，指令改变会使旧上下文推理出的 chunk 失效；重复设置
+相同文本不会再次使预测失效。文本接口也适用于 metadata 不带预置 prompts 的模型。
 
 ## 远端 tmux 会话
 
