@@ -400,28 +400,57 @@ function render() {
     lock.innerHTML = (s.phase_locked ? "🔒 已锁定（点击解锁）" : "🔓 锁定 phase") + "<kbd>L</kbd>";
   }
 
-  // shared-memory task stage
+  // shared memory: Memory v1 supplies an ordered field list, while old
+  // checkpoints retain their one-stage labels payload.
   const memory = s.memory;
-  const hasMemory = !!memory && Array.isArray(memory.labels) && memory.labels.length > 0;
+  const memoryFields = Array.isArray(memory?.fields) ? memory.fields : [];
+  const hasMemory = memoryFields.length > 0 ||
+    (!!memory && Array.isArray(memory.labels) && memory.labels.length > 0);
   setShown("sec-memory", hasMemory);
   if (hasMemory) {
     document.getElementById("memory-title").textContent =
-      `任务阶段（${memory.name || "memory"}）`;
-    document.getElementById("memory-cur").textContent = memory.value == null
-      ? "当前: 未知"
-      : `当前: ${memory.value} · ${memory.label || "未命名"}`;
+      memoryFields.length > 0 ? "任务记忆" : `任务阶段（${memory.name || "memory"}）`;
     const box = document.getElementById("memory-btns");
     box.innerHTML = "";
-    memory.labels.forEach((label, value) => {
-      const b = document.createElement("button");
-      b.className = "phase-btn" + (memory.value === value ? " active" : "");
-      b.textContent = value;
-      const small = document.createElement("small");
-      small.textContent = label;
-      b.appendChild(small);
-      b.onclick = () => action("set_memory", {value});
-      box.appendChild(b);
-    });
+    if (memoryFields.length > 0) {
+      document.getElementById("memory-cur").textContent = "";
+      memoryFields.forEach((field) => {
+        const group = document.createElement("div");
+        group.style.width = "100%";
+        const title = document.createElement("div");
+        title.className = "kv";
+        title.textContent = `${field.name}: ${field.value ?? "?"} · ${field.label || "未命名"}`;
+        group.appendChild(title);
+        const choices = document.createElement("div");
+        choices.className = "row";
+        (field.values || []).forEach((label, value) => {
+          const b = document.createElement("button");
+          b.className = "phase-btn" + (field.value === value ? " active" : "");
+          b.textContent = value;
+          const small = document.createElement("small");
+          small.textContent = label;
+          b.appendChild(small);
+          b.onclick = () => action("set_memory", {field: field.name, value});
+          choices.appendChild(b);
+        });
+        group.appendChild(choices);
+        box.appendChild(group);
+      });
+    } else {
+      document.getElementById("memory-cur").textContent = memory.value == null
+        ? "当前: 未知"
+        : `当前: ${memory.value} · ${memory.label || "未命名"}`;
+      memory.labels.forEach((label, value) => {
+        const b = document.createElement("button");
+        b.className = "phase-btn" + (memory.value === value ? " active" : "");
+        b.textContent = value;
+        const small = document.createElement("small");
+        small.textContent = label;
+        b.appendChild(small);
+        b.onclick = () => action("set_memory", {value});
+        box.appendChild(b);
+      });
+    }
   }
 
   // prompts

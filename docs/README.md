@@ -25,6 +25,7 @@
 | [robot-server-api.md](reference/robot-server-api.md) | robot server 全部命令与字段；X1 Pro / X1 / Master / Offline controller 差异 |
 | [policy-server-api.md](reference/policy-server-api.md) | policy server 命令、checkpoint metadata 字段；Mock / Move / OpenPI backend |
 | [scheduler-control-ui.md](reference/scheduler-control-ui.md) | 操作 Web UI 与 control 协议、动作表、快捷键、远端 tmux 会话 |
+| [memory-v1-scheduler.md](reference/memory-v1-scheduler.md) | Memory v1 scheduler 反馈契约，以及旧 full H50/K30 的显式 F0 行选择诊断 |
 | [policy-manager-api.md](reference/policy-manager-api.md) | Policy manager 的 WS 命令面、status 结构、端口冲突错误、本地目录与 sidecar、训练服务器列表的权威规则 |
 | [data-collection-format.md](reference/data-collection-format.md) | 数据采集与训练格式：robot-bridge 实际产出（权威）+ 厂商格式对照 |
 | [ros2-interface.md](reference/ros2-interface.md) | 底层 ROS2 话题/服务/模式值（主臂模式切换、录制容器） |

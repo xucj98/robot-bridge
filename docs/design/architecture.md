@@ -119,8 +119,8 @@ class SchedulerBase:
     def build_obs_request(self) -> dict
         """构建 get_obs 请求：查询哪些时间戳字段、可选 wait_condition。"""
 
-    def build_policy_obs(self, robot_obs: dict) -> dict
-        """将机器人观测转换为策略输入。"""
+    def build_policy_obs(self, robot_obs: dict) -> dict | None
+        """将机器人观测转换为策略输入；返回 None 表示本轮跳过 infer/execute。"""
 
     def build_act_request(self, policy_result: dict, robot_obs: dict) -> dict | None
         """从策略输出构建完整 execute 请求（含 actions、blocking）。
@@ -195,7 +195,7 @@ Takeover 调度器（`openpi_takeover`）连接第三个服务 `--master-url`（
 
 ```
 1. build_obs_request → get_obs → Robot Server
-2. build_policy_obs   — 机器人观测 → 策略输入（状态序列、JPEG 解码）
+2. build_policy_obs   — 机器人观测 → 策略输入（状态序列、JPEG 解码；None 则跳过 infer/execute）
 3. infer → Policy Server                          (~77ms GPU)
 4. build_act_request  — 策略输出 → execute 请求（提取、插值）
 5. execute → Robot Server（压入执行队列）

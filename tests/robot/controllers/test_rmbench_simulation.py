@@ -125,6 +125,9 @@ def test_worker_queue_early_finish_and_render_rules(tmp_path, monkeypatch):
     worker.execute({"arms": np.array([[1] * 14, [9] + [0] * 13, [3] * 14], np.float32)})
     stepped = worker.get_obs(wait_condition={"action_queue_remaining": 1})
     assert stepped["logical_step"] == 2
+    # The second command reaches the task's terminal state, which clears the
+    # unexecuted tail; completed work remains explicit.
+    assert stepped["execution_progress"] == {"completed": 2, "queued": 0}
     assert stepped["episode_status"]["state"] == "success"
     assert stepped["episode_done"] and stepped["qpos"].shape == (14,)
     assert stepped["episode_status"]["terminal"] and worker.is_idle()

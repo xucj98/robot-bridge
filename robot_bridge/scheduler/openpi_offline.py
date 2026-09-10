@@ -50,6 +50,7 @@ from typing import Any, Dict
 import numpy as np
 
 from robot_bridge.scheduler.base import SchedulerBase
+from robot_bridge.scheduler.memory_context import MemoryContext, MemoryPrediction
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +122,9 @@ class OpenPiOfflineScheduler(SchedulerBase):
         self._configure_robot()
 
     def init_state(self):
+        previous_context = getattr(self, "_memory_context", None)
+        if previous_context is not None:
+            previous_context.drop_pending("episode reset")
         self._pending_feedback = None
         self._state_history_size = self.resolve_param("state_history_size", self._state_history_size)
         self._state_future_size = self.resolve_param("state_future_size", self._state_future_size)
@@ -158,7 +162,21 @@ class OpenPiOfflineScheduler(SchedulerBase):
         self._memory_ids = None
         self._dense_memory = None
         self._memory_slice = None
-        if self._has_memory:
+        self._memory_context = MemoryContext.from_checkpoint_metadata(
+            self._policy_meta,
+            robot_dim=int(
+                self._policy_meta.get(
+                    "action_dim", self._slave_dim if self._s2m else self._master_end
+                )
+            ),
+            padded_dim=self._state_width,
+        )
+        self._pending_memory_prediction: tuple[
+            MemoryPrediction, Dict[str, Any], tuple[int, ...], tuple[int, ...]
+        ] | None = None
+        if self._memory_context is not None:
+            self._init_memory_config()
+        elif self._has_memory:
             self._memory_representation = str(self._memory_spec.get("representation") or "")
             fields = self._memory_spec.get("fields") or [self._memory_spec.get("field") or {}]
             field = fields[0]
@@ -198,6 +216,8 @@ class OpenPiOfflineScheduler(SchedulerBase):
         # are known.  The source only decides their values (GT vs
         # pending queue).  latency_step = 0 → no known future.
         self._master_future_count = min(self._latency_step, self._state_future_size)
+        self._iter_latency = self._latency_step
+        self._iter_master_future_count = self._master_future_count
 
         prompts = self._policy_meta.get("prompts") or []
         if self._prompt_config is not None:
@@ -213,6 +233,60 @@ class OpenPiOfflineScheduler(SchedulerBase):
             self._state_seq_len, self._master_future_count, self._has_phase,
             self._memory_representation,
         )
+
+    def _init_memory_config(self):
+        assert self._memory_context is not None
+        checkpoint_horizon = self._policy_meta.get("action_horizon")
+        if checkpoint_horizon is None:
+            raise ValueError("Memory v1 offline scheduler requires checkpoint action_horizon metadata")
+        if self._memory_context.action_horizon != int(checkpoint_horizon):
+            raise ValueError(
+                "memory_config action_horizon="
+                f"{self._memory_context.action_horizon} does not match checkpoint action_horizon="
+                f"{checkpoint_horizon}"
+            )
+        if self._move_steps != self._memory_context.execution_rows:
+            logger.warning(
+                "memory_config execution.rows=%d overrides scheduler move_steps=%d",
+                self._memory_context.execution_rows,
+                self._move_steps,
+            )
+            self._move_steps = self._memory_context.execution_rows
+        if self._latency_step + self._move_steps > self._memory_context.action_horizon:
+            raise ValueError(
+                "Memory v1 requires latency_step + execution.rows <= action_horizon; "
+                f"got {self._latency_step} + {self._move_steps} > {self._memory_context.action_horizon}"
+            )
+        if self._memory_context.requires_execution_progress:
+            self._configure_memory_execution_progress()
+        self._memory_spec = None
+        self._has_memory = self._memory_context.has_fields
+        self._memory_representation = self._memory_context.spec.representation
+        self._memory_input_state_dim = self._memory_context.spec.robot_dim
+        required_state_dim = self._slave_dim if self._s2m else self._master_end
+        if self._memory_input_state_dim < required_state_dim:
+            raise ValueError(
+                "Memory v1 robot_dim cannot hold this offline scheduler's state layout: "
+                f"{self._memory_input_state_dim} < {required_state_dim}"
+            )
+        if self._has_phase and self._phase_col >= self._memory_input_state_dim:
+            raise ValueError(
+                "Memory v1 robot_dim cannot hold the checkpoint phase column; "
+                "use a matching robot-state transform or remove legacy key_state metadata"
+            )
+
+    def _configure_memory_execution_progress(self):
+        assert self._memory_context is not None
+        try:
+            response = self._robot_client.call({"cmd": "get_metadata"})
+        except Exception as exc:
+            raise RuntimeError("Could not fetch offline controller metadata for Memory v1") from exc
+        if response.get("status") != "ok":
+            raise RuntimeError(f"Offline controller get_metadata failed: {response}")
+        metadata = response.get("metadata")
+        if not isinstance(metadata, dict):
+            raise TypeError("Offline controller get_metadata response metadata must be a mapping")
+        self._memory_context.configure_execution_progress(metadata)
 
     def _configure_robot(self):
         """Push control rate, evaluation metadata, and context sources."""
@@ -237,13 +311,19 @@ class OpenPiOfflineScheduler(SchedulerBase):
     # Build requests (subclass interface)
     # ------------------------------------------------------------------
     def build_obs_request(self) -> Dict[str, Any]:
+        memory_drain = (
+            self._memory_context is not None
+            and self._memory_context.waits_for_synchronous_completion
+        )
+        self._iter_latency = 0 if memory_drain else self._latency_step
+        self._iter_master_future_count = min(self._iter_latency, self._state_future_size)
         dt = self._state_step / self._policy_hz
         history_ts = [-i * dt for i in range(self._state_history_size, 0, -1)] + [0.0]
 
         req = {
             "cmd": "get_obs",
             "slave_state_ts": history_ts,
-            "master_state_ts": history_ts + [(i + 1) * dt for i in range(self._master_future_count)],
+            "master_state_ts": history_ts + [(i + 1) * dt for i in range(self._iter_master_future_count)],
             "image_ts": [0.0],
         }
         if self._s2m:
@@ -257,7 +337,10 @@ class OpenPiOfflineScheduler(SchedulerBase):
             req["image_format"] = self._image_format
 
         if not self._auto_starting:
-            req["wait_condition"] = {"action_queue_remaining": self._latency_step}
+            req["wait_condition"] = {"action_queue_remaining": self._iter_latency}
+
+        if self._memory_context is not None:
+            self._memory_context.apply_wait_condition(req)
 
         return req
 
@@ -269,6 +352,9 @@ class OpenPiOfflineScheduler(SchedulerBase):
         marked with mask=1, matching the training-time random_drop
         augmentation.
         """
+        if self._memory_context is not None:
+            self._memory_context.observe(robot_obs)
+
         past_count = self._state_history_size + 1
 
         slave_seq = np.asarray(robot_obs["slave_state"], dtype=np.float32)
@@ -276,7 +362,10 @@ class OpenPiOfflineScheduler(SchedulerBase):
             [slave_seq, np.repeat(slave_seq[-1:], self._state_future_size, axis=0)]
         )
 
-        state = np.zeros((self._state_seq_len, self._state_width), dtype=np.float32)
+        input_state_width = (
+            self._memory_input_state_dim if self._memory_context is not None else self._state_width
+        )
+        state = np.zeros((self._state_seq_len, input_state_width), dtype=np.float32)
         state[:, : self._slave_dim] = slave_seq
         master_pad = 0
         if not self._s2m:
@@ -293,12 +382,12 @@ class OpenPiOfflineScheduler(SchedulerBase):
             # Single scalar filled into every row, matching training.
             phase = float(np.asarray(robot_obs["phase"]).reshape(-1)[0])
             state[:, self._phase_col] = phase
-        if self._memory_representation == "full_state":
+        if self._memory_context is None and self._memory_representation == "full_state":
             state[:, self._memory_slice] = self._dense_memory
 
         # Mask padded (inpainting) master frames
-        if master_pad > 0:
-            state[past_count + self._master_future_count :, -1] = 1.0
+        if master_pad > 0 and self._memory_context is None:
+            state[past_count + self._iter_master_future_count :, -1] = 1.0
 
         images = robot_obs["images"]
         if self._image_format is not None and self._image_format.get("encoding") == "jpeg":
@@ -314,7 +403,9 @@ class OpenPiOfflineScheduler(SchedulerBase):
             "prompt": robot_obs.get("prompt") or self._default_prompt,
             "state": state[0] if self._s2m else state,
         }
-        if self._memory_ids is not None:
+        if self._memory_context is not None:
+            self._memory_context.add_inputs(policy_obs)
+        elif self._memory_ids is not None:
             policy_obs["key_state_input_ids"] = self._memory_ids.copy()
         return policy_obs
 
@@ -324,14 +415,30 @@ class OpenPiOfflineScheduler(SchedulerBase):
         The first latency_step predictions are skipped (they "execute
         during inference"); with latency_step = 0 nothing is skipped.
         """
+        if self._pending_memory_prediction is not None:
+            prediction, _, _, _ = self._pending_memory_prediction
+            assert self._memory_context is not None
+            self._memory_context.discard_prediction(prediction, "superseded before execute")
+        self._pending_memory_prediction = None
         self._pending_feedback = None
         feedback = {}
         actions = np.asarray(policy_result["actions"], dtype=np.float32)
 
-        # Memory is a query-level recurrent value owned exclusively by the
-        # scheduler. Full-state predicts it in the continuous action block;
-        # serial-soft returns it as an extra infer-dictionary field.
-        if self._memory_representation == "full_state":
+        if actions.ndim != 2:
+            raise ValueError(f"Policy returned actions with shape {actions.shape}, expected (rows, columns)")
+
+        # New-schema transforms return robot actions separately from the
+        # decoded semantic IDs.  Legacy branches below keep their established
+        # dense-tail / key-state wire contracts.
+        if (
+            self._memory_context is not None
+            and actions.shape[-1] != self._memory_context.spec.robot_dim
+        ):
+            raise ValueError(
+                "Memory v1 actions must contain only the declared robot width "
+                f"{self._memory_context.spec.robot_dim}, got {actions.shape[-1]}"
+            )
+        if self._memory_context is None and self._memory_representation == "full_state":
             if actions.shape[1] < self._memory_slice.stop:
                 raise ValueError(
                     f"Full-state actions width {actions.shape[1]} does not contain {self._memory_slice}"
@@ -347,8 +454,12 @@ class OpenPiOfflineScheduler(SchedulerBase):
                 )
             feedback["memory_ids"] = predicted.copy()
 
-        start = self._latency_step
+        start = self._iter_latency
         end = start + self._move_steps
+        if end > len(actions):
+            raise ValueError(
+                f"Policy returned {len(actions)} action rows, but this iteration needs rows [0, {end})"
+            )
         lo, hi = self._action_range
         if self._s2m and actions.shape[1] != self._policy_meta["action_dim"]:
             raise ValueError("S2M action width does not match checkpoint metadata")
@@ -364,9 +475,17 @@ class OpenPiOfflineScheduler(SchedulerBase):
                 int(robot_obs["offline_target_index"]) + np.arange(start, min(end, len(actions)))
             )
             exec_actions["query_target_index"] = int(robot_obs["offline_target_index"])
-            exec_actions["memory_prediction"] = (
-                actions[start:end, self._memory_slice].copy()
-                if self._dense_memory is not None else feedback["memory_ids"][None, :]
+            if self._memory_context is None:
+                exec_actions["memory_prediction"] = (
+                    actions[start:end, self._memory_slice].copy()
+                    if self._dense_memory is not None else feedback["memory_ids"][None, :]
+                )
+        if self._memory_context is not None and self._memory_context.requires_prediction:
+            self._pending_memory_prediction = (
+                self._memory_context.decode_prediction(policy_result),
+                robot_obs,
+                tuple(range(start, end)),
+                (1,) * self._move_steps,
             )
         self._pending_feedback = feedback
 
@@ -380,10 +499,37 @@ class OpenPiOfflineScheduler(SchedulerBase):
         """Commit query feedback only after the robot accepts the chunk."""
         feedback = self._pending_feedback
         self._pending_feedback = None
+        pending_memory = self._pending_memory_prediction
+        self._pending_memory_prediction = None
         if feedback is None:
+            if pending_memory is not None:
+                assert self._memory_context is not None
+                self._memory_context.discard_prediction(pending_memory[0], "missing execute feedback")
             return
+        if self._memory_context is not None and self._memory_context.requires_prediction:
+            if pending_memory is None:
+                raise RuntimeError("Missing Memory v1 prediction for accepted offline chunk")
+            prediction, source_obs, rows, commands_per_row = pending_memory
+            self._memory_context.accept(
+                prediction,
+                executed_rows=rows,
+                commands_per_row=commands_per_row,
+                robot_obs=source_obs,
+            )
         if "dense_memory" in feedback:
             self._dense_memory = feedback["dense_memory"]
         if "memory_ids" in feedback:
             self._memory_ids = feedback["memory_ids"]
         self._auto_starting = False
+
+    def get_status(self) -> Dict[str, Any]:
+        status = super().get_status()
+        status.update({
+            "move_steps": self._move_steps,
+            "memory_representation": self._memory_representation,
+            "memory": None if self._memory_context is None else self._memory_context.status(),
+            "memory_diagnostics": (
+                None if self._memory_context is None else self._memory_context.diagnostics()
+            ),
+        })
+        return status

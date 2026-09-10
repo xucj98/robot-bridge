@@ -162,3 +162,24 @@ def test_backend_keeps_serial_sidecars_and_normalizes_actions() -> None:
 def test_backend_reset_is_explicit_stateless_noop() -> None:
     backend = object.__new__(OpenPiBackend)
     assert backend.reset() is None
+
+
+def test_backend_forwards_checkpoint_memory_config_unchanged(tmp_path: Path) -> None:
+    memory_config = {
+        "schema_version": 1,
+        "memory": [],
+    }
+
+    metadata = _backend(
+        tmp_path,
+        policy_metadata={"memory_config": memory_config},
+    ).get_metadata()
+
+    assert metadata["memory_config"] is memory_config
+    assert "memory" not in metadata
+
+
+def test_backend_omits_memory_config_for_legacy_checkpoint(tmp_path: Path) -> None:
+    metadata = _backend(tmp_path).get_metadata()
+
+    assert "memory_config" not in metadata

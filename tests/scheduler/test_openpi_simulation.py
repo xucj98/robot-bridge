@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from robot_bridge.scheduler.openpi_simulation import OpenPiSimulationScheduler
 
@@ -37,6 +38,48 @@ def _scheduler(representation: str) -> OpenPiSimulationScheduler:
     scheduler._prompt_config = None
     scheduler.init_state()
     return scheduler
+
+
+def _f0_scheduler(selector: dict[str, int | str] | None) -> OpenPiSimulationScheduler:
+    """Build the old H50 full-state checkpoint shape used by F0 diagnostics."""
+
+    scheduler = object.__new__(OpenPiSimulationScheduler)
+    scheduler._policy_meta = _metadata("full_state")
+    scheduler._policy_meta["action_horizon"] = 50
+    scheduler._policy_meta["query_stride"] = 30
+    scheduler._policy_meta["memory"]["fields"] = [
+        _field("phase", ["zero", "one", "two"], 14, 17),
+        _field("side", ["zero", "one", "two"], 17, 20),
+        _field("button", ["zero", "one", "two"], 20, 23),
+    ]
+    scheduler._policy_meta["memory"]["initial_ids"] = [0, 0, 0]
+    scheduler._policy_meta["memory"]["dense_layout"]["memory_dim"] = [14, 23]
+    scheduler._move_steps_config = 30
+    scheduler._prompt_config = None
+    scheduler._legacy_full_feedback_selector_config = selector
+    # object.__new__ keeps this unit test free of transport setup; these are
+    # the two base-class fields required to inspect the public status payload.
+    scheduler._iteration = 0
+    scheduler._person = ""
+    scheduler.init_state()
+    return scheduler
+
+
+def _f0_actions() -> np.ndarray:
+    actions = np.zeros((50, 32), dtype=np.float32)
+    for row in range(50):
+        for field in range(3):
+            start = 14 + field * 3
+            actions[row, start : start + 3] = -1.0
+            actions[row, start + (row + field) % 3] = 10.0
+    return actions
+
+
+def _f0_memory_row(row: int) -> np.ndarray:
+    memory = np.zeros(9, dtype=np.float32)
+    for field in range(3):
+        memory[field * 3 + (row + field) % 3] = 1.0
+    return memory
 
 
 def _obs(logical_step: int, *, terminal: bool = False, prompt: str | None = "move the blocks") -> dict:
@@ -96,6 +139,90 @@ def test_full_state_scheduler_uses_executed_tail_and_controller_wire_format() ->
 
     next_policy_obs = scheduler.build_policy_obs(_obs(12))
     np.testing.assert_array_equal(next_policy_obs["state"][14:17], [0.0, 0.0, 1.0])
+
+
+@pytest.mark.parametrize("model_row", [0, 19, 29, 49])
+def test_legacy_full_f0_selector_uses_one_row_for_every_field_and_records_trace(model_row: int) -> None:
+    scheduler = _f0_scheduler({"kind": "index", "value": model_row})
+    source_obs = _obs(100)
+    scheduler.build_policy_obs(source_obs)
+
+    request = scheduler.build_act_request({"actions": _f0_actions()}, source_obs)
+    assert request is not None
+    assert request["actions"]["arms"].shape == (30, 14)  # F0 execution stays K30.
+    scheduler.after_execute(request)
+
+    next_obs = scheduler.build_policy_obs(_obs(130))
+    np.testing.assert_array_equal(next_obs["state"][14:23], _f0_memory_row(model_row))
+
+    diagnostics = scheduler.get_status()["memory_diagnostics"]
+    assert diagnostics["selector"] == {"kind": "index", "value": model_row}
+    trace = diagnostics["traces"][-1]
+    assert trace["planned_k"] == trace["actual_k"] == 30
+    assert trace["executed_prediction_rows"] == 30
+    assert trace["selected_row"] == {
+        "model_index": model_row,
+        "row_number": model_row + 1,
+        "was_executed": model_row < 30,
+    }
+    assert [field["name"] for field in trace["selected_fields"]] == ["phase", "side", "button"]
+    assert [field["value"] for field in trace["fields_after"]] == [
+        (model_row + field) % 3 for field in range(3)
+    ]
+
+
+def test_legacy_full_last_executed_selector_is_equivalent_to_row30_after_k30() -> None:
+    baseline = _f0_scheduler({"kind": "last_executed"})
+    explicit_row30 = _f0_scheduler({"kind": "index", "value": 29})
+    actions = _f0_actions()
+    for scheduler in (baseline, explicit_row30):
+        source_obs = _obs(100)
+        scheduler.build_policy_obs(source_obs)
+        request = scheduler.build_act_request({"actions": actions}, source_obs)
+        assert request is not None
+        scheduler.after_execute(request)
+        scheduler.build_policy_obs(_obs(130))
+
+    np.testing.assert_array_equal(baseline._dense_memory, explicit_row30._dense_memory)
+    baseline_trace = baseline.get_status()["memory_diagnostics"]["traces"][-1]
+    assert baseline_trace["selected_row"] == {
+        "model_index": 29,
+        "row_number": 30,
+        "was_executed": True,
+    }
+
+
+def test_legacy_full_f0_terminal_chunk_records_actual_k_without_a_next_query() -> None:
+    scheduler = _f0_scheduler({"kind": "index", "value": 49})
+    source_obs = _obs(100)
+    scheduler.build_policy_obs(source_obs)
+    request = scheduler.build_act_request({"actions": _f0_actions()}, source_obs)
+    assert request is not None
+    scheduler.after_execute(request)
+
+    scheduler.build_policy_obs(_obs(110, terminal=True))
+
+    trace = scheduler.get_status()["memory_diagnostics"]["traces"][-1]
+    assert trace["actual_k"] == 10
+    assert trace["selected_row"] == {
+        "model_index": 49,
+        "row_number": 50,
+        "was_executed": False,
+    }
+    assert trace["next_query"] is False
+    assert scheduler.build_act_request({"actions": _f0_actions()}, _obs(110, terminal=True)) is None
+
+
+def test_legacy_full_selector_rejects_a_row_outside_the_model_horizon() -> None:
+    scheduler = object.__new__(OpenPiSimulationScheduler)
+    scheduler._policy_meta = _metadata("full_state")
+    scheduler._policy_meta["action_horizon"] = 50
+    scheduler._move_steps_config = 30
+    scheduler._prompt_config = None
+    scheduler._legacy_full_feedback_selector_config = {"kind": "index", "value": 50}
+
+    with pytest.raises(ValueError, match="within the model horizon"):
+        scheduler.init_state()
 
 
 def test_full_state_scheduler_projects_executed_tail_to_ordinary_one_hot_fields() -> None:
@@ -184,9 +311,46 @@ def test_serial_scheduler_commits_prediction_only_after_execute() -> None:
 def test_terminal_observation_does_not_enqueue_actions() -> None:
     scheduler = _scheduler("full_state")
     terminal_obs = _obs(5, terminal=True)
-    scheduler.build_policy_obs(terminal_obs)
+    assert scheduler.build_policy_obs(terminal_obs) is None
 
     assert scheduler.build_act_request({"actions": np.zeros((4, 32), dtype=np.float32)}, terminal_obs) is None
+
+
+def test_terminal_observation_skips_policy_infer_and_records_f0_trace() -> None:
+    from types import SimpleNamespace
+
+    scheduler = _f0_scheduler({"kind": "index", "value": 49})
+    source_obs = _obs(100)
+    scheduler.build_policy_obs(source_obs)
+    request = scheduler.build_act_request({"actions": _f0_actions()}, source_obs)
+    assert request is not None
+    scheduler.after_execute(request)
+
+    policy_requests: list[dict] = []
+
+    def policy_call(request: dict) -> dict:
+        policy_requests.append(request)
+        return {"status": "ok", "actions": _f0_actions()}
+
+    robot_requests: list[dict] = []
+
+    def robot_call(request: dict) -> dict:
+        robot_requests.append(request)
+        return {"status": "ok", "obs": _obs(110, terminal=True)}
+
+    scheduler._policy_reset_pending = True
+    scheduler._policy_client = SimpleNamespace(call=policy_call)
+    scheduler._robot_client = SimpleNamespace(call=robot_call)
+
+    assert scheduler.run_iteration() == "skip"
+    assert [request["cmd"] for request in policy_requests] == ["reset"]
+    assert sum(request["cmd"] == "infer" for request in policy_requests) == 0
+    assert scheduler._policy_reset_pending is False
+    assert [request["cmd"] for request in robot_requests] == ["get_obs"]
+
+    trace = scheduler.get_status()["memory_diagnostics"]["traces"][-1]
+    assert trace["actual_k"] == 10
+    assert trace["next_query"] is False
 
 
 def test_reset_request_carries_simulation_contract_fields() -> None:
@@ -283,6 +447,10 @@ def test_real_controller_images_through_scheduler_loop() -> None:
     assert "images" not in controller.handle_get_obs({"cmd": "get_obs"})["obs"]
     scheduler = _scheduler("full_state")
     scheduler._iteration = 0
+    # This test deliberately builds the scheduler through ``object.__new__``
+    # so it can replace both transports with the in-process worker. The normal
+    # constructor owns the initial backend-reset flag.
+    scheduler._policy_reset_pending = False
     scheduler._robot_client = SimpleNamespace(call=robot_call)
     scheduler._policy_client = SimpleNamespace(call=infer)
     assert scheduler.run_iteration() == "ok"

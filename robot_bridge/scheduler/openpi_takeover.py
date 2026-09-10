@@ -315,6 +315,8 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
                     )
             except Exception as e:
                 logger.warning("%s clear_actions error: %s", name, e)
+        if self._memory_context is not None:
+            self._memory_context.drop_pending("takeover")
 
     # ------------------------------------------------------------------
     # Master alignment (residual-gated) + follow mirroring
@@ -378,6 +380,11 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         next mode transition if follow silently lagged.
         """
         if self._pending_mode is not None and self._pending_mode != "autonomous":
+            if self._memory_context is not None and self._pending_memory_prediction is not None:
+                self._memory_context.discard_prediction(
+                    self._pending_memory_prediction[0], "takeover"
+                )
+                self._pending_memory_prediction = None
             self._pending_feedback = None
             return
         feedback = self._pending_feedback

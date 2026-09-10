@@ -98,7 +98,7 @@ class RecordingSlave(X2RobotOfflineController):
 
 
 @pytest.fixture()
-def stack(dataset_dir, tmp_path):
+def stack(dataset_dir, tmp_path):  # noqa: F811
     controller = RecordingSlave({
         "dataset_dir": str(dataset_dir),
         "output_dir": str(tmp_path),
@@ -133,7 +133,7 @@ def stack(dataset_dir, tmp_path):
 
 
 @pytest.fixture()
-def memory_stack(dataset_dir, tmp_path):
+def memory_stack(dataset_dir, tmp_path):  # noqa: F811
     """Takeover stack backed by a full-state shared-memory policy."""
     port = PORT + 10
     controller = RecordingSlave({
@@ -465,6 +465,25 @@ def test_clear_actions_failure_does_not_block_the_switch(stack):
         scheduler._robot_client = real
 
     assert ("clear_actions",) in master.calls  # master still cut
+
+
+def test_clear_actions_discards_pending_memory_feedback(stack):
+    """A takeover cuts queued actions and their unconfirmed memory update together."""
+
+    scheduler, _, _, _ = stack
+
+    class MemoryContext:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def drop_pending(self, reason: str) -> None:
+            self.calls.append(reason)
+
+    context = MemoryContext()
+    scheduler._memory_context = context
+    scheduler._clear_actions()
+
+    assert context.calls == ["takeover"]
 
 
 def test_person_episode_naming(stack):
