@@ -54,12 +54,20 @@
   button.active small { color: #dbeafe; }
   .prompt-btn { text-align: left; width: 100%; }
   .kv { color: var(--dim); font-size: 13px; margin-right: 6px; }
-  input[type=number], input[type=text] {
+  input[type=number], input[type=text], textarea, select {
     background: #0d1014; color: var(--text); border: 1px solid var(--border);
     border-radius: 8px; padding: 9px 10px; width: 90px; font-size: 15px;
   }
   input[type=text] { width: 160px; }
-  input[type=number]:focus, input[type=text]:focus { outline: none; border-color: var(--accent); }
+  input[type=number]:focus, input[type=text]:focus, textarea:focus, select:focus { outline: none; border-color: var(--accent); }
+  .prompt-field { margin-top: 12px; }
+  .prompt-field label { display: block; color: var(--dim); font-size: 13px; margin-bottom: 6px; }
+  .prompt-field textarea, .prompt-field input, .prompt-field select { width: 100%; }
+  .prompt-field textarea { resize: vertical; min-height: 80px; font-family: inherit; line-height: 1.5; }
+  .prompt-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5;
+    background: #0d1014; border-radius: 8px; padding: 10px; margin: 6px 0 12px; }
+  .prompt-help { color: var(--dim); font-size: 13px; line-height: 1.5; margin: 8px 0; }
+  #prompt-error { color: #fca5a5; }
   .val { font-variant-numeric: tabular-nums; min-width: 2ch; display: inline-block; text-align: center; }
   .pose-grid { display: grid; grid-template-columns: repeat(3, minmax(160px, 1fr)); gap: 12px; }
   .pose-field label { display: block; color: var(--dim); font-size: 13px; margin-bottom: 6px; }
@@ -155,7 +163,48 @@
 
   <section id="sec-prompt" style="display:none">
     <h2>Prompt（任务指令）</h2>
+    <div class="kv" id="prompt-current-label">当前 VLA 指令</div>
+    <div id="prompt-current" class="prompt-text"></div>
     <div id="prompt-btns" style="display:flex; flex-direction:column; gap:8px"></div>
+    <form id="prompt-editor" style="display:none">
+      <div class="row" style="margin-top:12px" aria-label="自定义指令输入方式">
+        <button type="button" id="prompt-mode-instruction" aria-pressed="true">完整指令</button>
+        <button type="button" id="prompt-mode-template" aria-pressed="false">模板填目标</button>
+      </div>
+      <div id="prompt-instruction-fields" class="prompt-field">
+        <label for="prompt-instruction">完整 instruction</label>
+        <textarea id="prompt-instruction" rows="3" placeholder="例如：Move the red cup beside the box, then release it."></textarea>
+      </div>
+      <div id="prompt-template-fields" style="display:none">
+        <div class="prompt-field">
+          <label for="prompt-template-preset">预设模板</label>
+          <select id="prompt-template-preset">
+            <option value="pick the {target} and put it into the box">放到盒子里</option>
+            <option value="pick the {target} and put it on the plate">放到盘子上</option>
+            <option value="">自定义模板</option>
+          </select>
+        </div>
+        <div class="prompt-field">
+          <label for="prompt-template">模板文本（可编辑，使用 {target} 填入目标）</label>
+          <textarea id="prompt-template" rows="2">pick the {target} and put it into the box</textarea>
+        </div>
+        <div class="prompt-field">
+          <label for="prompt-target">目标物体</label>
+          <input id="prompt-target" type="text" placeholder="例如 red cup" autocomplete="off">
+        </div>
+      </div>
+      <div class="prompt-field">
+        <label>待应用指令 <span id="prompt-count"></span></label>
+        <div id="prompt-preview" class="prompt-text"></div>
+      </div>
+      <div class="row">
+        <button type="submit" id="prompt-apply-btn" disabled>应用到 VLA</button>
+        <span id="prompt-validation" class="prompt-help"></span>
+      </div>
+      <div id="prompt-error" class="prompt-help" role="alert"></div>
+      <p class="prompt-help">最多 2000 字符，保留内部换行。点击应用后更新指令，执行仍使用原有控制按钮。
+        使用 loop / VLM 时，请在 /manual 提交本轮任务以同步两端指令。</p>
+    </form>
   </section>
 
   <section id="sec-gripper" style="display:none">
@@ -232,6 +281,7 @@ let ws = null, nextId = 1, pending = {}, state = {};
 let debugOn = false, logTarget = "scheduler";
 let poseLoaded = false, poseLoadAttempted = false, poseBusy = false;
 let gainState = null, gainLoadAttempted = false, gainBusy = false;
+let promptMode = "instruction", promptBusy = false, statusConnected = false;
 const LOG_TARGETS = ["scheduler", "policy", "robot", "master"];
 
 function connect() {
@@ -242,7 +292,12 @@ function connect() {
     pollStatus();
   };
   ws.onclose = () => {
+    statusConnected = false;
     document.getElementById("conn-dot").classList.remove("on");
+    const waiting = pending;
+    pending = {};
+    Object.values(waiting).forEach(resolve => resolve(null));
+    renderPromptEditor();
     setTimeout(connect, 1500);
   };
   ws.onmessage = (ev) => {
@@ -252,11 +307,15 @@ function connect() {
   };
 }
 
-function call(req) {
+function call(req, timeoutMs = 0) {
   return new Promise((resolve) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return resolve(null);
     req.id = nextId++;
-    pending[req.id] = resolve;
+    const timer = timeoutMs ? setTimeout(() => {
+      delete pending[req.id];
+      resolve(null);
+    }, timeoutMs) : null;
+    pending[req.id] = (response) => { clearTimeout(timer); resolve(response); };
     ws.send(JSON.stringify(req));
   });
 }
@@ -278,6 +337,107 @@ function toast(msg, ok) {
 function homingConfirm() {
   if (confirm("确认执行 homing（机械臂回零）？")) action("homing");
 }
+
+// Drafts belong to the operator: status polling updates the current prompt,
+// never these inputs. Only an explicit submit sends the finalized text.
+function promptDraft() {
+  let prompt = document.getElementById("prompt-instruction").value.trim();
+  if (promptMode === "template") {
+    const target = document.getElementById("prompt-target").value.trim();
+    const template = document.getElementById("prompt-template").value;
+    if (!target) return {prompt: "", error: "请输入目标物体"};
+    if (Array.from(target).length > 200) return {prompt: "", error: "目标物体最多 200 字符"};
+    if (Array.from(template).length > 2000) return {prompt: "", error: "模板最多 2000 字符"};
+    let hasTarget = false;
+    try {
+      // Match Python's {target}, {{ and }} without re-expanding the target.
+      prompt = template.replace(/\{\{|\}\}|\{target\}|[{}]/g, token => {
+        if (token === "{target}") { hasTarget = true; return target; }
+        if (token === "{{" || token === "}}") return token[0];
+        throw Error("模板仅支持 {target} 占位符；普通花括号请写成 {{ 或 }}");
+      }).trim();
+      if (!hasTarget) throw Error("模板必须包含 {target}");
+    } catch (error) { return {prompt: "", error: error.message}; }
+  }
+  const length = Array.from(prompt).length;
+  return {prompt, length, error: !prompt ? "请输入完整 instruction"
+    : length > 2000 ? "完整指令超过 2000 字符，请缩短后应用" : ""};
+}
+
+function renderPromptEditor() {
+  const supported = (state.actions || []).includes("set_prompt_text");
+  const connected = statusConnected && ws && ws.readyState === WebSocket.OPEN;
+  setShown("prompt-editor", supported);
+  document.getElementById("prompt-current-label").textContent = connected
+    ? "当前 VLA 指令" : "当前 VLA 指令（连接中断前的状态）";
+  document.getElementById("prompt-current").textContent = state.prompt || "（未设置）";
+  if (!supported) return;
+  for (const mode of ["instruction", "template"]) {
+    const selected = promptMode === mode;
+    const button = document.getElementById(`prompt-mode-${mode}`);
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-pressed", String(selected));
+    setShown(`prompt-${mode}-fields`, selected);
+  }
+  for (const id of ["prompt-mode-instruction", "prompt-mode-template", "prompt-instruction",
+                    "prompt-template-preset", "prompt-template", "prompt-target"]) {
+    document.getElementById(id).disabled = promptBusy;
+  }
+  const draft = promptDraft();
+  const applied = !draft.error && draft.prompt === state.prompt;
+  document.getElementById("prompt-preview").textContent = draft.prompt || "（等待输入）";
+  document.getElementById("prompt-count").textContent = `${draft.length || 0} / 2000`;
+  document.getElementById("prompt-validation").textContent = !connected
+    ? "连接中断，重连后可应用" : draft.error || (applied ? "与当前 VLA 指令相同" : "草稿尚未应用");
+  const button = document.getElementById("prompt-apply-btn");
+  button.disabled = !connected || promptBusy || !!draft.error || applied;
+  button.textContent = promptBusy ? "应用中…" : applied ? "已生效" : "应用到 VLA";
+}
+
+function promptEdited() {
+  document.getElementById("prompt-error").textContent = "";
+  renderPromptEditor();
+}
+for (const mode of ["instruction", "template"]) {
+  document.getElementById(`prompt-mode-${mode}`).onclick = () => {
+    promptMode = mode;
+    promptEdited();
+  };
+}
+for (const id of ["prompt-instruction", "prompt-target", "prompt-template"]) {
+  document.getElementById(id).addEventListener("input", () => {
+    if (id === "prompt-template") document.getElementById("prompt-template-preset").value = "";
+    promptEdited();
+  });
+}
+document.getElementById("prompt-template-preset").onchange = (event) => {
+  if (event.target.value) document.getElementById("prompt-template").value = event.target.value;
+  promptEdited();
+};
+document.getElementById("prompt-editor").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const draft = promptDraft();
+  if (promptBusy || draft.error || !statusConnected ||
+      !(state.actions || []).includes("set_prompt_text")) return;
+  promptBusy = true;
+  document.getElementById("prompt-error").textContent = "";
+  renderPromptEditor();
+  try {
+    const response = await call({cmd: "action", name: "set_prompt_text",
+      args: {prompt: draft.prompt}}, 7000);
+    if (!response || response.status !== "ok") {
+      document.getElementById("prompt-error").textContent = response
+        ? response.message || "指令设置失败"
+        : "未收到应用结果。重连或刷新状态后，请核对当前 VLA 指令；草稿已保留。";
+    } else {
+      toast("Scheduler 已接收 VLA 指令", true);
+    }
+  } finally {
+    promptBusy = false;
+    renderPromptEditor();
+    refreshStatus();
+  }
+});
 
 async function loadControllerGains(showMessage) {
   if (gainBusy) return;
@@ -445,9 +605,10 @@ async function applyPerson() {
 // 与终端相同的快捷键（按 scheduler 能力绑定；数字键经 press_digit
 // 走 scheduler 侧同一状态机，phase/prompt 模式与终端保持一致）
 document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.keyCode === 229 || e.repeat) return;
   const tag = (e.target.tagName || "").toLowerCase();
-  if (tag === "input" || tag === "textarea") return;
+  if (tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable) return;
+  if (tag === "button" && (e.key === "Enter" || e.key === " ")) return;
   const s = state, acts = s.actions || [];
   const k = e.key;
   if (/^[0-9]$/.test(k)) {
@@ -478,6 +639,7 @@ async function refreshStatus() {
   const resp = await call({cmd: "status"});
   if (!resp || resp.status !== "ok") return;
   state = resp.state;
+  statusConnected = true;
   render();
 }
 
@@ -566,7 +728,8 @@ function render() {
 
   // prompts
   const hasPrompts = Array.isArray(s.prompts) && s.prompts.length > 0;
-  setShown("sec-prompt", hasPrompts);
+  setShown("sec-prompt", hasPrompts || (s.actions || []).includes("set_prompt_text"));
+  setShown("prompt-btns", hasPrompts);
   if (hasPrompts) {
     const box = document.getElementById("prompt-btns");
     box.innerHTML = "";
@@ -578,6 +741,7 @@ function render() {
       box.appendChild(b);
     });
   }
+  renderPromptEditor();
 
   // gripper map (takeover teleop)
   const gm = s.gripper_map;

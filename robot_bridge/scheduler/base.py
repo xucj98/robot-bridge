@@ -67,6 +67,8 @@ import threading
 import time
 from datetime import datetime
 from typing import Any, Dict, Optional
+from uuid import uuid4
+from collections import deque
 
 from robot_bridge.transport import WebSocketClient
 from robot_bridge.utils.keyboard import KeyboardListener
@@ -122,6 +124,12 @@ class SchedulerBase:
         self._robot_client = WebSocketClient(url=robot_url)
 
         self._keyboard: KeyboardListener | None = None
+        self._recording = False
+        self._recording_lock = threading.RLock()
+        self._recording_info = {}
+        self._recording_busy = False
+        self._recording_thread = None
+        self._recording_history = deque(maxlen=32)
 
         logger.info(
             "Connected to policy_server (%s) and robot_server (%s)",
@@ -303,6 +311,8 @@ class SchedulerBase:
             "scheduler": type(self).__name__,
             "iteration": self._iteration,
             "recording": self._is_recording(),
+            "recording_info": self._recording_snapshot(),
+            "recording_history": self._recording_history_snapshot(),
             "person": self._person,
             "model_name": self._model_name(),
             "actions": sorted(self.control_actions().keys()),
@@ -448,21 +458,30 @@ class SchedulerBase:
         scheduler loop is not blocked (stop_recording can take ~10s).
         Uses a lock to prevent concurrent toggles.
         """
-        if not hasattr(self, "_recording"):
-            self._recording = False
-            self._recording_lock = threading.Lock()
-
         with self._recording_lock:
+            if self._recording_busy:
+                raise RuntimeError("recording start/stop is still in progress")
+            self._recording_busy = True
             if not self._recording:
                 self._recording = True
-                threading.Thread(
-                    target=self._do_start_recording, daemon=True
-                ).start()
+                self._recording_info = {"id": uuid4().hex, "state": "starting",
+                    "started_at": time.time(), "clock": "scheduler_unix", "error": None}
+                target = self._do_start_recording
             else:
-                self._recording = False
-                threading.Thread(
-                    target=self._do_stop_recording, daemon=True
-                ).start()
+                self._recording_info.update(state="stopping", stopped_at=time.time(), error=None)
+                target = self._do_stop_recording
+            self._recording_thread = threading.Thread(target=target, daemon=True)
+            self._recording_thread.start()
+            return {"accepted": True, "recording": self._recording,
+                    "recording_info": self._recording_snapshot()}
+
+    def _recording_snapshot(self):
+        with self._recording_lock:
+            return {**self._recording_info, "busy": self._recording_busy}
+
+    def _recording_history_snapshot(self):
+        with self._recording_lock:
+            return [dict(info) for info in self._recording_history]
 
     def _model_name(self) -> str:
         """Short model identifier for episode names.
@@ -510,29 +529,49 @@ class SchedulerBase:
                 req["episode_name"] = episode_name
             resp = self._robot_client.call(req)
             if resp.get("status") == "ok":
+                with self._recording_lock:
+                    self._recording = True
+                    self._recording_info.update(state="recording", episode_dir=resp.get("episode_dir"),
+                        start_confirmed_at=time.time(), episode_name=episode_name)
                 logger.info("Recording started: %s", resp.get("episode_dir"))
             else:
-                logger.error("start_recording failed: %s", resp)
-                with self._recording_lock:
-                    self._recording = False
-        except Exception:
+                raise RuntimeError(f"start_recording failed: {resp}")
+        except Exception as exc:
             logger.exception("start_recording error")
             with self._recording_lock:
                 self._recording = False
+                self._recording_info.update(state="failed", stopped_at=time.time(), error=str(exc))
+        finally:
+            with self._recording_lock:
+                self._recording_busy = False
+                if self._recording_info.get("state") == "failed":
+                    self._recording_history.append(dict(self._recording_info))
 
     def _do_stop_recording(self):
         try:
             resp = self._robot_client.call({"cmd": "stop_recording"})
             if resp.get("status") == "ok":
+                with self._recording_lock:
+                    self._recording = False
+                    self._recording_info.update(state="stopped", stop_confirmed_at=time.time(),
+                        episode_dir=resp.get("episode_dir"), archive=resp.get("archive"), duration=resp.get("duration"))
                 logger.info(
                     "Recording stopped: %s duration=%.1fs",
                     resp.get("archive") or resp.get("episode_dir"),
                     resp.get("duration", 0),
                 )
             else:
-                logger.error("stop_recording failed: %s", resp)
-        except Exception:
+                raise RuntimeError(f"stop_recording failed: {resp}")
+        except Exception as exc:
             logger.exception("stop_recording error")
+            with self._recording_lock:
+                self._recording_info.update(state="recording", error=str(exc))
+                self._recording_info.pop("stopped_at", None)
+        finally:
+            with self._recording_lock:
+                self._recording_busy = False
+                if self._recording_info.get("state") == "stopped":
+                    self._recording_history.append(dict(self._recording_info))
 
     def _is_recording(self):
         if not hasattr(self, "_recording"):
@@ -642,16 +681,16 @@ class SchedulerBase:
         self._stop_control()
         if self._keyboard is not None:
             self._keyboard.stop()
+        # Finish an in-flight transition before closing the RPC connection or
+        # sending another stop. Archiving may take several seconds.
+        if self._recording_thread is not None:
+            self._recording_thread.join()
         # Stop recording if still active
         if self._is_recording():
             logger.info("Stopping recording before shutdown...")
             with self._recording_lock:
-                self._recording = False
-            try:
-                resp = self._robot_client.call({"cmd": "stop_recording"})
-                logger.info("Recording stopped: %s", resp.get("episode_dir"))
-            except Exception:
-                logger.exception("Error stopping recording")
+                self._recording_info.update(state="stopping", stopped_at=time.time())
+            self._do_stop_recording()
         self._robot_client.close()
         self._policy_client.close()
         logger.info("Scheduler stopped.")

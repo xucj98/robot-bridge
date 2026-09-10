@@ -1,6 +1,6 @@
 # Scheduler 控制面与操作 Web UI
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-09-04。
+> 与代码同步维护的 as-built 文档；最后核对：2026-09-10。
 
 面向数据采集员的操作界面 + 面向开发者的远程调试通道。scheduler 进程内嵌一个
 control server（HTTP 页面 + JSON WebSocket 同端口），浏览器打开即用，无需在
@@ -33,7 +33,7 @@ http://<scheduler-host>:8088/
 | 模式 | takeover scheduler | 空闲 / 遥操作 / 自主运行 切换（快捷键 i/t/a） |
 | 录制 | 总是 | 开始/停止录制（录制中红色脉冲）；采集人输入框——填写后录制包名为 `<person>@<model-name>@YYYY_MM_DD_hh_mm_ss.tar`（model-name 取 checkpoint 目录末两级 `<run>-<step>`，来自 policy metadata 的 `policy_dir`；未填写用默认 `episode_<时间戳>.tar` 命名） |
 | Phase | 模型带 key_state | 0-9 阶段按钮（含标注名）、phase 锁定 |
-| Prompt | 模型带 prompts | 任务指令列表选择 |
+| Prompt | 模型带 prompts 或支持 `set_prompt_text` | 预置指令选择、完整 instruction 输入、模板填目标、待应用预览与当前 VLA 指令 |
 | 执行控制 | openpi scheduler | latency_step 加减、单步模式、下一步 |
 | Gripper 映射 | openpi_takeover | teleop 夹爪映射 a/b 输入（停止输入 800ms 或 Enter/失焦自动应用） |
 | 突发姿态控制 | robot server 声明支持 | 读取并设置从臂腰高、头部 yaw/pitch；takeover 必须先进入空闲，普通 openpi 必须先开启单步暂停 |
@@ -68,6 +68,44 @@ chunk，它会被丢弃（epoch 机制），旧 phase 的预测不会进入 phas
 下发前要求 action source 已暂停，并清空未执行动作；腰高命令期间控制器短暂切换为
 关节位置模式，到位或失败后都恢复末端位姿模式。要修改下一次启动姿态，应去启动器
 `:8200` 的“机器人初始状态”面板。
+
+### 自定义 instruction
+
+在原控制台 `http://<scheduler-host>:8088/` 的 **Prompt（任务指令）** 区操作：
+
+1. 选择“完整指令”并输入任务文本；或选择“模板填目标”，填写目标物体。
+   模板预设提供“放到盒子里”和“放到盘子上”，也可以直接编辑模板文本。
+   例如 `pick the {target} and put it into the box` + `red cup` 生成
+   `pick the red cup and put it into the box`。
+2. 核对“待应用指令”，点击“应用到 VLA”。成功后“当前 VLA 指令”显示 Scheduler
+   返回的实际文本；之后按原有单步、连续执行或 autonomous 控制流程运行。
+3. 要恢复训练指令，直接点击原有预置 prompt 按钮。自定义文本不会加入或改写预置列表。
+
+完整指令最多 2000 个字符，去掉首尾空白，保留内部换行和花括号。模板只支持
+`{target}` 占位符；用 `{{` / `}}` 表示普通花括号，目标内容不会再次展开。
+模板最多 2000 字符、目标最多 200 字符，展开后的最终文本仍受 2000 字符限制。
+模板和草稿保留在当前页面中，刷新页面后恢复默认；这里的模板独立于 loop YAML。
+
+输入、切换输入方式、失焦与状态轮询均不会提交草稿，输入框、文本框、下拉框和
+中文输入法组合输入期间不会触发全局机器人快捷键。外部 manual_bridge / 终端换
+prompt 时，“当前 VLA 指令”同步更新，正在编辑的草稿保留。提交失败或连接中断时
+显示错误并保留草稿；未收到响应的应用请求不会自动重发，重连后可核对实际状态。
+
+`openpi` 与 `openpi_takeover` 都支持，即使模型 metadata 没有 `prompts`，仍显示
+自定义输入区。连接不支持 `set_prompt_text` 的旧 Scheduler 时只显示预置列表。
+更新 robot-bridge 源码/安装后，刷新控制台即可加载新版页面；旧 Scheduler 尚不支持
+该接口时需更新并重启 Scheduler，保留原启动参数和 `--control-port`。
+
+此页直接设置 **VLA** 的 prompt。Runtime/loop 的本轮 instruction 和 VLM Monitor
+由 `/manual` 管理，需要两端同步时继续通过 `/manual` 提交任务。
+
+浏览器回归测试使用真实控制服务、Policy 传输和模拟机器人，覆盖两类 Scheduler：
+
+```bash
+python -m pip install playwright
+python -m playwright install chromium
+python -m pytest -q tests/scheduler/test_prompt_ui.py
+```
 
 ## JSON 协议
 
