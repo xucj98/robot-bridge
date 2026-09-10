@@ -18,15 +18,8 @@
     "scheduler": {
       "master_source": "last_infer",
       "phase_source": "last_infer",
-      "latency_step": 0,
-      "move_steps": 30
+      "latency_step": 0
     },
-    "expected_policy_metadata": {
-      "policy_hz": 15,
-      "action_horizon": 50,
-      "query_stride": 30
-    },
-    "expected_execution_rows": 30,
     "episodes": [
       {
         "episode_index": 0,

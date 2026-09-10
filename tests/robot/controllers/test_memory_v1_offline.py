@@ -353,7 +353,7 @@ def test_manifest_preflight_accepts_openpi_root_and_missing_future_checkpoints(
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    replay_name, replay = module._select_replay(manifest, None)
+    replay_name, replay = module._select_replay(manifest)
     preflight, _checkpoints, _sidecar = module._preflight(
         manifest,
         manifest_path,

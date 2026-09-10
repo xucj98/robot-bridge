@@ -56,11 +56,50 @@ def _commit(root: Path) -> str:
     return subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
 
 
-def _maybe_commit(root: Path) -> str | None:
-    try:
-        return _commit(root)
-    except (OSError, subprocess.CalledProcessError):
-        return None
+def _require_clean(root: Path) -> None:
+    if subprocess.check_output([
+        "git", "-C", str(root), "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"
+    ]):
+        raise RuntimeError(f"Commit runtime changes before formal evaluation: {root}")
+
+
+def _policy_identity(python: Path, repo: Path) -> dict:
+    # Resolve the actual policy module without importing JAX, torch, or a model.
+    probe = """
+import hashlib, importlib.util, json, pathlib, subprocess, sys
+sys.path[0] = str(pathlib.Path.cwd() / 'scripts')
+module = pathlib.Path(importlib.util.find_spec('openpi.policies.policy_config').origin).resolve(strict=True)
+root = subprocess.check_output(['git', '-C', str(module.parent), 'rev-parse', '--show-toplevel'], text=True).strip()
+commit = subprocess.check_output(['git', '-C', root, 'rev-parse', 'HEAD'], text=True).strip()
+binary = pathlib.Path(sys.executable).resolve(strict=True)
+print(json.dumps({'source': {'root': root, 'module_path': str(module), 'commit': commit},
+    'interpreter': {'executable': sys.executable, 'prefix': sys.prefix, 'base_prefix': sys.base_prefix,
+        'python_version': sys.version, 'binary': {'path': str(binary),
+        'sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}}}))
+"""
+    identity = json.loads(subprocess.check_output(
+        [str(python), "-c", probe], cwd=repo, text=True,
+        env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "PYTHONDONTWRITEBYTECODE": "1"},
+    ))
+    _require_clean(Path(identity["source"]["root"]))
+    return identity
+
+
+def _validate_policy_identity(metadata: Mapping, expected: Mapping) -> None:
+    provenance = metadata.get("provenance")
+    if not isinstance(provenance, Mapping):
+        raise ValueError("Served policy metadata is missing provenance")
+    for section, fields in expected.items():
+        actual = provenance.get(section)
+        if not isinstance(actual, Mapping):
+            raise ValueError(f"Served policy provenance is missing {section}")
+        for name, value in fields.items():
+            if actual.get(name) != value:
+                raise ValueError(f"Served policy identity mismatch: {section}.{name}")
+    root = Path(expected["source"]["root"])
+    _require_clean(root)
+    if _commit(root) != expected["source"]["commit"]:
+        raise ValueError("Policy source commit changed after preflight")
 
 
 def _checkpoint_roots(args) -> dict[str, Path]:
@@ -92,14 +131,7 @@ def _resolve_rooted_path(value, roots: Mapping[str, Path], *, label: str) -> Pat
     return (roots[root_name] / relative).resolve()
 
 
-def _select_replay(manifest: Mapping[str, object], requested: str | None) -> tuple[str, Mapping[str, object]]:
-    if requested is not None:
-        replay = manifest.get(requested)
-        if replay is None:
-            raise ValueError(f"Manifest has no replay section {requested!r}")
-        if not isinstance(replay, Mapping):
-            raise TypeError(f"Manifest replay {requested!r} must be a mapping")
-        return requested, replay
+def _select_replay(manifest: Mapping[str, object]) -> tuple[str, Mapping[str, object]]:
     candidates = [name for name in ("offline_replay", "drawer_offline_replay") if name in manifest]
     if len(candidates) != 1:
         raise ValueError("Manifest must contain exactly one of offline_replay or drawer_offline_replay")
@@ -139,6 +171,12 @@ def _expected_metadata(replay: Mapping[str, object]) -> dict[str, object]:
             "action_horizon": dataset.get("horizon"),
             "query_stride": dataset.get("query_stride"),
         }
+    dataset = replay.get("dataset")
+    if isinstance(dataset, Mapping):
+        for key, source in (("policy_hz", "target_fps"), ("action_horizon", "horizon"),
+                            ("query_stride", "query_stride")):
+            if source in dataset and key in expected and dataset[source] != expected[key]:
+                raise ValueError(f"Conflicting timing: dataset.{source} and expected_policy_metadata.{key}")
     required = ("policy_hz", "action_horizon", "query_stride")
     missing = [name for name in required if expected.get(name) is None]
     if missing:
@@ -148,6 +186,10 @@ def _expected_metadata(replay: Mapping[str, object]) -> dict[str, object]:
 
 def _expected_execution_rows(replay: Mapping[str, object]) -> int | None:
     value = replay.get("expected_execution_rows")
+    dataset = replay.get("dataset")
+    if (value is not None and isinstance(dataset, Mapping) and "execution_rows" in dataset
+            and value != dataset["execution_rows"]):
+        raise ValueError("Conflicting timing: dataset.execution_rows and expected_execution_rows")
     if value is None:
         dataset = replay.get("dataset")
         value = dataset.get("execution_rows") if isinstance(dataset, Mapping) else None
@@ -365,7 +407,6 @@ def main() -> None:
     parser.add_argument("--rmbench", type=Path)
     parser.add_argument("--policy-python", type=Path)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--replay", help="Top-level manifest replay section (default: auto-detect)")
     parser.add_argument(
         "--checkpoint-root",
         action="append",
@@ -392,7 +433,7 @@ def main() -> None:
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     if not isinstance(manifest, Mapping):
         raise TypeError("Manifest root must be a mapping")
-    replay_name, replay = _select_replay(manifest, args.replay)
+    replay_name, replay = _select_replay(manifest)
     preflight, checkpoints, sidecar = _preflight(
         manifest,
         args.manifest,
@@ -416,24 +457,21 @@ def main() -> None:
             probe.bind(("127.0.0.1", port))
     repo = Path(__file__).resolve().parents[2]
     for root in (repo, args.rmbench):
-        if root is not None and subprocess.check_output(
-            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"]
-        ):
-            raise RuntimeError(f"Commit runtime changes before formal evaluation: {root}")
+        if root is not None:
+            _require_clean(root)
+    policy_identity = _policy_identity(args.policy_python, repo)
     args.output.mkdir(parents=True, exist_ok=False)
     shutil.copy2(args.manifest, args.output / "input_manifest.json")
     evidence = preflight["input_hash_evidence"]
     if evidence is not None:
         shutil.copy2(evidence, args.output / Path(evidence).name)
-    source_commits = {"robot-bridge": _commit(repo)}
-    for name, root in roots.items():
-        commit = _maybe_commit(root)
-        if commit is not None:
-            source_commits[name] = commit
+    source_commits = {"robot-bridge": _commit(repo), "OpenPI": policy_identity["source"]["commit"]}
     save(
         args.output / "provenance.json",
         {
             "source_commits": source_commits,
+            "policy_runtime": policy_identity,
+            "checkpoint_roots": {name: str(root) for name, root in roots.items()},
             "manifest_sha256": sha256(args.manifest),
             "lock_sha256": sha256(repo / "uv.lock"),
             "interpreters": {"bridge": sys.executable, "policy": str(args.policy_python)},
@@ -495,6 +533,7 @@ def main() -> None:
                 if not isinstance(metadata, Mapping):
                     raise TypeError("Policy get_metadata response must contain a mapping")
                 save(run / "served_metadata.json", metadata)
+                _validate_policy_identity(metadata, policy_identity)
             finally:
                 client.close()
 
@@ -533,6 +572,7 @@ def main() -> None:
                     episode_stack.callback(thread.join, 10)
                     episode_stack.callback(server.shutdown)
                     scheduler = OpenPiOfflineScheduler(**scheduler_params)
+                    episode_stack.callback(scheduler._shutdown)
                     _validate_served_metadata(
                         metadata,
                         expected,
@@ -540,7 +580,6 @@ def main() -> None:
                         scheduler,
                         requires_memory_config=sidecar is not None,
                     )
-                    episode_stack.callback(scheduler._shutdown)
                     try:
                         while True:
                             status = scheduler.run_iteration()
