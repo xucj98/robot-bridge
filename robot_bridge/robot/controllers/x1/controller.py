@@ -520,13 +520,15 @@ class X1Controller(RobotControllerBase):
                 _, needed_ts = collect_needed()
                 if all(t is not None for t in needed_ts):
                     base = min(needed_ts)
-                    with self._action_execution_lock:
-                        scheduled_remaining = self._action_queue.count_after(base)
-                        handoff_pending = self._execution_progress.observe(base)["queued"]
-                    if scheduled_remaining <= threshold and (
-                        threshold != 0 or handoff_pending == 0
-                    ):
-                        return
+                    if threshold != 0:
+                        if self._action_queue.count_after(base) <= threshold:
+                            return
+                    else:
+                        with self._action_execution_lock:
+                            scheduled_remaining = self._action_queue.count_after(base)
+                            handoff_pending = self._execution_progress.observe(base)["queued"]
+                        if scheduled_remaining == 0 and handoff_pending == 0:
+                            return
                 if time.time() > deadline:
                     raise ValueError(
                         "wait_condition not satisfied within 30s — is a "

@@ -114,7 +114,7 @@ def _seed_x1_observation(controller: X1Controller, timestamp: float) -> None:
     controller._images = {}
 
 
-def _start_waiting_get_obs(controller) -> tuple[threading.Thread, threading.Event, dict]:
+def _start_waiting_get_obs(controller, *, remaining: int = 0) -> tuple[threading.Thread, threading.Event, dict]:
     """Run the real single wait-condition observation call in a thread."""
 
     returned = threading.Event()
@@ -124,7 +124,7 @@ def _start_waiting_get_obs(controller) -> tuple[threading.Thread, threading.Even
         try:
             result["obs"] = controller.get_obs(
                 slave_state_ts=[0.0],
-                wait_condition={"action_queue_remaining": 0},
+                wait_condition={"action_queue_remaining": remaining},
             )
         except (RuntimeError, ValueError) as exc:  # surfaced by the owning test thread
             result["error"] = exc
@@ -220,6 +220,41 @@ def test_x1_zero_wait_returns_only_after_handoff_matches_observation_time_base()
     assert "error" not in result
     assert result["obs"]["execution_progress"] == {"completed": 1, "queued": 0}
     assert len(sent) == 1
+
+
+def test_x1_nonzero_wait_does_not_block_on_a_pending_sdk_handoff():
+    """Pipeline observations keep their time-queue path while SDK send is in flight."""
+
+    controller, sent = _bare_x1_controller()
+    _seed_x1_observation(controller, time.time() + 1.0)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def delayed_publish(action):
+        entered.set()
+        assert release.wait(timeout=5.0)
+        sent.append(np.array(action, copy=True))
+
+    controller._publish_action = delayed_publish
+    controller.execute({"arms": np.zeros((1, 14), dtype=np.float32)})
+    exec_thread = threading.Thread(target=controller._exec_loop, daemon=True)
+    exec_thread.start()
+    assert entered.wait(timeout=1.0)
+    obs_thread, returned, result = _start_waiting_get_obs(controller, remaining=1)
+    try:
+        assert returned.wait(timeout=0.5)
+        assert not release.is_set()
+        assert sent == []
+    finally:
+        release.set()
+        controller._stop.set()
+        exec_thread.join(timeout=1.0)
+        obs_thread.join(timeout=1.0)
+
+    assert not exec_thread.is_alive()
+    assert not obs_thread.is_alive()
+    assert "error" not in result
+    assert result["obs"]["execution_progress"] == {"completed": 0, "queued": 1}
 
 
 def test_x1_late_tick_handoff_consumes_the_trajectory_prefix():
