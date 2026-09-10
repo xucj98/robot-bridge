@@ -302,6 +302,9 @@ class OpenPiOfflineScheduler(SchedulerBase):
         memory = self._policy_meta.get("memory")
         if memory is not None:
             req["memory"] = memory
+        memory_config = self._policy_meta.get("memory_config")
+        if memory_config is not None:
+            req["memory_config"] = memory_config
         resp = self._robot_client.call(req)
         if resp.get("status") != "ok":
             raise RuntimeError(f"Robot configure failed: {resp}")
@@ -469,24 +472,32 @@ class OpenPiOfflineScheduler(SchedulerBase):
         if self._has_phase:
             exec_actions["phase"] = actions[start:end, self._phase_col]
 
-        if self._s2m:
+        memory_prediction = None
+        if self._memory_context is not None and self._memory_context.requires_prediction:
+            # Decode exactly once: this object drives both feedback lifecycle
+            # and the evaluation-only payload sent to the offline controller.
+            memory_prediction = self._memory_context.decode_prediction(policy_result)
+            self._pending_memory_prediction = (
+                memory_prediction,
+                robot_obs,
+                tuple(range(start, end)),
+                (1,) * self._move_steps,
+            )
+
+        if self._s2m and self._memory_context is None:
             # Evaluation payload never becomes model input or robot arms.
             exec_actions["prediction_target_indices"] = (
                 int(robot_obs["offline_target_index"]) + np.arange(start, min(end, len(actions)))
             )
             exec_actions["query_target_index"] = int(robot_obs["offline_target_index"])
-            if self._memory_context is None:
-                exec_actions["memory_prediction"] = (
-                    actions[start:end, self._memory_slice].copy()
-                    if self._dense_memory is not None else feedback["memory_ids"][None, :]
-                )
-        if self._memory_context is not None and self._memory_context.requires_prediction:
-            self._pending_memory_prediction = (
-                self._memory_context.decode_prediction(policy_result),
-                robot_obs,
-                tuple(range(start, end)),
-                (1,) * self._move_steps,
+            exec_actions["memory_prediction"] = (
+                actions[start:end, self._memory_slice].copy()
+                if self._dense_memory is not None else feedback["memory_ids"][None, :]
             )
+        if self._s2m and memory_prediction is not None:
+            exec_actions["memory_prediction_ids"] = memory_prediction.selected_ids.copy()
+            exec_actions["memory_query_target_index"] = int(robot_obs["offline_target_index"])
+            exec_actions["memory_model_rows"] = np.arange(start, end, dtype=np.int64)
         self._pending_feedback = feedback
 
         return {

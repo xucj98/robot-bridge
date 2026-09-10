@@ -1,0 +1,74 @@
+{
+  "offline_replay": {
+    "dataset": {
+      "alias": "wash_cup_raw",
+      "source_fps": 30,
+      "target_fps": 15,
+      "horizon": 50,
+      "query_stride": 30,
+      "execution_rows": 30,
+      "selection_rule": "固定转换集 LeRobot index 0-4；full 与 serial 共用顺序。"
+    },
+    "controller": {
+      "memory_sidecar": {
+        "root": "OpenPI",
+        "path": "data/lerobot/wash_cup_x1pro_s2m_memory_v1/all_172_15hz_s2m_master_v3_source_frame_aligned/meta/memory/raw_episode_memory.json"
+      }
+    },
+    "scheduler": {
+      "master_source": "last_infer",
+      "phase_source": "last_infer",
+      "latency_step": 0,
+      "move_steps": 30
+    },
+    "expected_policy_metadata": {
+      "policy_hz": 15,
+      "action_horizon": 50,
+      "query_stride": 30
+    },
+    "expected_execution_rows": 30,
+    "episodes": [
+      {
+        "episode_index": 0,
+        "query_count": 1216,
+        "name": "wash_cup_auto_wzy_0831@wash_cup_pi05_sm2sm_15hz_h3f3oro_a30_dm10dh30po20_bs64_steps30k-29999@2026_08_31_11_24_04"
+      },
+      {
+        "episode_index": 1,
+        "query_count": 1509,
+        "name": "wash_cup_auto_wzy_0831@wash_cup_pi05_sm2sm_15hz_h3f3oro_a30_dm10dh30po20_bs64_steps30k-29999@2026_08_31_13_02_42"
+      },
+      {
+        "episode_index": 2,
+        "query_count": 702,
+        "name": "wash_cup_auto_wzy_0831@wash_cup_pi05_sm2sm_15hz_h3f3oro_a30_dm10dh30po20_bs64_steps30k-29999@2026_08_31_13_12_09"
+      },
+      {
+        "episode_index": 3,
+        "query_count": 1115,
+        "name": "wash_cup_lyw_08_18@MASTER_SLAVE_MODE@2026_08_18_14_29_42"
+      },
+      {
+        "episode_index": 4,
+        "query_count": 983,
+        "name": "wash_cup_lyw_08_18@MASTER_SLAVE_MODE@2026_08_18_14_31_08"
+      }
+    ],
+    "models": [
+      "wash_full",
+      "wash_serial"
+    ]
+  },
+  "checkpoints": [
+    {
+      "id": "wash_full",
+      "root": "OpenPI",
+      "path": "checkpoints/pi05_x1pro_wash_cup_s2m_full_current_feedback/memory20k_ad6bb77e_wash_full_s0/20000"
+    },
+    {
+      "id": "wash_serial",
+      "root": "OpenPI",
+      "path": "checkpoints/pi05_x1pro_wash_cup_s2m_serial_lag30/memory20k_ad6bb77e_wash_serial_s0/20000"
+    }
+  ]
+}

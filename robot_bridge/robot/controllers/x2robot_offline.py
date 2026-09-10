@@ -62,6 +62,8 @@ import json
 import logging
 import os
 from collections import deque
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -70,6 +72,189 @@ import numpy as np
 from robot_bridge.robot.controllers.base import RobotControllerBase
 
 logger = logging.getLogger(__name__)
+
+
+# Raw-memory sidecars are shared, immutable conversion artifacts.  A launcher
+# creates one controller per recorded episode, so retain one parsed view per
+# process instead of reparsing a large sidecar for every episode/model pair.
+_MEMORY_SIDECAR_CACHE: dict[Path, tuple[tuple[int, int], dict[str, Mapping[str, Any]]]] = {}
+
+
+def _sidecar_entries(path: str | Path) -> dict[str, Mapping[str, Any]]:
+    source = Path(path).expanduser().resolve()
+    stat = source.stat()
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    cached = _MEMORY_SIDECAR_CACHE.get(source)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+
+    payload = json.loads(source.read_text(encoding="utf-8"))
+    episodes = payload.get("episodes") if isinstance(payload, Mapping) else None
+    if not isinstance(episodes, list):
+        raise ValueError(f"Memory sidecar {source} has no episodes list")
+    entries: dict[str, Mapping[str, Any]] = {}
+    for entry in episodes:
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"Memory sidecar {source} has a non-mapping episode entry")
+        source_episode = entry.get("source_episode_path")
+        if not isinstance(source_episode, str) or not source_episode:
+            raise ValueError(f"Memory sidecar {source} episode has no source_episode_path")
+        name = Path(source_episode).name
+        if not name or name in entries:
+            raise ValueError(f"Memory sidecar {source} repeats or has an invalid source episode name")
+        entries[name] = entry
+    _MEMORY_SIDECAR_CACHE[source] = (stamp, entries)
+    return entries
+
+
+def _integer_vector(value: Any, name: str) -> np.ndarray:
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{name} must be a non-empty list of integer indices")
+    if any(isinstance(item, bool) or not isinstance(item, int) for item in value):
+        raise ValueError(f"{name} must contain only integer indices")
+    return np.asarray(value, dtype=np.int64)
+
+
+def _memory_sidecar_timeline(
+    entry: Mapping[str, Any], episode_name: str, *, source_frame_count: int | None = None
+) -> tuple[np.ndarray, np.ndarray, Mapping[str, Any], float]:
+    """Validate the converter's one clock for observations, actions, and memory."""
+
+    memory = entry.get("memory")
+    if not isinstance(memory, Mapping):
+        raise ValueError(f"Memory sidecar entry for {episode_name} has no memory mapping")
+    alignment = memory.get("time_alignment")
+    if not isinstance(alignment, Mapping):
+        raise ValueError(f"Memory sidecar entry for {episode_name} has no time_alignment mapping")
+
+    selected = _integer_vector(entry.get("video_source_frame_indices"), "video_source_frame_indices")
+    query = _integer_vector(alignment.get("source_frame_indices"), "memory.time_alignment.source_frame_indices")
+    action = _integer_vector(
+        alignment.get("action_source_frame_indices"), "memory.time_alignment.action_source_frame_indices"
+    )
+    if len(selected) != len(query) + 1 or not np.array_equal(query, selected[:-1]):
+        raise ValueError(f"Memory sidecar entry for {episode_name} does not share the observation query clock")
+    if len(action) != len(query) or not np.array_equal(action, selected[1:]):
+        raise ValueError(f"Memory sidecar entry for {episode_name} does not preserve next-observation action alignment")
+    if np.any(np.diff(selected) <= 0):
+        raise ValueError(f"Memory sidecar entry for {episode_name} source frames must be strictly increasing")
+    if source_frame_count is not None and (selected[0] < 0 or selected[-1] >= source_frame_count):
+        raise ValueError(f"Memory sidecar entry for {episode_name} references a source frame outside the raw episode")
+
+    target_fps = alignment.get("target_fps")
+    if isinstance(target_fps, bool) or not isinstance(target_fps, (int, float)) or target_fps <= 0:
+        raise ValueError(f"Memory sidecar entry for {episode_name} has an invalid target_fps")
+    return selected, action, memory, float(target_fps)
+
+
+def memory_sidecar_episode_summary(path: str | Path, episode_names: List[str]) -> list[dict[str, Any]]:
+    """Validate selected entries without loading a policy or touching raw videos."""
+
+    entries = _sidecar_entries(path)
+    summary = []
+    for name in episode_names:
+        if name not in entries:
+            raise ValueError(f"Memory sidecar {Path(path)} has no entry for {name}")
+        selected, _action, _memory, target_fps = _memory_sidecar_timeline(entries[name], name)
+        summary.append(
+            {
+                "episode": name,
+                "query_count": len(selected) - 1,
+                "target_fps": target_fps,
+                "first_source_frame": int(selected[0]),
+                "terminal_source_frame": int(selected[-1]),
+            }
+        )
+    return summary
+
+
+class _MemoryV1OfflineEvaluation:
+    """Training-sample GT for offline metrics; it is never exposed to policy input."""
+
+    def __init__(
+        self,
+        memory_config: Mapping[str, Any],
+        sidecar_path: str | Path,
+        episode_name: str,
+        source_frame_count: int,
+    ):
+        try:
+            from openpi_client.memory_config import EpisodeMemoryData, load_memory_config
+        except ImportError as exc:  # pragma: no cover - environment failure
+            raise RuntimeError(
+                "Memory v1 offline evaluation requires the light openpi_client package"
+            ) from exc
+
+        entries = _sidecar_entries(sidecar_path)
+        if episode_name not in entries:
+            raise ValueError(f"Memory sidecar {sidecar_path} has no entry for {episode_name}")
+        selected, action_sources, memory, target_fps = _memory_sidecar_timeline(
+            entries[episode_name], episode_name, source_frame_count=source_frame_count
+        )
+        resolved = load_memory_config(memory_config)
+        spec = resolved.compile_model_spec()
+        series = memory.get("series")
+        if not isinstance(series, Mapping):
+            raise ValueError(f"Memory sidecar entry for {episode_name} has no memory series")
+        canonical = resolved.to_dict()
+        robot_key = canonical["protocol"]["action"]["robot_target"]["key"]
+        if robot_key not in series or len(series[robot_key]) != len(selected):
+            raise ValueError(
+                f"Memory sidecar entry for {episode_name} must contain an M+1 {robot_key!r} series"
+            )
+        if any(len(values) != len(selected) for values in series.values()):
+            raise ValueError(f"Memory sidecar entry for {episode_name} series do not share its M+1 clock")
+        referenced_series = {
+            field["reference"]["key"]
+            for field in canonical["memory"]
+            if field["reference"]["kind"] == "series"
+        }
+        availability = memory.get("availability") or {}
+        if not isinstance(availability, Mapping):
+            raise ValueError(f"Memory sidecar entry for {episode_name} availability must be a mapping")
+
+        self.spec = spec
+        self.target_fps = target_fps
+        self.source_timeline = selected
+        self.action_source_indices = action_sources
+        self._resolved = resolved
+        self._episode = EpisodeMemoryData(
+            series=series,
+            availability={key: value for key, value in availability.items() if key in referenced_series},
+            constants=memory.get("constants") or {},
+            events=memory.get("events") or {},
+            tail=memory.get("tail"),
+        )
+        self._samples: dict[int, Any] = {}
+
+    @property
+    def query_count(self) -> int:
+        return len(self.source_timeline) - 1
+
+    @property
+    def prediction_shape(self) -> tuple[int, int]:
+        rows = self.spec.action_horizon if self.spec.target_layout == "action_rows" else 1
+        return rows, len(self.spec.field_names)
+
+    def sample(self, query_index: int) -> Any:
+        if not 0 <= query_index < self.query_count:
+            raise ValueError(f"Memory query index {query_index} is outside this episode")
+        if query_index not in self._samples:
+            # Training's random lag only affects input conditioning.  Targets,
+            # masks, and action rows below are independent of this seed.
+            self._samples[query_index] = self._resolved.make_training_sample(
+                self._episode, query_index, np.random.default_rng(0)
+            )
+        return self._samples[query_index]
+
+
+@dataclass(frozen=True)
+class _MemoryV1QueueRecord:
+    """One action row plus the semantic prediction that produced it."""
+
+    query_index: int
+    model_row: int
+    prediction_ids: np.ndarray
 
 
 def _build_slave_state(frame: dict) -> np.ndarray:
@@ -203,7 +388,8 @@ def _plot_pred_vs_gt(
 
     has_phase = pred_phase is not None and gt_phase is not None
     rows = 2 + int(has_phase) + int(memory_plot is not None)
-    fig, axes = plt.subplots(rows, 3, figsize=(18, 5 * rows), squeeze=False)
+    columns = max(3, len(memory_plot[3]) if memory_plot is not None else 0)
+    fig, axes = plt.subplots(rows, columns, figsize=(6 * columns, 5 * rows), squeeze=False)
     fig.suptitle(f"Episode: {title}", fontsize=16)
     time_axis = np.arange(len(gt)) / target_fps
 
@@ -239,8 +425,8 @@ def _plot_pred_vs_gt(
         ax.set_ylabel("Phase ID")
         ax.legend()
         ax.grid(True, alpha=0.3)
-        axes[2][1].axis("off")
-        axes[2][2].axis("off")
+        for col in range(1, columns):
+            axes[2][col].axis("off")
 
     if memory_plot is not None:
         indices, predicted, expected, fields = memory_plot
@@ -252,7 +438,8 @@ def _plot_pred_vs_gt(
             ax.set_xlabel("Supervision time (s)")
             ax.set_yticks(range(len(field["labels"])), field["labels"])
             ax.legend()
-        axes[-1][2].axis("off")
+        for col in range(len(fields), columns):
+            axes[-1][col].axis("off")
     plt.tight_layout()
     plt.savefig(output_path, dpi=150, bbox_inches="tight")
     plt.close()
@@ -274,6 +461,8 @@ class X2RobotOfflineController(RobotControllerBase):
         key_state: phase spec dict — ``annotation_relative_path``,
             ``ordered_key_frame_specs``, ``phase_labels``, optional
             ``fallback_annotation_relative_path``.
+        memory_config: resolved checkpoint Memory v1 schema.  Together with
+            ``memory_sidecar`` it owns replay timing and evaluation targets.
         master_source: "dataset" | "last_infer" (default "dataset").
         phase_source: "dataset" | "last_infer" (default "dataset").
     """
@@ -290,6 +479,11 @@ class X2RobotOfflineController(RobotControllerBase):
         # Configure-pushed settings (defaults until configure arrives)
         self._key_state: Optional[Dict[str, Any]] = config.get("key_state")
         self._memory: Optional[Dict[str, Any]] = config.get("memory")
+        self._memory_config: Optional[Mapping[str, Any]] = config.get("memory_config")
+        memory_sidecar = config.get("memory_sidecar")
+        self._memory_sidecar: Optional[Path] = (
+            Path(memory_sidecar).expanduser().resolve() if memory_sidecar is not None else None
+        )
         self._master_source = config.get("master_source", "dataset")
         self._phase_source = config.get("phase_source", "dataset")
 
@@ -308,6 +502,7 @@ class X2RobotOfflineController(RobotControllerBase):
         self._target_fps = 0.0
         self._source_timeline: np.ndarray = np.zeros(0, dtype=np.int64)
         self._phase_timeline: Optional[np.ndarray] = None
+        self._memory_v1_evaluation: Optional[_MemoryV1OfflineEvaluation] = None
         self._total_target_frames = 0
         self._current_frame = 0
         self._videos: Dict[str, Any] = {}
@@ -323,6 +518,7 @@ class X2RobotOfflineController(RobotControllerBase):
         self._gts: List[np.ndarray] = []
         self._pred_phases: List[float] = []
         self._gt_phases: List[float] = []
+        self._memory_v1_records: List[tuple[int, int, np.ndarray, int]] = []
         self._episode_metrics: List[Dict[str, Any]] = []
 
     # ------------------------------------------------------------------
@@ -350,6 +546,12 @@ class X2RobotOfflineController(RobotControllerBase):
                 "representation": self._memory.get("representation"),
                 "episodes": len(self._memory.get("episode_names") or []),
             }
+        if request.get("memory_config") is not None:
+            memory_config = request["memory_config"]
+            if not isinstance(memory_config, Mapping):
+                return {"status": "error", "message": "memory_config must be a mapping"}
+            self._memory_config = memory_config
+            applied["memory_config"] = {"id": memory_config.get("id")}
         for key in ("master_source", "phase_source"):
             if request.get(key) is not None:
                 value = request[key]
@@ -471,9 +673,31 @@ class X2RobotOfflineController(RobotControllerBase):
         if total_source_frames < 2:
             raise RuntimeError(f"Episode {self._ep_name} has fewer than two synchronized frames")
 
-        self._source_timeline = source_indices_for_target_frames(
-            total_source_frames, self._source_fps, self._target_fps
-        )
+        self._memory_v1_evaluation = None
+        if self._memory_sidecar is not None or self._memory_config is not None:
+            if self._memory_sidecar is None:
+                raise ValueError("Memory v1 offline evaluation requires controller memory_sidecar")
+            if self._memory_config is None:
+                raise ValueError("memory_sidecar requires checkpoint memory_config before the first observation")
+            self._memory_v1_evaluation = _MemoryV1OfflineEvaluation(
+                self._memory_config,
+                self._memory_sidecar,
+                self._ep_name,
+                total_source_frames,
+            )
+            if self.control_hz is not None and not np.isclose(
+                self._target_fps, self._memory_v1_evaluation.target_fps
+            ):
+                raise ValueError(
+                    "Checkpoint policy_hz does not match the converted Memory v1 sidecar: "
+                    f"{self._target_fps} != {self._memory_v1_evaluation.target_fps}"
+                )
+            self._target_fps = self._memory_v1_evaluation.target_fps
+            self._source_timeline = self._memory_v1_evaluation.source_timeline
+        else:
+            self._source_timeline = source_indices_for_target_frames(
+                total_source_frames, self._source_fps, self._target_fps
+            )
         self._total_target_frames = len(self._source_timeline)
 
         self._phase_timeline = None
@@ -510,13 +734,18 @@ class X2RobotOfflineController(RobotControllerBase):
         self._gts = []
         self._pred_phases = []
         self._gt_phases = []
+        self._memory_v1_records = []
 
         logger.info(
             "Loaded episode %d/%d: %s (%d source frames @%.1ffps → %d target frames @%.1ffps%s)",
             ep_idx + 1, len(self._episodes), self._ep_name,
             total_source_frames, self._source_fps,
             self._total_target_frames, self._target_fps,
-            ", with phase" if self._phase_timeline is not None else "",
+            (
+                ", with Memory v1 sidecar"
+                if self._memory_v1_evaluation is not None
+                else ", with phase" if self._phase_timeline is not None else ""
+            ),
         )
 
     # ------------------------------------------------------------------
@@ -591,7 +820,18 @@ class X2RobotOfflineController(RobotControllerBase):
         entry = self._queue.popleft()
         master, phase = entry[:2]
         if len(entry) == 3:
-            self._drawer_records.append((*entry[2], target))
+            evaluation = entry[2]
+            if isinstance(evaluation, _MemoryV1QueueRecord):
+                self._memory_v1_records.append(
+                    (
+                        evaluation.query_index,
+                        evaluation.model_row,
+                        evaluation.prediction_ids.copy(),
+                        target,
+                    )
+                )
+            else:
+                self._drawer_records.append((*evaluation, target))
 
         self._exec_master[target] = master
         self._exec_valid[target] = True
@@ -627,6 +867,8 @@ class X2RobotOfflineController(RobotControllerBase):
             return
 
         arms = np.asarray(actions["arms"], dtype=np.float32)
+        if arms.ndim != 2 or arms.shape[1] != 14:
+            raise ValueError(f"arms must have shape (rows, 14), got {arms.shape}")
         phases = None
         if "phase" in actions:
             phases = np.asarray(actions["phase"], dtype=np.float32).reshape(-1)
@@ -636,7 +878,42 @@ class X2RobotOfflineController(RobotControllerBase):
                 )
 
         evaluation = None
-        if self._drawer_targets is not None:
+        if self._memory_v1_evaluation is not None:
+            if "memory_prediction_ids" not in actions:
+                raise ValueError("Memory v1 execute payload is missing memory_prediction_ids")
+            if "memory_query_target_index" not in actions or "memory_model_rows" not in actions:
+                raise ValueError("Memory v1 execute payload is missing query or model-row indices")
+            raw_prediction = np.asarray(actions["memory_prediction_ids"])
+            if not np.issubdtype(raw_prediction.dtype, np.integer):
+                raise ValueError("Memory v1 prediction IDs must be integers")
+            prediction = raw_prediction.astype(np.int32, copy=False)
+            query_value = actions["memory_query_target_index"]
+            if isinstance(query_value, bool) or not isinstance(query_value, (int, np.integer)):
+                raise ValueError("Memory v1 query target index must be an integer")
+            query = int(query_value)
+            raw_rows = np.asarray(actions["memory_model_rows"])
+            if raw_rows.shape != (len(arms),) or not np.issubdtype(raw_rows.dtype, np.integer):
+                raise ValueError("Memory v1 model rows must be one integer per action")
+            model_rows = raw_rows.astype(np.int64, copy=False)
+            if prediction.shape != self._memory_v1_evaluation.prediction_shape:
+                raise ValueError(
+                    "Memory v1 prediction shape does not match checkpoint schema: "
+                    f"{prediction.shape} != {self._memory_v1_evaluation.prediction_shape}"
+                )
+            if query != self._current_frame:
+                raise ValueError("Memory v1 query index does not match the current replay frame")
+            if np.any(model_rows < 0) or np.any(model_rows >= self._memory_v1_evaluation.spec.action_horizon):
+                raise ValueError("Memory v1 model rows are outside the action horizon")
+            prediction_rows = (
+                model_rows
+                if self._memory_v1_evaluation.spec.target_layout == "action_rows"
+                else np.zeros(len(model_rows), dtype=np.int64)
+            )
+            evaluation = [
+                _MemoryV1QueueRecord(query, int(row), prediction[prediction_row].copy())
+                for row, prediction_row in zip(model_rows, prediction_rows, strict=True)
+            ]
+        elif self._drawer_targets is not None:
             indices = np.asarray(actions["prediction_target_indices"], dtype=np.int64)
             memory = np.asarray(actions["memory_prediction"])
             query = int(actions["query_target_index"])
@@ -761,7 +1038,7 @@ class X2RobotOfflineController(RobotControllerBase):
         status = "ep_init" if self._ep_init else "running"
         self._ep_init = False
         result["offline_dataset_status"] = status
-        if self._drawer_targets is not None:
+        if self._drawer_targets is not None or self._memory_v1_evaluation is not None:
             result["offline_target_index"] = self._current_frame
             result["offline_source_index"] = int(self._source_timeline[self._current_frame])
 
@@ -792,7 +1069,9 @@ class X2RobotOfflineController(RobotControllerBase):
             rounded = np.clip(np.rint(pred_phase), 0, max_phase)
             metrics["phase_accuracy"] = float(np.mean(rounded == gt_phase))
         memory_plot = None
-        if self._drawer_records:
+        if self._memory_v1_records:
+            memory_plot, gts = self._evaluate_memory_v1(preds, metrics)
+        elif self._drawer_records:
             memory_plot, gts = self._evaluate_drawer(preds, metrics)
         self._episode_metrics.append(metrics)
 
@@ -803,6 +1082,107 @@ class X2RobotOfflineController(RobotControllerBase):
         )
         self._write_metrics()
         logger.info("Saved plot: %s  metrics=%s", output_path, metrics)
+
+    def _evaluate_memory_v1(self, actions: np.ndarray, metrics: Dict[str, Any]):
+        """Score only rows that reached the virtual robot queue drain."""
+
+        evaluator = self._memory_v1_evaluation
+        if evaluator is None:
+            raise RuntimeError("Memory v1 execution records have no configured evaluator")
+        if len(actions) != len(self._memory_v1_records):
+            raise RuntimeError("Memory v1 action and execution record counts differ")
+
+        query = np.asarray([record[0] for record in self._memory_v1_records], dtype=np.int64)
+        model_rows = np.asarray([record[1] for record in self._memory_v1_records], dtype=np.int64)
+        prediction = np.stack([record[2] for record in self._memory_v1_records]).astype(np.int32, copy=False)
+        execution = np.asarray([record[3] for record in self._memory_v1_records], dtype=np.int64)
+        samples = [evaluator.sample(int(index)) for index in query]
+
+        action_gt = np.stack(
+            [np.asarray(sample.robot_targets[int(row)], dtype=np.float32) for sample, row in zip(samples, model_rows)]
+        )
+        action_valid = np.asarray(
+            [bool(np.asarray(sample.robot_target_mask)[int(row)]) for sample, row in zip(samples, model_rows)],
+            dtype=bool,
+        )
+        if action_gt.shape != actions.shape:
+            raise ValueError(
+                "Memory v1 robot targets do not match executed action shape: "
+                f"{action_gt.shape} != {actions.shape}"
+            )
+        metrics["action_supervision_samples"] = int(action_valid.sum())
+        metrics["action_supervision_mae"] = (
+            float(np.mean(np.abs(actions[action_valid] - action_gt[action_valid]))) if action_valid.any() else 0.0
+        )
+
+        selected = np.arange(len(query), dtype=np.int64)
+        if evaluator.spec.target_layout == "query":
+            seen_queries: set[int] = set()
+            selected = np.asarray(
+                [
+                    index
+                    for index, value in enumerate(query.tolist())
+                    if not (int(value) in seen_queries or seen_queries.add(int(value)))
+                ],
+                dtype=np.int64,
+            )
+        memory_query = query[selected]
+        memory_rows = model_rows[selected]
+        memory_execution = execution[selected]
+        memory_prediction = prediction[selected]
+        memory_target_rows = (
+            memory_rows
+            if evaluator.spec.target_layout == "action_rows"
+            else np.zeros(len(selected), dtype=np.int64)
+        )
+        memory_gt = np.stack(
+            [
+                np.asarray(sample.target_ids[int(row)], dtype=np.int32)
+                for sample, row in zip((samples[i] for i in selected), memory_target_rows)
+            ]
+        )
+        memory_valid = np.stack(
+            [
+                np.asarray(sample.target_mask[int(row)], dtype=bool)
+                for sample, row in zip((samples[i] for i in selected), memory_target_rows)
+            ]
+        )
+        fields = [
+            {"name": name, "labels": list(values)}
+            for name, values in zip(evaluator.spec.field_names, evaluator.spec.field_values, strict=True)
+        ]
+        for column, field in enumerate(fields):
+            valid = memory_valid[:, column]
+            correct = memory_prediction[:, column] == memory_gt[:, column]
+            metrics[f"{field['name']}_samples"] = int(valid.sum())
+            metrics[f"{field['name']}_accuracy"] = float(correct[valid].mean()) if valid.any() else 0.0
+            transitions = np.r_[False, np.diff(memory_gt[:, column]) != 0] & valid
+            metrics[f"{field['name']}_transition_count"] = int(transitions.sum())
+            metrics[f"{field['name']}_transition_accuracy"] = (
+                float(correct[transitions].mean()) if transitions.any() else 0.0
+            )
+
+        np.savez_compressed(
+            self._output_dir / f"{self._ep_name}.npz",
+            actions=actions,
+            action_gt=action_gt,
+            action_valid=action_valid,
+            action_query_target_indices=query,
+            action_query_source_indices=self._source_timeline[query],
+            action_model_row_indices=model_rows,
+            action_execution_target_indices=execution,
+            action_execution_source_indices=self._source_timeline[execution],
+            memory_prediction=memory_prediction,
+            memory_ids=memory_prediction,
+            memory_gt=memory_gt,
+            memory_valid=memory_valid,
+            memory_query_target_indices=memory_query,
+            memory_query_source_indices=self._source_timeline[memory_query],
+            memory_model_row_indices=memory_rows,
+            memory_execution_target_indices=memory_execution,
+            memory_execution_source_indices=self._source_timeline[memory_execution],
+        )
+        return (memory_query, memory_prediction, memory_gt, fields), action_gt
 
     def _evaluate_drawer(self, actions, metrics):
         query, supervision, memory, execution = map(np.asarray, zip(*self._drawer_records))
@@ -825,7 +1205,9 @@ class X2RobotOfflineController(RobotControllerBase):
                 predicted[:, col] = np.where(values.max(axis=1) > .5, values.argmax(axis=1) + 1, 0)
                 encoded = np.eye(len(field["labels"]))[expected[:, col], 1:]
                 valid = self._drawer_valid[indices, col]
-                metrics[f"{field['name']}_mae"] = float(np.mean(np.abs(values[valid] - encoded[valid]))) if valid.any() else 0.0
+                metrics[f"{field['name']}_mae"] = (
+                    float(np.mean(np.abs(values[valid] - encoded[valid]))) if valid.any() else 0.0
+                )
             else:
                 valid = np.ones(len(indices), dtype=bool)
             metrics[f"{field['name']}_samples"] = int(valid.sum())
@@ -833,7 +1215,9 @@ class X2RobotOfflineController(RobotControllerBase):
             metrics[f"{field['name']}_accuracy"] = float(correct[valid].mean()) if valid.any() else 0.0
             transitions = np.r_[False, np.diff(expected[:, col]) != 0] & valid
             metrics[f"{field['name']}_transition_count"] = int(transitions.sum())
-            metrics[f"{field['name']}_transition_accuracy"] = float(correct[transitions].mean()) if transitions.any() else 0.0
+            metrics[f"{field['name']}_transition_accuracy"] = (
+                float(correct[transitions].mean()) if transitions.any() else 0.0
+            )
         np.savez_compressed(
             self._output_dir / f"{self._ep_name}.npz", actions=actions, action_gt=action_gt,
             execution_action_gt=np.asarray(self._gts),
@@ -855,27 +1239,38 @@ class X2RobotOfflineController(RobotControllerBase):
             "phase_source": self._phase_source,
             "episodes": self._episode_metrics,
         }
-        metric_names = [
-            k for k in self._episode_metrics[0] if k not in ("episode", "frames")
-        ]
-        weights = [m["frames"] for m in self._episode_metrics]
-        summary["aggregate"] = {
-            name: float(np.average(
-                [m[name] for m in self._episode_metrics], weights=weights
-            ))
-            for name in metric_names
-        }
-        if self._drawer_records:
-            for name in metric_names:
-                if name.endswith(("_samples", "_count")):
-                    summary["aggregate"][name] = sum(m[name] for m in self._episode_metrics)
-                elif name.startswith(("completed_layers_", "drawer_target_")):
-                    suffix = "_transition_accuracy" if name.endswith("_transition_accuracy") else name[name.rfind("_"):]
-                    count = name.removesuffix(suffix) + ("_transition_count" if suffix == "_transition_accuracy" else "_samples")
-                    weights = np.array([m[count] for m in self._episode_metrics])
-                    summary["aggregate"][name] = float(np.average(
-                        [m[name] for m in self._episode_metrics], weights=weights
-                    )) if weights.sum() else 0.0
+        if self._memory_v1_evaluation is not None:
+            summary["memory_v1"] = {
+                "config_id": self._memory_v1_evaluation.spec.config_id,
+                "sidecar": str(self._memory_sidecar),
+            }
+        metric_names = list(
+            dict.fromkeys(
+                key
+                for metric in self._episode_metrics
+                for key in metric
+                if key not in ("episode", "frames")
+            )
+        )
+        aggregate: Dict[str, Any] = {}
+        for name in metric_names:
+            values = [metric[name] for metric in self._episode_metrics if name in metric]
+            if len(values) != len(self._episode_metrics):
+                continue
+            if name.endswith(("_samples", "_count")):
+                aggregate[name] = int(sum(values))
+                continue
+            if name.endswith("_transition_accuracy"):
+                count_name = name.removesuffix("_transition_accuracy") + "_transition_count"
+            elif name.endswith("_accuracy"):
+                count_name = name.removesuffix("_accuracy") + "_samples"
+            else:
+                count_name = None
+            weights = np.asarray(
+                [metric.get(count_name, metric["frames"]) for metric in self._episode_metrics], dtype=np.float64
+            )
+            aggregate[name] = float(np.average(values, weights=weights)) if weights.sum() else 0.0
+        summary["aggregate"] = aggregate
         path = self._output_dir / "metrics.json"
         path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
