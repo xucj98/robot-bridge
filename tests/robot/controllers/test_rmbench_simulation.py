@@ -1,5 +1,6 @@
 """CPU-only coverage for the RMBench worker/proxy boundary."""
 
+import json
 import os
 import socket
 import sys
@@ -119,10 +120,11 @@ def _wait_for(path, timeout=2.0):
     pytest.fail(f"timed out waiting for {path}")
 
 
-def _delayed_worker_controller(tmp_path, delay):
+def _delayed_worker_controller(tmp_path, delay, trace_path=None):
     script = tmp_path / "delayed_worker.py"
     script.write_text(
-        f'''import os
+        f'''import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -132,12 +134,19 @@ from robot_bridge.robot.controllers.rmbench_rpc import read_frame, write_frame
 root = Path(os.environ["RB_RMBENCH_ROOT"])
 marker = root / "get_obs.started"
 methods = root / "worker_methods.log"
+trace_path = os.environ.get("RB_RMBENCH_TRACE_PATH")
 episode_status = {{"state": "ready", "terminal": False, "success": False,
                   "failure_reason": None, "logical_step": 0, "step_limit": 500}}
+
+def trace(event, **details):
+    if trace_path:
+        with open(trace_path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({{"event": event, **details}}) + "\\n")
 
 while True:
     request = read_frame(sys.stdin.buffer)
     method = request["method"]
+    trace("worker_request_received", request_id=request["id"], method=method)
     with methods.open("a", encoding="utf-8") as handle:
         handle.write(method + "\\n")
     if method == "get_metadata":
@@ -145,9 +154,13 @@ while True:
     elif method == "reset":
         result = {{"accepted": True, "episode_status": episode_status, "diagnostics": {{}}}}
     elif method == "get_obs":
+        trace("get_obs_enter", request_id=request["id"], observation_mode="render")
         marker.write_text("started", encoding="utf-8")
+        trace("get_obs_render_enter", request_id=request["id"])
         time.sleep({delay!r})
+        trace("get_obs_render_return", request_id=request["id"])
         result = {{"episode_status": episode_status, "diagnostics": {{}}, "logical_step": 0}}
+        trace("get_obs_return", request_id=request["id"])
     elif method == "get_episode_status":
         result = episode_status
     elif method == "shutdown":
@@ -155,6 +168,7 @@ while True:
     else:
         raise RuntimeError(method)
     write_frame(sys.stdout.buffer, {{"id": request["id"], "ok": True, "result": result}})
+    trace("worker_response_sent", request_id=request["id"], method=method)
     if method == "shutdown":
         break
 ''',
@@ -167,6 +181,7 @@ while True:
             "worker_python": sys.executable,
             "worker_script": str(script),
             "worker_log_path": str(tmp_path / "worker.log"),
+            "worker_trace_path": None if trace_path is None else str(trace_path),
             "startup_timeout": 3.0,
             "rpc_timeout": 20.0,
             "shutdown_timeout": 0.2,
@@ -249,6 +264,25 @@ def test_worker_queue_early_finish_and_render_rules(tmp_path, monkeypatch):
     worker.shutdown()
 
 
+def test_worker_get_obs_emits_render_timeline_stages():
+    events = []
+    worker = _TestWorker(
+        env_factory=lambda task: _Env(),
+        trace=lambda event, details: events.append({"event": event, **details}),
+    )
+    worker.set_trace_request_id(41)
+    assert worker.reset("toy_task", {"task_config": "unit", "overrides": {}}, seed=7)["accepted"]
+
+    worker.get_obs(image_ts=[0.0])
+
+    names = [entry["event"] for entry in events]
+    assert names.index("get_obs_enter") < names.index("get_obs_render_enter")
+    assert names.index("get_obs_render_enter") < names.index("get_obs_render_return")
+    assert names.index("get_obs_render_return") < names.index("get_obs_return")
+    assert all(entry["request_id"] == 41 for entry in events)
+    worker.shutdown()
+
+
 def test_proxy_uses_ids_and_reaps_a_stuck_worker(tmp_path):
     script = tmp_path / "fake_worker.py"
     script.write_text(
@@ -283,7 +317,8 @@ while True:
 
 def test_runner_wait_does_not_mislabel_a_slow_real_observation(tmp_path):
     """A status probe must not queue behind an image-bearing worker RPC."""
-    controller = _delayed_worker_controller(tmp_path, delay=0.35)
+    trace_path = tmp_path / "worker.trace.jsonl"
+    controller = _delayed_worker_controller(tmp_path, delay=0.35, trace_path=trace_path)
     server, server_thread, url = _start_server(controller)
     status_client = WebSocketClient(url=url, timeout=0.2, connect_timeout=3.0)
     observation_client = WebSocketClient(url=url, timeout=3.0, connect_timeout=3.0)
@@ -297,6 +332,11 @@ def test_runner_wait_does_not_mislabel_a_slow_real_observation(tmp_path):
         assert probe["worker_state"] == "running"
         assert probe["episode_status_source"] == "cached"
         assert probe["episode_status"]["state"] == "ready"
+        timeline = probe["diagnostics"]["bridge_rpc_timeline"]
+        assert timeline["worker_trace_path"] == str(trace_path)
+        cached = next(item for item in timeline["events"] if item["event"] == "controller_status_cached")
+        assert cached["active_rpc"]["method"] == "get_obs"
+        assert cached["lock_wait_ms"] == 0.0
 
         events = []
         supervisor = _Supervisor(
@@ -318,12 +358,21 @@ def test_runner_wait_does_not_mislabel_a_slow_real_observation(tmp_path):
         with pytest.raises(EpisodeFailure) as failure:
             runner._wait(scheduler)
         assert failure.value.reason == "episode_timeout"
+        failure_timeline = failure.value.diagnostics["bridge_rpc_timeline"]
+        assert any(item["event"] == "worker_request_sent" and item["method"] == "get_obs"
+                   for item in failure_timeline["events"])
+        assert failure_timeline["active_rpc"]["method"] == "get_obs"
         assert "get_episode_status" not in (tmp_path / "worker_methods.log").read_text().splitlines()
         assert any(event.get("reason") == "episode_timeout" for event in events)
 
         observation_thread.join(timeout=2.0)
         assert not observation_thread.is_alive()
         assert observation["response"]["status"] == "ok"
+        worker_events = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+        names = [item["event"] for item in worker_events]
+        assert names.index("get_obs_enter") < names.index("get_obs_render_enter")
+        assert names.index("get_obs_render_enter") < names.index("get_obs_render_return")
+        assert names.index("get_obs_render_return") < names.index("get_obs_return")
     finally:
         if supervisor is not None:
             supervisor.close()
@@ -336,7 +385,8 @@ def test_runner_wait_does_not_mislabel_a_slow_real_observation(tmp_path):
 
 
 def test_runner_wait_reports_a_lost_real_worker(tmp_path):
-    controller = _delayed_worker_controller(tmp_path, delay=0.01)
+    trace_path = tmp_path / "worker.trace.jsonl"
+    controller = _delayed_worker_controller(tmp_path, delay=0.01, trace_path=trace_path)
     server, server_thread, url = _start_server(controller)
     status_client = WebSocketClient(url=url, timeout=0.2, connect_timeout=3.0)
     supervisor = None
@@ -368,6 +418,9 @@ def test_runner_wait_reports_a_lost_real_worker(tmp_path):
             runner._wait(scheduler)
         assert failure.value.reason == "robot_worker_lost"
         assert failure.value.status["state"] == "ready"
+        timeline = failure.value.diagnostics["bridge_rpc_timeline"]
+        assert timeline["worker_trace_path"] == str(trace_path)
+        assert any(item["event"] == "worker_lost" for item in timeline["events"])
         assert any(event.get("reason") == "robot_worker_lost" for event in events)
     finally:
         if supervisor is not None:

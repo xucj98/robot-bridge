@@ -3,9 +3,11 @@
 import copy
 import hashlib
 import importlib
+import json
 import os
 import subprocess
 import sys
+import time
 import traceback
 from collections import deque
 from collections.abc import Callable
@@ -43,6 +45,46 @@ def _fallback_diagnostics(reason: str) -> dict[str, Any]:
     }
 
 
+class _WorkerTimeline:
+    """Best-effort JSONL evidence written only for an enabled diagnostic run."""
+
+    def __init__(self, path: str | None):
+        self._handle = None
+        self._sequence = 0
+        if not path:
+            return
+        try:
+            trace_path = Path(path).expanduser().resolve()
+            trace_path.parent.mkdir(parents=True, exist_ok=True)
+            self._handle = trace_path.open("a", encoding="utf-8")
+        except OSError as exc:
+            print(f"RMBench worker timeline disabled: {exc}", file=sys.stderr)
+
+    def emit(self, event: str, details: dict[str, Any]) -> None:
+        if self._handle is None:
+            return
+        try:
+            self._sequence += 1
+            self._handle.write(json.dumps({
+                "schema_version": 1,
+                "sequence": self._sequence,
+                "event": event,
+                "wall_time_ns": time.time_ns(),
+                "monotonic_ns": time.monotonic_ns(),
+                **details,
+            }, ensure_ascii=False, sort_keys=True, default=str) + "\n")
+            self._handle.flush()
+        except OSError:
+            # A timeline must never turn a diagnostic I/O problem into a
+            # controller failure.  The stderr log remains the fallback.
+            self.close()
+
+    def close(self) -> None:
+        if self._handle is not None:
+            self._handle.close()
+            self._handle = None
+
+
 class RMBenchSimWorker:
     """Own an RMBench environment and advance its logical action queue."""
 
@@ -50,6 +92,7 @@ class RMBenchSimWorker:
         self,
         rmbench_root: str | None = None,
         env_factory: Callable[[str], Any] | None = None,
+        trace: Callable[[str, dict[str, Any]], None] | None = None,
     ):
         self._root = Path(rmbench_root or os.getcwd()).resolve()
         self._env_factory = env_factory or self._create_env
@@ -66,6 +109,20 @@ class RMBenchSimWorker:
             "failure_reason": "not_reset",
         }
         self._runtime_error: dict[str, str] | None = None
+        self._trace = trace
+        self._trace_request_id: int | None = None
+
+    def set_trace_request_id(self, request_id: int | None) -> None:
+        """Associate worker-local stages with the bridge RPC request id."""
+        self._trace_request_id = request_id
+
+    def _trace_event(self, event: str, **details: Any) -> None:
+        if self._trace is None:
+            return
+        try:
+            self._trace(event, {"request_id": self._trace_request_id, **details})
+        except Exception:  # noqa: BLE001, S110 - diagnostics must not affect a rollout.
+            pass
 
     def get_metadata(self) -> dict[str, Any]:
         return {
@@ -195,12 +252,19 @@ class RMBenchSimWorker:
         }
 
     def get_obs(self, image_ts=None, wait_condition=None, **_unused) -> dict[str, Any]:
+        observation_mode = "render" if image_ts is not None else "policy_observation"
+        observation_stage = "get_obs_render" if image_ts is not None else "get_obs_policy_observation"
+        self._trace_event("get_obs_enter", observation_mode=observation_mode, queued=len(self._queue))
         self._require_active_episode()
         remaining = self._remaining_from_condition(wait_condition)
         if remaining is not None:
+            self._trace_event("get_obs_drain_enter", queued=len(self._queue), remaining=remaining)
             self._drain_to(remaining)
+            self._trace_event("get_obs_drain_return", queued=len(self._queue), remaining=remaining)
         try:
+            self._trace_event(f"{observation_stage}_enter", observation_mode=observation_mode)
             raw_obs = self._env.get_obs() if image_ts is not None else self._env.get_obs_for_policy()
+            self._trace_event(f"{observation_stage}_return", observation_mode=observation_mode)
             status = self.get_episode_status()
             result = {
                 "qpos": self._extract_qpos(raw_obs),
@@ -216,8 +280,16 @@ class RMBenchSimWorker:
             }
             if image_ts is not None:
                 result["images"] = self._extract_images(raw_obs)
+            self._trace_event(
+                "get_obs_return",
+                observation_mode=observation_mode,
+                logical_step=result["logical_step"],
+                queued=len(self._queue),
+                terminal=status["terminal"],
+            )
             return result
         except Exception as exc:
+            self._trace_event("get_obs_error", observation_mode=observation_mode, error=_safe_exception(exc))
             self._mark_runtime_failure("observation_error", exc)
             raise
 
@@ -535,7 +607,9 @@ def _protocol_stdout():
 
 def main() -> int:
     protocol = _protocol_stdout()
-    worker = RMBenchSimWorker(os.environ.get("RB_RMBENCH_ROOT"))
+    timeline = _WorkerTimeline(os.environ.get("RB_RMBENCH_TRACE_PATH"))
+    timeline.emit("worker_started", {"pid": os.getpid()})
+    worker = RMBenchSimWorker(os.environ.get("RB_RMBENCH_ROOT"), trace=timeline.emit)
     handlers = {
         "get_metadata": worker.get_metadata,
         "reset": worker.reset,
@@ -554,23 +628,39 @@ def main() -> int:
             request_id = request.get("id")
             method = request.get("method")
             params = request.get("params", {})
+            timeline.emit("worker_request_received", {"request_id": request_id, "method": method})
+            worker.set_trace_request_id(request_id)
             try:
                 if method == "shutdown":
                     worker.shutdown()
+                    timeline.emit("worker_response_write_started", {"request_id": request_id, "method": method})
                     write_frame(protocol, {"id": request_id, "ok": True, "result": {}})
+                    timeline.emit("worker_response_sent", {"request_id": request_id, "method": method})
                     return 0
                 if method not in handlers or not isinstance(params, dict):
                     raise ValueError(f"unknown worker method or invalid params: {method}")
                 result = handlers[method](**params)
+                timeline.emit("worker_response_write_started", {"request_id": request_id, "method": method})
                 write_frame(protocol, {"id": request_id, "ok": True, "result": result})
+                timeline.emit("worker_response_sent", {"request_id": request_id, "method": method})
             except Exception as exc:  # noqa: BLE001 - worker errors must return a protocol frame.
                 traceback.print_exc(file=sys.stderr)
                 error = _safe_exception(exc)
                 error.update(worker.failure_context())
+                timeline.emit("worker_request_error", {
+                    "request_id": request_id,
+                    "method": method,
+                    "error": error,
+                })
                 write_frame(protocol, {"id": request_id, "ok": False, "error": error})
+            finally:
+                worker.set_trace_request_id(None)
     finally:
+        timeline.emit("worker_stopping", {"pid": os.getpid()})
         worker.shutdown()
+        timeline.emit("worker_stopped", {"pid": os.getpid()})
         protocol.close()
+        timeline.close()
 
 
 if __name__ == "__main__":

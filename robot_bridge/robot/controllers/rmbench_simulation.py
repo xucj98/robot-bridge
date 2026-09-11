@@ -5,6 +5,8 @@ import os
 import signal
 import subprocess
 import threading
+import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,11 @@ logger = logging.getLogger(__name__)
 # the worker is idle it should answer promptly; keeping this bounded prevents
 # an idle-but-stuck worker from consuming the benchmark client's 30s budget.
 _STATUS_POLL_TIMEOUT = 5.0
+
+# Timeline collection is opt-in because status polling happens frequently in a
+# normal benchmark.  When a diagnostic run enables it, keep the in-memory
+# snapshot bounded even if the worker itself has stopped making progress.
+_RPC_TIMELINE_LIMIT = 64
 
 
 class RMBenchWorkerError(RuntimeError):
@@ -52,6 +59,16 @@ class RMBenchSimulationController(RobotControllerBase):
         if not self._rmbench_root.is_dir() or not self._worker_script.is_file():
             raise ValueError("rmbench_root or worker_script does not exist")
 
+        trace_value = config.get("worker_trace_path")
+        if trace_value is not None and not isinstance(trace_value, (str, os.PathLike)):
+            raise ValueError("worker_trace_path must be a path string when provided")
+        self._trace_enabled = bool(trace_value)
+        self._worker_trace_path: str | None = None
+        if self._trace_enabled:
+            trace_path = Path(trace_value).expanduser().resolve()
+            trace_path.parent.mkdir(parents=True, exist_ok=True)
+            self._worker_trace_path = str(trace_path)
+
         log_path = Path(config.get("worker_log_path", "logs/rmbench_sim_worker.log")).expanduser().resolve()
         log_path.parent.mkdir(parents=True, exist_ok=True)
         self._stderr = log_path.open("ab", buffering=0)
@@ -62,6 +79,10 @@ class RMBenchSimulationController(RobotControllerBase):
         self._metadata: dict[str, Any] = {}
         self._last_episode_status: dict[str, Any] | None = None
         self._last_diagnostics: dict[str, Any] | None = None
+        self._timeline_lock = threading.Lock()
+        self._rpc_timeline: deque[dict[str, Any]] = deque(maxlen=_RPC_TIMELINE_LIMIT)
+        self._timeline_sequence = 0
+        self._active_rpc: dict[str, Any] | None = None
         try:
             self._start_worker()
             self._metadata = self._request("get_metadata", timeout=self._startup_timeout)
@@ -76,6 +97,8 @@ class RMBenchSimulationController(RobotControllerBase):
         env.pop("PYTHONHOME", None)
         env["PYTHONPATH"] = os.pathsep.join((str(bridge_root), str(self._rmbench_root)))
         env["RB_RMBENCH_ROOT"] = str(self._rmbench_root)
+        if self._worker_trace_path is not None:
+            env["RB_RMBENCH_TRACE_PATH"] = self._worker_trace_path
         self._proc = subprocess.Popen(
             [self._worker_python, "-u", str(self._worker_script)],
             cwd=self._rmbench_root,
@@ -87,11 +110,76 @@ class RMBenchSimulationController(RobotControllerBase):
             start_new_session=True,
         )
 
+    def _record_timeline(self, event: str, **details: Any) -> None:
+        """Record bounded proxy-side timing evidence for an opt-in diagnostic."""
+        if not self._trace_enabled:
+            return
+        with self._timeline_lock:
+            self._timeline_sequence += 1
+            self._rpc_timeline.append({
+                "schema_version": 1,
+                "sequence": self._timeline_sequence,
+                "event": event,
+                "wall_time_ns": time.time_ns(),
+                "monotonic_ns": time.monotonic_ns(),
+                **details,
+            })
+
+    def _active_rpc_snapshot(self) -> dict[str, Any] | None:
+        if not self._trace_enabled:
+            return None
+        with self._timeline_lock:
+            return None if self._active_rpc is None else dict(self._active_rpc)
+
+    def _begin_active_rpc(self, method: str, lock_wait_ns: int) -> None:
+        if not self._trace_enabled:
+            return
+        active = {
+            "method": method,
+            "lock_acquired_wall_time_ns": time.time_ns(),
+            "lock_acquired_monotonic_ns": time.monotonic_ns(),
+        }
+        with self._timeline_lock:
+            self._active_rpc = active
+        self._record_timeline(
+            "controller_lock_acquired",
+            method=method,
+            lock_wait_ms=lock_wait_ns / 1_000_000,
+        )
+
+    def _set_active_request_id(self, method: str, request_id: int) -> None:
+        if not self._trace_enabled:
+            return
+        with self._timeline_lock:
+            if self._active_rpc is not None and self._active_rpc.get("method") == method:
+                self._active_rpc["request_id"] = request_id
+
+    def _finish_active_rpc(self, method: str) -> None:
+        if not self._trace_enabled:
+            return
+        active = self._active_rpc_snapshot()
+        self._record_timeline("controller_lock_released", method=method, active_rpc=active)
+        with self._timeline_lock:
+            self._active_rpc = None
+
+    def _trace_diagnostics(self, diagnostics: Any = None) -> dict[str, Any]:
+        result = dict(diagnostics) if isinstance(diagnostics, dict) else {}
+        if self._trace_enabled:
+            with self._timeline_lock:
+                events = list(self._rpc_timeline)
+            result["bridge_rpc_timeline"] = {
+                "schema_version": 1,
+                "worker_trace_path": self._worker_trace_path,
+                "active_rpc": self._active_rpc_snapshot(),
+                "events": events,
+            }
+        return result
+
     def _error(self, method: str, message: str) -> RMBenchWorkerError:
         return RMBenchWorkerError(method, {
             "message": f"{message}; stderr: {self._log_path}",
             "episode_status": self._last_episode_status,
-            "diagnostics": self._last_diagnostics,
+            "diagnostics": self._trace_diagnostics(self._last_diagnostics),
         })
 
     def _remember(self, payload: Any) -> None:
@@ -107,34 +195,67 @@ class RMBenchSimulationController(RobotControllerBase):
     ) -> dict[str, Any]:
         proc = self._proc
         if proc is None or proc.poll() is not None or proc.stdin is None or proc.stdout is None:
+            self._record_timeline(
+                "worker_lost",
+                method=method,
+                worker_returncode=None if proc is None else proc.returncode,
+                active_rpc=self._active_rpc_snapshot(),
+            )
             if proc is not None:
                 self._stop_worker(graceful=False)
             raise self._error(method, f"worker is not running (returncode={None if proc is None else proc.returncode})")
         request_id = self._next_request_id
         self._next_request_id += 1
+        self._set_active_request_id(method, request_id)
+        self._record_timeline("worker_request_write_started", method=method, request_id=request_id)
         try:
             write_frame(proc.stdin, {"id": request_id, "method": method, "params": params or {}})
+            self._record_timeline("worker_request_sent", method=method, request_id=request_id)
             response = read_frame_fd(proc.stdout.fileno(), timeout or self._rpc_timeout)
         except Exception as exc:
+            self._record_timeline(
+                "worker_rpc_failed",
+                method=method,
+                request_id=request_id,
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+                worker_returncode=proc.poll(),
+            )
             self._stop_worker(graceful=False)
             raise self._error(method, f"RPC failed ({type(exc).__name__}: {exc})") from exc
+        self._record_timeline("worker_response_received", method=method, request_id=request_id)
         if response.get("id") != request_id:
+            self._record_timeline(
+                "worker_response_id_mismatch",
+                method=method,
+                request_id=request_id,
+                response_id=response.get("id"),
+            )
             self._stop_worker(graceful=False)
             raise self._error(method, f"response id {response.get('id')!r} did not match {request_id}")
         if not response.get("ok", False):
             details = response.get("error") or {}
             self._remember(details)
+            self._record_timeline("worker_response_error", method=method, request_id=request_id)
             raise RMBenchWorkerError(method, details)
         result = response.get("result", {})
         if not isinstance(result, dict):
             self._stop_worker(graceful=False)
             raise self._error(method, "worker returned a non-dict result")
         self._remember(result)
+        self._record_timeline("worker_result_accepted", method=method, request_id=request_id)
         return result
 
     def _call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        with self._lock:
+        started = time.monotonic_ns()
+        self._record_timeline("controller_request_received", method=method)
+        self._lock.acquire()
+        self._begin_active_rpc(method, time.monotonic_ns() - started)
+        try:
             return self._request(method, params)
+        finally:
+            self._finish_active_rpc(method)
+            self._lock.release()
 
     @staticmethod
     def _kill_group(proc: subprocess.Popen, signum: int) -> None:
@@ -147,6 +268,7 @@ class RMBenchSimulationController(RobotControllerBase):
         proc, self._proc = self._proc, None
         if proc is None:
             return
+        self._record_timeline("worker_stop_requested", graceful=graceful, pid=proc.pid, returncode=proc.poll())
         if not graceful:
             self._kill_group(proc, signal.SIGTERM)
         elif proc.poll() is None and proc.stdin is not None and proc.stdout is not None:
@@ -173,6 +295,7 @@ class RMBenchSimulationController(RobotControllerBase):
             for stream in (proc.stdin, proc.stdout):
                 if stream is not None:
                     stream.close()
+            self._record_timeline("worker_stopped", pid=proc.pid, returncode=proc.poll())
 
     def get_metadata(self) -> dict[str, Any]:
         return self._metadata.copy()
@@ -202,19 +325,32 @@ class RMBenchSimulationController(RobotControllerBase):
         if not self._lock.acquire(blocking=False):
             if not self._worker_is_running():
                 proc = self._proc
+                self._record_timeline(
+                    "worker_lost",
+                    method="get_episode_status",
+                    worker_returncode=None if proc is None else proc.returncode,
+                    active_rpc=self._active_rpc_snapshot(),
+                )
                 raise self._error(
                     "get_episode_status",
                     f"worker is not running (returncode={None if proc is None else proc.returncode})",
                 )
             if self._last_episode_status is None:
                 raise self._error("get_episode_status", "worker is busy before an episode status is available")
+            self._record_timeline(
+                "controller_status_cached",
+                active_rpc=self._active_rpc_snapshot(),
+                lock_wait_ms=0.0,
+            )
             return dict(self._last_episode_status), "cached"
+        self._begin_active_rpc("get_episode_status", 0)
         try:
             status = self._request(
                 "get_episode_status",
                 timeout=min(self._rpc_timeout, _STATUS_POLL_TIMEOUT),
             )
         finally:
+            self._finish_active_rpc("get_episode_status")
             self._lock.release()
         self._last_episode_status = dict(status)
         return status, "worker"
@@ -242,8 +378,11 @@ class RMBenchSimulationController(RobotControllerBase):
                 "status": "error",
                 "message": str(exc),
                 "episode_status": exc.episode_status or self._last_episode_status,
-                "diagnostics": exc.diagnostics or self._last_diagnostics,
+                "diagnostics": self._trace_diagnostics(exc.diagnostics or self._last_diagnostics),
             }
+        result = dict(result)
+        if self._trace_enabled and isinstance(result.get("diagnostics"), dict):
+            result["diagnostics"] = self._trace_diagnostics(result["diagnostics"])
         return {"status": "ok", **({result_key: result} if result_key else result)}
 
     def handle_execute(self, request: dict[str, Any]) -> dict[str, Any]:
@@ -268,13 +407,14 @@ class RMBenchSimulationController(RobotControllerBase):
                 "message": str(exc),
                 "worker_state": "lost" if not self._worker_is_running() else "running",
                 "episode_status": exc.episode_status or self._last_episode_status,
-                "diagnostics": exc.diagnostics or self._last_diagnostics,
+                "diagnostics": self._trace_diagnostics(exc.diagnostics or self._last_diagnostics),
             }
         return {
             "status": "ok",
             "worker_state": "running",
             "episode_status_source": source,
             "episode_status": status,
+            "diagnostics": self._trace_diagnostics(),
         }
 
     def is_idle(self) -> bool:
@@ -293,6 +433,7 @@ class RMBenchSimulationController(RobotControllerBase):
             # A controller RPC is reading the worker pipe.  Killing the child
             # makes that read fail and lets its owner reap the streams instead
             # of making Robot Server shutdown wait for the long RPC budget.
+            self._record_timeline("controller_shutdown_interrupt", active_rpc=self._active_rpc_snapshot())
             self._stop_worker(graceful=False)
         if not self._stderr.closed:
             self._stderr.close()

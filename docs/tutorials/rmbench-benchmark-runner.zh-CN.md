@@ -36,6 +36,12 @@ worker 仍在运行，不能被当作 terminal。worker 已退出会明确返回
 记录基础设施错误并回收子进程。这个处理不改变 scheduler 自身的 `get_obs` 预算，也不把超时
 episode 计入正常结果；scheduler 的实际超时仍需保留其 traceback 和 worker 日志排查。
 
+需要定位首帧时，独立诊断 launcher 可为 `params.worker_trace_path` 指向 run 的 `processes/`
+目录。worker JSONL 记录每个 request id 的 `get_obs_enter`、实际 `get_obs_render_enter`、返回或
+error；runner 在失败 episode 的 diagnostics 中保留至多 64 条 `bridge_rpc_timeline`，显示请求
+写入、锁获取、非阻塞缓存状态探测和 worker lost。该 launcher 使用 `--mode diagnostic`
+和指定 episode，只用于取证，不能作为 smoke 门禁或 formal 成绩。
+
 ## 结果与 smoke
 
 RMBench recorder 在原仓库写入 `eval_result/<experiment_group>/<run>`，非空 run 拒覆盖。

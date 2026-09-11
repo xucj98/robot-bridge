@@ -7,6 +7,9 @@ params:
   worker_python: /path/to/RMBench/.venv/bin/python
   rpc_timeout: 300.0
   worker_log_path: logs/rmbench_sim_worker.log
+  # A short diagnostic launcher may override this with a per-run JSONL path.
+  # It is intentionally absent by default so normal status probes stay lean.
+  # worker_trace_path: eval_result/<group>/<run>/processes/rmbench_sim_worker.trace.jsonl
 env_map:
   params.rmbench_root: RB_RMBENCH_ROOT
   params.worker_python: RB_RMBENCH_PY

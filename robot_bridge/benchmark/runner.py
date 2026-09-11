@@ -23,8 +23,8 @@ from typing import Any
 from robot_bridge.benchmark.provenance import (
     ArtifactError,
     require_pinned_gitlinks,
-    sha256_file,
     require_runtime_provenance,
+    sha256_file,
     verify_audited_checkpoint,
     verify_audited_metadata,
 )
@@ -251,11 +251,17 @@ class BenchmarkRunner:
                  source_roots: Mapping[str, str | Path] | None = None, gpu: str | None = None,
                  scheduler_config: str | Path | None = None,
                  smoke_run_dir: str | Path | None = None, episode_timeout: float = 900, poll_interval: float = .5, startup_timeout: float = 600, reset_timeout: float = 330,
+                 diagnostic_episode: int | None = None,
                  robot_client_factory: Callable[..., Any] = WebSocketClient,
                  video_validator: Callable[[Path, bool], dict[str, Any]] | None = None,
                  bridge_root: str | Path | None = None):
-        if mode not in {"smoke", "formal"} or episode_timeout <= 0 or poll_interval <= 0 or startup_timeout <= 0 or not math.isfinite(startup_timeout):
+        if mode not in {"smoke", "formal", "diagnostic"} or episode_timeout <= 0 or poll_interval <= 0 or startup_timeout <= 0 or not math.isfinite(startup_timeout):
             raise ValueError("invalid benchmark mode or timeout")
+        if mode == "diagnostic":
+            if type(diagnostic_episode) is not int or diagnostic_episode < 0:
+                raise ValueError("diagnostic mode requires a non-negative diagnostic_episode")
+        elif diagnostic_episode is not None:
+            raise ValueError("diagnostic_episode is only valid in diagnostic mode")
         self.manifest_path, self.run_id, self.experiment_group = Path(manifest_path).resolve(), run_id, experiment_group
         self.result_run = result_run
         self.robot_url, self.policy_url = robot_url, policy_url
@@ -264,6 +270,7 @@ class BenchmarkRunner:
         self.scheduler_config = Path(scheduler_config).resolve() if scheduler_config else None
         self.robot_command, self.policy_command, self.gpu = robot_command, policy_command, gpu
         self.smoke_run_dir = Path(smoke_run_dir).resolve() if smoke_run_dir else None
+        self.diagnostic_episode = diagnostic_episode
         self.episode_timeout, self.poll_interval, self.robot_client_factory = episode_timeout, poll_interval, robot_client_factory
         if reset_timeout <= 0 or not math.isfinite(reset_timeout):
             raise ValueError("reset_timeout must be positive and finite")
@@ -364,6 +371,8 @@ class BenchmarkRunner:
     def _target(self, settings: Mapping[str, Any]) -> int:
         if self.mode == "smoke":
             return 2
+        if self.mode == "diagnostic":
+            return 1
         if int(settings.get("test_num", 100)) != 100:
             raise InputNotReady("formal runner requires test_num=100")
         return 100
@@ -424,59 +433,68 @@ class BenchmarkRunner:
 
     def _wait(self, scheduler: _Child) -> tuple[dict[str, Any], dict[str, Any]]:
         assert self.client is not None and self.supervisor is not None
-        deadline, latest = time.monotonic() + self.episode_timeout, {}
+        deadline, latest, latest_diagnostics = time.monotonic() + self.episode_timeout, {}, {}
         rechecked_exit = False
         while True:
             try:
                 response = self.client.call({"cmd": "get_episode_status"})
             except Exception as exc:
                 self.supervisor.stop(scheduler, "robot_status_transport_error")
-                raise EpisodeFailure("robot_status_transport_error", str(exc), latest) from exc
+                raise EpisodeFailure("robot_status_transport_error", str(exc), latest, latest_diagnostics) from exc
             if not isinstance(response, Mapping):
                 self.supervisor.stop(scheduler, "invalid_episode_status")
-                raise EpisodeFailure("invalid_episode_status", str(response), latest)
+                raise EpisodeFailure("invalid_episode_status", str(response), latest, latest_diagnostics)
             if response.get("worker_state") == "lost":
                 status = response.get("episode_status")
                 if isinstance(status, Mapping):
                     latest = dict(status)
                 diagnostics = response.get("diagnostics")
+                if isinstance(diagnostics, Mapping):
+                    latest_diagnostics = dict(diagnostics)
                 self.supervisor.stop(scheduler, "robot_worker_lost")
                 raise EpisodeFailure(
                     "robot_worker_lost",
                     str(response.get("message", "RMBench worker is not running")),
                     latest,
-                    diagnostics if isinstance(diagnostics, Mapping) else {},
+                    latest_diagnostics,
                 )
             status = response.get("episode_status")
             if response.get("status") != "ok" or not isinstance(status, Mapping):
                 self.supervisor.stop(scheduler, "invalid_episode_status")
-                raise EpisodeFailure("invalid_episode_status", str(response), status if isinstance(status, Mapping) else latest, response.get("diagnostics", {}))
+                diagnostics = response.get("diagnostics")
+                if isinstance(diagnostics, Mapping):
+                    latest_diagnostics = dict(diagnostics)
+                raise EpisodeFailure("invalid_episode_status", str(response), status if isinstance(status, Mapping) else latest, latest_diagnostics)
             latest = dict(status)
+            diagnostics = response.get("diagnostics")
+            if isinstance(diagnostics, Mapping):
+                latest_diagnostics = dict(diagnostics)
             if latest.get("terminal"):
                 try:
                     code = scheduler.process.wait(timeout=max(.01, deadline - time.monotonic()))
                 except subprocess.TimeoutExpired as exc:
                     self.supervisor.stop(scheduler, "terminal_scheduler_timeout")
-                    raise EpisodeFailure("terminal_scheduler_timeout", "scheduler did not finish its final update", latest) from exc
+                    raise EpisodeFailure("terminal_scheduler_timeout", "scheduler did not finish its final update", latest, latest_diagnostics) from exc
                 self.supervisor.observe(scheduler, "episode_terminal")
                 if code != 0:
-                    raise EpisodeFailure("terminal_scheduler_error", f"scheduler exit={code}", latest)
+                    raise EpisodeFailure("terminal_scheduler_error", f"scheduler exit={code}", latest, latest_diagnostics)
                 try:
                     final = self.client.call({"cmd": "get_obs"})
                     if final.get("status") == "ok" and isinstance(final.get("obs"), Mapping):
                         latest = dict(final["obs"].get("episode_status") or latest)
-                        return latest, dict(final["obs"].get("diagnostics") or {})
+                        final_diagnostics = final["obs"].get("diagnostics")
+                        return latest, dict(final_diagnostics) if isinstance(final_diagnostics, Mapping) else latest_diagnostics
                 except Exception as exc:
-                    raise EpisodeFailure("terminal_observation_error", str(exc), latest) from exc
-                raise EpisodeFailure("terminal_observation_error", str(final), latest)
+                    raise EpisodeFailure("terminal_observation_error", str(exc), latest, latest_diagnostics) from exc
+                raise EpisodeFailure("terminal_observation_error", str(final), latest, latest_diagnostics)
             if (code := self.supervisor.observe(scheduler, "scheduler_exited_before_terminal")) is not None:
                 if code == 0 and not rechecked_exit:
                     rechecked_exit = True
                     continue  # The status snapshot can precede the last update and normal exit.
-                raise EpisodeFailure("scheduler_exited_before_terminal", f"scheduler exited with returncode {code}", latest)
+                raise EpisodeFailure("scheduler_exited_before_terminal", f"scheduler exited with returncode {code}", latest, latest_diagnostics)
             if time.monotonic() >= deadline:
                 self.supervisor.stop(scheduler, "episode_timeout")
-                raise EpisodeFailure("episode_timeout", f"episode did not finish within {self.episode_timeout:.1f}s", latest)
+                raise EpisodeFailure("episode_timeout", f"episode did not finish within {self.episode_timeout:.1f}s", latest, latest_diagnostics)
             time.sleep(self.poll_interval)
 
     def _accepted_episode(self, episode: int, seed: int, task: str, profile: Mapping[str, Any], checkpoint: Mapping[str, Any],
@@ -498,10 +516,12 @@ class BenchmarkRunner:
 
     def _loop(self, run: Mapping[str, Any], profile: Mapping[str, Any], checkpoint: Mapping[str, Any], settings: Mapping[str, Any]) -> None:
         assert self.run_dir is not None and self.client is not None
-        task, overrides, seed, episode = str(settings["task_name"]), run.get("task_overrides", {}), 100000 * (1 + int(settings["seed"])), 0
+        episode = self.diagnostic_episode or 0
+        target_episode = episode + self._target(settings)
+        task, overrides, seed = str(settings["task_name"]), run.get("task_overrides", {}), 100000 * (1 + int(settings["seed"])) + episode
         if not isinstance(overrides, Mapping):
             raise InputNotReady("task_overrides must be a mapping")
-        while episode < self._target(settings):
+        while episode < target_episode:
             enabled = episode == 0 if self.mode == "smoke" else bool(settings.get("eval_video_log", True)) and episode < int(settings.get("eval_video_count", 0))
             video = Path(self.result_recorder.path_for("episode_video", episode_id=episode))
             request = {"cmd": "reset", "task": task, "config": {"task_config": settings["task_config"], "overrides": {**dict(overrides),
@@ -523,6 +543,8 @@ class BenchmarkRunner:
                                      "request": request, "response": response})
             self._check_videos(episode)
             if accepted is False:
+                if self.mode == "diagnostic":
+                    raise EpisodeFailure("diagnostic_seed_rejected", f"diagnostic seed {seed} was rejected", status, diagnostics)
                 self._note(f"expert preflight rejected seed={seed}; trying next seed")
                 seed += 1
                 continue
@@ -611,6 +633,13 @@ class BenchmarkRunner:
             "metadata_sources": sources,
             "source_resolver": self._source,
         }
+        if self.mode == "diagnostic":
+            assert self.diagnostic_episode is not None
+            context["diagnostic"] = {
+                "episode_id": self.diagnostic_episode,
+                "seed": 100000 * (1 + int(settings["seed"])) + self.diagnostic_episode,
+                "purpose": "first_observation_timeline",
+            }
         if self.result_run is not None:
             context["result_run"] = self.result_run
         if smoke:
@@ -727,7 +756,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--drawer-model")
     parser.add_argument("--experiment-group")
     parser.add_argument("--result-recorder", help="RMBench recorder Python file")
-    parser.add_argument("--mode", choices=("smoke", "formal"), default="smoke")
+    parser.add_argument("--mode", choices=("smoke", "formal", "diagnostic"), default="smoke")
     parser.add_argument("--robot-url", default=os.environ.get("RB_ROBOT_URL", "ws://127.0.0.1:9946"))
     parser.add_argument("--policy-url", default=os.environ.get("RB_POLICY_URL", "ws://127.0.0.1:8946"))
     parser.add_argument("--robot-command")
@@ -736,6 +765,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--source-root", action="append", default=[], metavar="ALIAS=PATH")
     parser.add_argument("--gpu")
     parser.add_argument("--smoke-run-dir")
+    parser.add_argument(
+        "--diagnostic-episode",
+        type=int,
+        help="One non-formal episode id; diagnostic mode derives its original evaluation seed from this id.",
+    )
     parser.add_argument("--reset-timeout", type=float, default=330, help="Simulation reset receive budget; set above controller params.rpc_timeout")
     parser.add_argument("--startup-timeout", type=float, default=600, help="Service connection warmup budget in seconds (RPC timeout stays 30s)")
     parser.add_argument("--episode-timeout", type=float, default=900)
@@ -752,6 +786,10 @@ def main(argv: list[str] | None = None) -> int:
         missing = [name for name in ("run_id", "experiment_group", "result_recorder", "scheduler_config") if not getattr(args, name)]
         if missing:
             raise InputNotReady("missing required simulation arguments: " + ", ".join(missing))
+        if args.mode == "diagnostic" and args.diagnostic_episode is None:
+            raise InputNotReady("diagnostic mode requires --diagnostic-episode")
+        if args.mode != "diagnostic" and args.diagnostic_episode is not None:
+            raise InputNotReady("--diagnostic-episode is only valid in diagnostic mode")
         print(BenchmarkRunner(manifest_path=manifest_path, run_id=args.run_id, experiment_group=args.experiment_group,
               result_run=args.result_run,
               result_recorder=args.result_recorder,
@@ -759,7 +797,8 @@ def main(argv: list[str] | None = None) -> int:
               scheduler_config=args.scheduler_config,
               robot_command=args.robot_command, policy_command=args.policy_command, source_roots=_source_roots(args.source_root),
               gpu=args.gpu, smoke_run_dir=args.smoke_run_dir, episode_timeout=args.episode_timeout,
-              poll_interval=args.poll_interval, startup_timeout=args.startup_timeout, reset_timeout=args.reset_timeout).run())
+              poll_interval=args.poll_interval, startup_timeout=args.startup_timeout, reset_timeout=args.reset_timeout,
+              diagnostic_episode=args.diagnostic_episode).run())
         return 0
     except (ArtifactError, InputNotReady, EpisodeFailure, OSError, RuntimeError, ValueError) as exc:
         print(f"benchmark error: {exc}", file=sys.stderr)

@@ -146,6 +146,12 @@ RMBench simulation controller 支持：
 terminal 判定。worker 已退出时响应为 `status: "error"` 且
 `worker_state: "lost"`，并保留最后可得的 episode status 和 diagnostics。
 
+短诊断可在 controller 参数传入 `worker_trace_path`。此时 worker 在该 JSONL 中以同一
+request id 记录 `get_obs_enter`、`get_obs_render_enter`、对应 return 或 error，以及协议响应；
+status 响应的 `diagnostics.bridge_rpc_timeline` 则保留最近 64 条 proxy 事件，包括 worker 请求、
+lock 获取/缓存状态探测和已观测的 worker lost。两侧都带 wall/monotonic 时间戳。该参数只增加
+诊断证据，不改变 scheduler 的 `get_obs` 超时或任务语义。
+
 ### `configure` — 运行时配置（scheduler 握手）
 
 **请求**：

@@ -163,6 +163,31 @@ def test_smoke_keeps_reset_scheduler_and_video_lifecycle(tmp_path: Path):
     assert runner._context({}, {}, {"task_name": "swap_blocks", "task_config": "demo_clean"})["result_run"] == "fake-run"
 
 
+def test_diagnostic_runs_one_original_episode_without_smoke_semantics(tmp_path: Path):
+    manifest, root, _ = _prepared_manifest(tmp_path)
+    robot = _Robot()
+    runner = _runner(
+        tmp_path,
+        manifest,
+        root,
+        robot,
+        mode="diagnostic",
+        diagnostic_episode=17,
+        bridge_root=_git_root(tmp_path / "bridge"),
+    )
+
+    runner.run()
+
+    assert [(item["episode_id"], item["seed"], item["video"]["enabled"]) for item in robot.reset_requests] == [(17, 100017, False)]
+    assert runner.result_recorder.context["target_episodes"] == 1
+    assert runner.result_recorder.context["diagnostic"] == {
+        "episode_id": 17,
+        "seed": 100017,
+        "purpose": "first_observation_timeline",
+    }
+    assert [kind for kind, _ in runner.result_recorder.events].count("episode") == 1
+
+
 def test_result_run_is_delegated_without_changing_manifest_selection(tmp_path: Path):
     manifest, root, _ = _prepared_manifest(tmp_path)
     runner = _runner(tmp_path, manifest, root, _Robot(), mode="smoke", result_run="opaque-smoke",
