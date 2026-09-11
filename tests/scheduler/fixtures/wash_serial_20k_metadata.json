@@ -1,0 +1,132 @@
+{
+  "mode": "s2m",
+  "project_from_sm2sm": false,
+  "state_history_size": 0,
+  "state_future_size": 0,
+  "state_step": 1,
+  "slave_state_dim": 14,
+  "action_dim": 14,
+  "action_horizon": 50,
+  "model_action_dim": 32,
+  "policy_hz": 15.0,
+  "memory_config": {
+    "id": "wash_cup_phase_serial_lag30",
+    "memory": [
+      {
+        "description": "Current wash-cup annotation label; training input reads this same field at fixed lag 30.",
+        "domain": {
+          "kind": "categorical",
+          "values": [
+            "unknown",
+            "label_1",
+            "label_2",
+            "label_3",
+            "label_4",
+            "label_5"
+          ]
+        },
+        "initial": "unknown",
+        "name": "phase",
+        "reference": {
+          "key": "phase",
+          "kind": "series"
+        }
+      }
+    ],
+    "protocol": {
+      "action": {
+        "boundary": {
+          "kind": "preserve"
+        },
+        "horizon": 50,
+        "robot_target": {
+          "key": "robot_action_target",
+          "time": {
+            "anchor": "query",
+            "offset": 0,
+            "stride": 1
+          }
+        },
+        "tail": "clamp"
+      },
+      "execution": {
+        "completion": "synchronous_rows",
+        "rows": 30
+      },
+      "feedback": {
+        "decoders": {
+          "phase": {
+            "kind": "argmax"
+          }
+        },
+        "reset": "episode_started",
+        "updates": {
+          "phase": {
+            "event": "query_selected",
+            "frequency": "every",
+            "row": {
+              "kind": "query"
+            },
+            "source": "selected"
+          }
+        }
+      },
+      "input": {
+        "infer": {
+          "phase": {
+            "source": "cache"
+          }
+        },
+        "train": {
+          "phase": {
+            "mask": {
+              "kind": "none"
+            },
+            "source": "reference",
+            "time": {
+              "anchor": "query",
+              "lag": "previous",
+              "offset": 0,
+              "stride": 0
+            }
+          }
+        }
+      },
+      "lags": {
+        "previous": {
+          "max": 30,
+          "min": 30
+        }
+      },
+      "representation": {
+        "current_condition": {
+          "infer": "selected",
+          "train": "reference"
+        },
+        "encoding": {
+          "phase": "token"
+        },
+        "kind": "serial_token",
+        "loss": {
+          "kind": "cross_entropy",
+          "weight": 1.0
+        },
+        "normalization": "model_config",
+        "padded_dim": 32,
+        "robot_dim": 14
+      },
+      "target": {
+        "fields": {
+          "phase": {
+            "anchor": "query",
+            "loss_reduction": "valid_mean",
+            "offset": 0,
+            "stride": 0
+          }
+        },
+        "layout": "query"
+      }
+    },
+    "schema_version": 1
+  }
+}

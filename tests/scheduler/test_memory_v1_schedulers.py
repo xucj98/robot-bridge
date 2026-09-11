@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -529,3 +531,165 @@ def test_simulation_serial_uses_policy_selected_ids_not_legacy_sidecars() -> Non
 
     next_input = scheduler.build_policy_obs(_simulation_obs(completed=0, queued=30, logical_step=10))
     np.testing.assert_array_equal(next_input["memory_input_ids"], [3])
+
+
+def _wash_s2m_metadata(*, layout: str) -> dict[str, Any]:
+    """Load the scheduler-facing projection of each accepted wash 20k.
+
+    The checked-in projections came from the saved ``metadata/train_config.yaml``
+    for the full and serial checkpoints on 2026-09-11.  Keeping the values as
+    data makes this direct scheduler regression reproducible without a shared
+    checkpoint mount or GPU.
+    """
+
+    fixture = Path(__file__).parent / "fixtures" / f"wash_{layout}_20k_metadata.json"
+    return json.loads(fixture.read_text(encoding="utf-8"))
+
+
+def _wash_s2m_obs(*, completed: int) -> dict[str, Any]:
+    return {
+        # A nonuniform real-width pose makes the live/offline state-wire
+        # equality assertion below meaningful; zeros would only prove shape.
+        "slave_state": (np.arange(14, dtype=np.float32) + completed)[None, :],
+        "images": _images(),
+        "execution_progress": {"completed": completed, "queued": 0},
+        # The offline scheduler records this evaluation-only coordinate;
+        # the live and takeover schedulers deliberately ignore it.
+        "offline_target_index": 0,
+    }
+
+
+def _wash_s2m_schedulers(monkeypatch: pytest.MonkeyPatch, *, layout: str):
+    _scheduler_clients(monkeypatch, _wash_s2m_metadata(layout=layout))
+    live = OpenPiScheduler(
+        "ws://policy", "ws://robot", latency_step=4, move_steps=15,
+        control_hz=15.0, debug_iterations=1,
+    )
+    live._single_step = False
+    takeover = OpenPiTakeoverScheduler(
+        "ws://policy", "ws://robot", "ws://master", latency_step=4, move_steps=15,
+        control_hz=15.0, debug_iterations=1,
+    )
+    takeover._single_step = False
+    offline = OpenPiOfflineScheduler(
+        "ws://policy", "ws://robot", latency_step=0, move_steps=15,
+        master_source="last_infer", phase_source="last_infer",
+    )
+    return {"live": live, "takeover": takeover, "offline": offline}
+
+
+@pytest.mark.parametrize("layout", ["full", "serial"])
+def test_wash_s2m_memory_uses_the_same_live_offline_wire_contract(
+    monkeypatch: pytest.MonkeyPatch, layout: str
+) -> None:
+    """Live, takeover and offline consume both real wash H50/K30 schema shapes alike."""
+
+    schedulers = _wash_s2m_schedulers(monkeypatch, layout=layout)
+    actions = _tagged_actions(horizon=50, robot_dim=14)
+    outcomes = {}
+    for name, scheduler in schedulers.items():
+        assert scheduler._move_steps == 30
+        assert scheduler._latency_step == 0
+        first_obs = _wash_s2m_obs(completed=0)
+        assert "master_state_ts" not in scheduler.build_obs_request()
+        first_input = scheduler.build_policy_obs(first_obs)
+        assert first_input["state"].shape == (14,)
+        np.testing.assert_array_equal(first_input["state"], np.arange(14, dtype=np.float32))
+        np.testing.assert_array_equal(first_input["memory_input_ids"], [0])
+
+        prediction_ids = (
+            np.asarray([[4]], dtype=np.int32)
+            if layout == "serial"
+            else np.asarray([[row % 6] for row in range(50)], dtype=np.int32)
+        )
+        request = scheduler.build_act_request(
+            {"actions": actions, "memory_prediction_ids": prediction_ids}, first_obs
+        )
+        np.testing.assert_array_equal(request["actions"]["arms"], actions[:30])
+
+        before_accept = scheduler.build_policy_obs(_wash_s2m_obs(completed=0))
+        expected_before_accept = [4] if layout == "serial" else [0]
+        np.testing.assert_array_equal(before_accept["memory_input_ids"], expected_before_accept)
+
+        scheduler.after_execute(request)
+        assert scheduler.build_obs_request()["wait_condition"] == {"action_queue_remaining": 0}
+        before_completion = scheduler.build_policy_obs(_wash_s2m_obs(completed=0))
+        expected_before_completion = [4] if layout == "serial" else [0]
+        np.testing.assert_array_equal(before_completion["memory_input_ids"], expected_before_completion)
+
+        after_completion = scheduler.build_policy_obs(_wash_s2m_obs(completed=30))
+        expected_after_completion = [4] if layout == "serial" else [5]
+        np.testing.assert_array_equal(after_completion["memory_input_ids"], expected_after_completion)
+        outcomes[name] = (
+            request["actions"]["arms"].copy(),
+            first_input["state"].copy(),
+            after_completion["state"].copy(),
+            after_completion["memory_input_ids"].copy(),
+            scheduler.get_status()["memory_diagnostics"]["traces"][-1],
+        )
+
+    (
+        baseline_actions,
+        baseline_first_state,
+        baseline_completed_state,
+        baseline_ids,
+        baseline_trace,
+    ) = outcomes["offline"]
+    for name in ("live", "takeover"):
+        (
+            candidate_actions,
+            candidate_first_state,
+            candidate_completed_state,
+            candidate_ids,
+            candidate_trace,
+        ) = outcomes[name]
+        np.testing.assert_array_equal(candidate_actions, baseline_actions)
+        np.testing.assert_array_equal(candidate_first_state, baseline_first_state)
+        np.testing.assert_array_equal(candidate_completed_state, baseline_completed_state)
+        np.testing.assert_array_equal(candidate_ids, baseline_ids)
+        assert candidate_trace["planned_k"] == baseline_trace["planned_k"] == 30
+        assert candidate_trace["actual_k"] == baseline_trace["actual_k"]
+
+    if layout == "full":
+        for *_, trace in outcomes.values():
+            assert trace["actual_k"] == 30
+            update = trace["updates"][-1]["fields"]["phase"]
+            assert update["model_index"] == 29
+            assert update["row_number"] == 30
+    else:
+        # The serial checkpoint commits the selected current-query ID
+        # immediately. It has no execution-row completion event, so actual_k
+        # remains zero after the action chunk is accepted.
+        for *_, trace in outcomes.values():
+            assert trace["actual_k"] == 0
+
+
+def test_wash_s2m_memory_discards_pending_feedback_on_manual_reset_and_takeover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live, takeover, _ = _wash_s2m_schedulers(monkeypatch, layout="full").values()
+    actions = _tagged_actions(horizon=50, robot_dim=14)
+    prediction_ids = np.asarray([[row % 6] for row in range(50)], dtype=np.int32)
+
+    live_obs = _wash_s2m_obs(completed=0)
+    live.build_obs_request()
+    live.build_policy_obs(live_obs)
+    live.after_execute(live.build_act_request(
+        {"actions": actions, "memory_prediction_ids": prediction_ids}, live_obs
+    ))
+    live._set_memory(3)
+    np.testing.assert_array_equal(live.build_policy_obs(_wash_s2m_obs(completed=0))["memory_input_ids"], [3])
+    assert live.get_status()["memory_diagnostics"]["traces"][-1]["discarded"] == "manual override of phase"
+
+    live._homing()
+    live.build_obs_request()
+    np.testing.assert_array_equal(live.build_policy_obs(_wash_s2m_obs(completed=0))["memory_input_ids"], [0])
+
+    takeover_obs = _wash_s2m_obs(completed=0)
+    takeover.build_obs_request()
+    takeover.build_policy_obs(takeover_obs)
+    takeover.after_execute(takeover.build_act_request(
+        {"actions": actions, "memory_prediction_ids": prediction_ids}, takeover_obs
+    ))
+    takeover._clear_actions()
+    assert takeover.get_status()["memory_diagnostics"]["traces"][-1]["discarded"] == "takeover"

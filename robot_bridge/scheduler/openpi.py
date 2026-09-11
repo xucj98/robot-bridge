@@ -4,8 +4,11 @@ project_from_sm2sm variant (the server projects the state after
 normalization, so any projected input half works).  Single-half
 *outputs* (``*2m`` / ``*2s``) arrive already sliced and execute
 directly; see ``_resolve_action_columns``.  Native modes whose input
-is a single half (s2s, s2m, m2m) are rejected at startup — this
-scheduler only builds the sm2sm state form.
+is a single half (s2s, m2m) are rejected at startup.  The one exception
+is a Memory v1 native S2M checkpoint: its resolved schema explicitly
+declares the 14-D robot-only input and its synchronous execution
+contract, so it follows the same narrow S2M wire path as the offline
+scheduler.
 
 Phase, prompt, and shared memory are optional capabilities activated by
 checkpoint metadata (``key_state`` / ``prompts`` / ``memory``); plain
@@ -275,6 +278,7 @@ class OpenPiScheduler(SchedulerBase):
         self._memory_ids = None
         self._dense_memory = None
         self._memory_slice = None
+        self._native_memory_s2m = False
         self._memory_context = MemoryContext.from_checkpoint_metadata(
             self._policy_meta,
             robot_dim=int(self._policy_meta.get("action_dim", self._master_end)),
@@ -285,6 +289,10 @@ class OpenPiScheduler(SchedulerBase):
         ] | None = None
 
         if self._memory_context is not None:
+            self._native_memory_s2m = (
+                self._policy_meta.get("mode") == "s2m"
+                and not bool(self._policy_meta.get("project_from_sm2sm", False))
+            )
             self._init_memory_config()
             return
 
@@ -342,6 +350,12 @@ class OpenPiScheduler(SchedulerBase):
                 self._move_steps,
             )
             self._move_steps = self._memory_context.execution_rows
+        if self._native_memory_s2m and self._latency_step != 0:
+            logger.warning(
+                "Native Memory v1 S2M uses zero queue latency; overriding scheduler latency_step=%d",
+                self._latency_step,
+            )
+            self._latency_step = 0
         if self._latency_step + self._move_steps > self._action_horizon:
             raise ValueError(
                 "Memory v1 requires latency_step + execution.rows <= action_horizon; "
@@ -353,11 +367,24 @@ class OpenPiScheduler(SchedulerBase):
         self._has_memory = self._memory_context.has_fields
         self._memory_representation = self._memory_context.spec.representation
         self._memory_input_state_dim = self._memory_context.spec.robot_dim
-        if self._memory_input_state_dim < self._master_end:
+        required_state_dim = self._slave_dim if self._native_memory_s2m else self._master_end
+        if self._memory_input_state_dim < required_state_dim:
             raise ValueError(
-                "Memory v1 robot_dim cannot hold this scheduler's slave/master state layout: "
-                f"{self._memory_input_state_dim} < {self._master_end}"
+                "Memory v1 robot_dim cannot hold this scheduler's required state layout: "
+                f"{self._memory_input_state_dim} < {required_state_dim}"
             )
+        if self._native_memory_s2m:
+            if self._memory_input_state_dim != self._slave_dim:
+                raise ValueError(
+                    "Native Memory v1 S2M requires robot_dim to equal slave_state_dim; "
+                    f"got {self._memory_input_state_dim} and {self._slave_dim}"
+                )
+            if self._state_seq_len != 1:
+                raise ValueError(
+                    "Native Memory v1 S2M requires exactly one current-state observation"
+                )
+            if self._has_phase:
+                raise ValueError("Native Memory v1 S2M cannot also use legacy key_state metadata")
         if self._has_phase and self._phase_col >= self._memory_input_state_dim:
             raise ValueError(
                 "Memory v1 robot_dim cannot hold the checkpoint phase column; "
@@ -501,6 +528,8 @@ class OpenPiScheduler(SchedulerBase):
         mode = self._policy_meta.get("mode")
         projected = bool(self._policy_meta.get("project_from_sm2sm", False))
         sm_cols = (self._slave_dim, self._master_end)
+        if self._native_memory_s2m:
+            return (0, self._slave_dim)
         if mode is None:
             return sm_cols
         input_part, sep, output_part = str(mode).partition("2")
@@ -603,6 +632,9 @@ class OpenPiScheduler(SchedulerBase):
         )
 
     def _adjust_latency(self, delta: int):
+        if self._native_memory_s2m:
+            logger.info("Native Memory v1 S2M queue latency is fixed at 0")
+            return
         max_latency = max(0, self._action_horizon - self._move_steps)
         new = min(max(self._latency_step + delta, 0), max_latency)
         if new != self._latency_step:
@@ -768,7 +800,7 @@ class OpenPiScheduler(SchedulerBase):
             self._memory_context is not None
             and self._memory_context.waits_for_synchronous_completion
         )
-        self._iter_latency = 0 if self._iter_memory_drain else self._latency_step
+        self._iter_latency = 0 if self._native_memory_s2m or self._iter_memory_drain else self._latency_step
         self._iter_future = min(self._iter_latency, self._state_future_size)
 
         dt = self._state_step / self._policy_hz
@@ -786,7 +818,7 @@ class OpenPiScheduler(SchedulerBase):
         # policy actions, so no master is requested at all — the state
         # is built in training's drop-master form (master := current
         # slave, mask=1) instead of relying on robot-side fallbacks.
-        if not self._iter_auto_starting:
+        if not self._native_memory_s2m and not self._iter_auto_starting:
             req["master_state_ts"] = history_ts + future_ts
             # Anchor probe: the interpolation anchor in build_act_request
             # must be the command-chain tail — the pose where the new
@@ -845,40 +877,41 @@ class OpenPiScheduler(SchedulerBase):
         state = np.zeros((self._state_seq_len, input_state_width), dtype=np.float32)
         state[:, : self._slave_dim] = slave_seq
 
-        if not self._iter_auto_starting:
-            if "master_state" not in robot_obs:
-                raise ValueError(
-                    "master_state missing during steady autonomous execution"
-                )
-            master_seq = np.asarray(robot_obs["master_state"], dtype=np.float32)
-            if self._anchor_probe:
-                # Last frame is the anchor probe (queue tail) for
-                # build_act_request — not part of the model state.
-                master_seq = master_seq[:-1]
-            master_pad = self._state_seq_len - len(master_seq)
-            if master_pad > 0:
-                master_seq = np.concatenate(
-                    [master_seq, np.repeat(master_seq[-1:], master_pad, axis=0)]
-                )
-            state[:, self._slave_dim : self._master_end] = master_seq
-            # Mask padded (inpainting) master frames
-            if master_pad > 0 and self._memory_context is None:
-                state[self._state_seq_len - master_pad :, -1] = 1.0
-        else:
-            # Training-style drop-master: every row's master is the
-            # current slave pose.  The mask bit mirrors the training
-            # augmentation: only checkpoints trained with
-            # random_drop_master > 0 ever saw mask=1 — for one trained
-            # without it (e.g. an s2m with dm=0) a set mask is an
-            # out-of-distribution input that produces garbage first
-            # chunks (measured at rest: 0.29m instantaneous jump with
-            # mask=1 vs 0.003m with mask=0).  Metadata absent (legacy
-            # checkpoints / mock) keeps the historical mask=1.
-            current_slave = slave_seq[self._state_history_size]
-            state[:, self._slave_dim : self._master_end] = current_slave
-            dm = self._policy_meta.get("random_drop_master")
-            if (dm is None or dm > 0) and self._memory_context is None:
-                state[:, -1] = 1.0
+        if not self._native_memory_s2m:
+            if not self._iter_auto_starting:
+                if "master_state" not in robot_obs:
+                    raise ValueError(
+                        "master_state missing during steady autonomous execution"
+                    )
+                master_seq = np.asarray(robot_obs["master_state"], dtype=np.float32)
+                if self._anchor_probe:
+                    # Last frame is the anchor probe (queue tail) for
+                    # build_act_request — not part of the model state.
+                    master_seq = master_seq[:-1]
+                master_pad = self._state_seq_len - len(master_seq)
+                if master_pad > 0:
+                    master_seq = np.concatenate(
+                        [master_seq, np.repeat(master_seq[-1:], master_pad, axis=0)]
+                    )
+                state[:, self._slave_dim : self._master_end] = master_seq
+                # Mask padded (inpainting) master frames
+                if master_pad > 0 and self._memory_context is None:
+                    state[self._state_seq_len - master_pad :, -1] = 1.0
+            else:
+                # Training-style drop-master: every row's master is the
+                # current slave pose.  The mask bit mirrors the training
+                # augmentation: only checkpoints trained with
+                # random_drop_master > 0 ever saw mask=1 — for one trained
+                # without it (e.g. an s2m with dm=0) a set mask is an
+                # out-of-distribution input that produces garbage first
+                # chunks (measured at rest: 0.29m instantaneous jump with
+                # mask=1 vs 0.003m with mask=0).  Metadata absent (legacy
+                # checkpoints / mock) keeps the historical mask=1.
+                current_slave = slave_seq[self._state_history_size]
+                state[:, self._slave_dim : self._master_end] = current_slave
+                dm = self._policy_meta.get("random_drop_master")
+                if (dm is None or dm > 0) and self._memory_context is None:
+                    state[:, -1] = 1.0
 
         # Snapshot the context epoch together with the inputs — if a
         # manual phase/prompt change lands while this chunk is being
@@ -907,7 +940,7 @@ class OpenPiScheduler(SchedulerBase):
                 "right_wrist_view": np.asarray(images["right_wrist_view"][-1], dtype=np.uint8),
             },
             "prompt": self._prompt,
-            "state": state,
+            "state": state[0] if self._native_memory_s2m else state,
         }
         if self._memory_context is not None:
             self._memory_context.add_inputs(policy_obs)
@@ -996,7 +1029,9 @@ class OpenPiScheduler(SchedulerBase):
         # the tail when iter_future == iter_latency).  On the first
         # autonomous iteration there is no master — the robot rests at
         # the measured slave pose, so anchor there.
-        if not self._iter_auto_starting:
+        if self._native_memory_s2m:
+            anchor = np.asarray(robot_obs["slave_state"], dtype=np.float32)[-1]
+        elif not self._iter_auto_starting:
             if "master_state" not in robot_obs:
                 raise ValueError(
                     "master_state missing during steady autonomous execution"

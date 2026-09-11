@@ -1,0 +1,132 @@
+{
+  "mode": "s2m",
+  "project_from_sm2sm": false,
+  "state_history_size": 0,
+  "state_future_size": 0,
+  "state_step": 1,
+  "slave_state_dim": 14,
+  "action_dim": 14,
+  "action_horizon": 50,
+  "model_action_dim": 32,
+  "policy_hz": 15.0,
+  "memory_config": {
+    "id": "wash_cup_phase_full_current_feedback",
+    "memory": [
+      {
+        "description": "Current wash-cup annotation label, normalized separately from raw label IDs.",
+        "domain": {
+          "kind": "categorical",
+          "values": [
+            "unknown",
+            "label_1",
+            "label_2",
+            "label_3",
+            "label_4",
+            "label_5"
+          ]
+        },
+        "initial": "unknown",
+        "name": "phase",
+        "reference": {
+          "key": "phase",
+          "kind": "series"
+        }
+      }
+    ],
+    "protocol": {
+      "action": {
+        "boundary": {
+          "kind": "preserve"
+        },
+        "horizon": 50,
+        "robot_target": {
+          "key": "robot_action_target",
+          "time": {
+            "anchor": "query",
+            "offset": 0,
+            "stride": 1
+          }
+        },
+        "tail": "clamp"
+      },
+      "execution": {
+        "completion": "synchronous_rows",
+        "rows": 30
+      },
+      "feedback": {
+        "decoders": {
+          "phase": {
+            "kind": "argmax"
+          }
+        },
+        "reset": "episode_started",
+        "updates": {
+          "phase": {
+            "event": "chunk_completed",
+            "frequency": "every",
+            "row": {
+              "kind": "last_executed"
+            },
+            "source": "selected"
+          }
+        }
+      },
+      "input": {
+        "infer": {
+          "phase": {
+            "source": "cache"
+          }
+        },
+        "train": {
+          "phase": {
+            "mask": {
+              "kind": "episode_first_frame"
+            },
+            "source": "reference",
+            "time": {
+              "anchor": "query",
+              "offset": 0,
+              "stride": 0
+            }
+          }
+        }
+      },
+      "lags": {},
+      "representation": {
+        "encoding": {
+          "phase": "one_hot"
+        },
+        "kind": "joint_dense",
+        "loss": {
+          "kind": "joint_action",
+          "weight": 1.0
+        },
+        "normalization": "model_config",
+        "padded_dim": 32,
+        "robot_dim": 14
+      },
+      "target": {
+        "fields": {
+          "phase": {
+            "anchor": "query",
+            "loss_reduction": "fixed_horizon",
+            "offset": 1,
+            "stride": 1,
+            "validity": {
+              "kind": "all_in_bounds",
+              "times": [
+                {
+                  "anchor": "query",
+                  "offset": 1,
+                  "stride": 1
+                }
+              ]
+            }
+          }
+        },
+        "layout": "action_rows"
+      }
+    },
+    "schema_version": 1
+  }
+}
