@@ -17,14 +17,13 @@ import pytest
 pytest.importorskip("openpi", reason="requires the task OpenPI CPU environment")
 
 import jax.numpy as jnp
-
 from openpi import transforms
 from openpi.models import tokenizer
 from openpi.policies import policy as policy_module
 from openpi.shared import nnx_utils
 from openpi.training import config
-from robot_bridge.scheduler.memory_context import MemoryContext
 
+from robot_bridge.scheduler.memory_context import MemoryContext
 
 _ROBOT_DIM = 14
 _PROGRESS_CAPABILITIES = {
@@ -86,7 +85,11 @@ def _data_and_context(train_config: config.TrainConfig):
         padded_dim=train_config.model.action_dim,
     )
     assert context is not None
-    assert data_config.memory_model_spec == context.spec
+    # OpenPI owns ``openpi_client.MemoryModelSpec`` while the bridge keeps a
+    # deliberately local parser/runtime copy.  They are distinct dataclass
+    # types in a real three-worktree run, so compare their canonical fields
+    # rather than Python class identity.
+    assert dataclasses.asdict(data_config.memory_model_spec) == dataclasses.asdict(context.spec)
     context.configure_execution_progress(_PROGRESS_CAPABILITIES)
     return data_config, context
 
@@ -202,6 +205,51 @@ def test_full_transform_uses_cache_and_consumes_model_row_30(monkeypatch, fields
     for field in update["fields"].values():
         assert field["model_index"] == 29
         assert field["row_number"] == 30
+
+
+@pytest.mark.parametrize(
+    "config_name",
+    [
+        "pi05_rmbench_rearrange_blocks_full_initial",
+        "pi05_rmbench_put_back_block_full_initial",
+    ],
+)
+def test_full_initial_transform_keeps_initial_input_after_feedback(monkeypatch, config_name):
+    """The U control retains full outputs but never feeds cache back as input."""
+
+    monkeypatch.setattr(nnx_utils, "module_jit", lambda function: function)
+    train_config = config.get_config(config_name)
+    data_config, context = _data_and_context(train_config)
+    initial_ids = np.asarray(context.spec.initial_ids, dtype=np.int32)
+    selected_ids = _selected_rows(context)
+    model = _FullModel(context, selected_ids)
+    policy = _policy(train_config, data_config, model)
+
+    first_request = _request()
+    context.add_inputs(first_request)
+    np.testing.assert_array_equal(first_request["memory_input_ids"], initial_ids)
+    first_result = policy.infer(first_request)
+    assert first_result["actions"].shape == (context.action_horizon, _ROBOT_DIM)
+    np.testing.assert_array_equal(first_result["memory_prediction_ids"], selected_ids)
+
+    prediction = context.decode_prediction(first_result)
+    context.accept(
+        prediction,
+        executed_rows=range(context.execution_rows),
+        commands_per_row=(1,) * context.execution_rows,
+        robot_obs={"execution_progress": {"completed": 0, "queued": 0}},
+    )
+    context.observe({"execution_progress": {"completed": context.execution_rows, "queued": 0}})
+    cached_values = np.asarray([field["value"] for field in context.status()["fields"]], dtype=np.int32)
+    np.testing.assert_array_equal(cached_values, selected_ids[29])
+
+    second_request = _request()
+    context.add_inputs(second_request)
+    np.testing.assert_array_equal(second_request["memory_input_ids"], initial_ids)
+    second_result = policy.infer(second_request)
+    assert second_result["actions"].shape == (context.action_horizon, _ROBOT_DIM)
+    np.testing.assert_array_equal(second_result["memory_prediction_ids"], selected_ids)
+    np.testing.assert_array_equal(model.observations[0].tokenized_prompt, model.observations[1].tokenized_prompt)
 
 
 def test_serial_feedback_is_the_action_conditioned_id(monkeypatch):

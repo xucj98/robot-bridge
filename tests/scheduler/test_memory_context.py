@@ -256,6 +256,35 @@ def test_serial_uses_logits_and_query_feedback_without_an_action_row() -> None:
     assert trace["updates"][0]["fields"]["phase"]["row_number"] == 1
 
 
+def test_full_initial_inputs_ignore_an_accepted_cache_update() -> None:
+    context = _context(
+        _config(
+            infer_sources={name: {"source": "initial"} for name in ("phase", "side")},
+            updates={
+                "phase": {
+                    "source": "selected",
+                    "event": "chunk_accepted",
+                    "row": {"kind": "first"},
+                    "frequency": "every",
+                },
+                "side": {
+                    "source": "selected",
+                    "event": "chunk_accepted",
+                    "row": {"kind": "first"},
+                    "frequency": "every",
+                },
+            },
+        )
+    )
+    prediction = context.decode_prediction({"memory_prediction_ids": _prediction_ids(context)})
+    _accept_dense(context, prediction)
+
+    assert _values(context) == {"phase": 0, "side": 1}
+    request: dict = {}
+    context.add_inputs(request)
+    np.testing.assert_array_equal(request["memory_input_ids"], [0, 0])
+
+
 def test_reference_sources_are_rejected_for_ordinary_inference() -> None:
     config = _config(
         infer_sources={
