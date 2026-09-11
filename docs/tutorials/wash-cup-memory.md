@@ -20,7 +20,14 @@ required_rb_vars=(
 for var in "${required_rb_vars[@]}"; do
   [[ -n "${!var:-}" ]] || { echo "missing $var"; exit 2; }
 done
+# source/手填变量都要 export；新 tmux server 才会继承它们。
 export "${required_rb_vars[@]}"
+# 旧 tmux server 不会自动刷新环境，先显式覆盖全局值。
+if tmux list-sessions >/dev/null 2>&1; then
+  for var in "${required_rb_vars[@]}"; do
+    tmux set-environment -g "$var" "${!var}"
+  done
+fi
 
 bash scripts/utils/push_code.sh auto
 bash scripts/launch/x1pro_takeover.sh
