@@ -852,6 +852,22 @@ class X2RobotOfflineController(RobotControllerBase):
             if not self._drain_one():
                 break
 
+    def handle_execute(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep Memory v1 evaluation types local to the offline RPC adapter."""
+        if self._memory_config is None:
+            return super().handle_execute(request)
+        actions = request["actions"]
+        if not isinstance(actions, dict):
+            return {"status": "error", "message": "actions must be a dict"}
+        # Robot commands retain the float32 contract; semantic evaluation IDs,
+        # row indices and the scalar query are validated unchanged by execute.
+        actions = dict(actions)
+        for name in ("arms", "phase"):
+            if name in actions:
+                actions[name] = np.asarray(actions[name], dtype=np.float32)
+        self.execute(actions, blocking=bool(request.get("blocking", False)))
+        return {"status": "ok", "queued": len(actions["arms"])}
+
     def execute(self, actions: Dict[str, np.ndarray], blocking: bool = False):
         """Queue predicted actions; optionally drain immediately.
 

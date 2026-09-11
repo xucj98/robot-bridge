@@ -402,3 +402,146 @@ def test_metric_aggregation_sums_counts_and_weights_accuracy_by_the_matching_cou
     assert aggregate["phase_accuracy"] == pytest.approx(0.9)
     assert aggregate["phase_transition_accuracy"] == pytest.approx(0.75)
     assert aggregate["robot_mae"] == pytest.approx(2.6)
+
+
+@pytest.mark.parametrize('layout', ['full', 'serial'])
+def test_memory_full_episode_over_real_websocket(tmp_path, offline_input, layout):
+    """Exercise codec/server/handle_execute, tail drain and next-episode reset."""
+    import copy
+    import shutil
+    import socket
+    import threading
+    from contextlib import ExitStack
+    from robot_bridge.policy.server import create_policy_server
+    from robot_bridge.robot.server import create_robot_server
+    from robot_bridge.transport.websocket import WebSocketClient
+
+    raw, sidecar, entry = offline_input
+    second = raw / 'ep_0002'
+    shutil.copytree(raw / 'ep_0001', second)
+    (second / 'ep_0001.json').rename(second / 'ep_0002.json')
+    entry2 = copy.deepcopy(entry)
+    entry2['source_episode_path'] = str(second)
+    sidecar.write_text(json.dumps({'episodes': [entry, entry2]}))
+    config = _memory_config(layout=layout)
+    config['protocol']['execution']['rows'] = 3  # 8 executed rows: 3+3+2, then reset.
+    output = tmp_path / 'rpc-output'
+    received = []
+
+    class Controller(X2RobotOfflineController):
+        def execute(self, actions, blocking=False):
+            result = super().execute(actions, blocking)
+            received.append(copy.deepcopy(actions))
+            return result
+
+    class Policy:
+        calls = 0
+        resets = 0
+        query = 0
+        previous = 0
+
+        def get_metadata(self):
+            return {'mode': 's2m', 'state_history_size': 0, 'state_future_size': 0,
+                    'state_step': 1, 'slave_state_dim': 14, 'action_dim': 14,
+                    'action_horizon': 4, 'model_action_dim': 32, 'policy_hz': 15,
+                    'memory_config': config}
+
+        def reset(self):
+            self.resets += 1
+            self.query = 0
+            self.previous = 0
+
+        def infer(self, observation):
+            assert not any('target' in key or 'gt' in key for key in observation)
+            np.testing.assert_array_equal(observation['memory_input_ids'], [self.previous])
+            rows = 4 if layout == 'full' else 1
+            ids = ((self.query + np.arange(rows)) % 3 + 1).astype(np.int32)[:, None]
+            self.previous = int(ids[2 if layout == 'full' else 0, 0])
+            actions = np.repeat((1000 + self.query + np.arange(4))[:, None], 14, axis=1)
+            self.query += 3
+            self.calls += 1
+            return {'actions': actions.astype(np.float32), 'memory_prediction_ids': ids}
+
+    controller = Controller({'dataset_dir': str(raw), 'output_dir': str(output), 'memory_sidecar': str(sidecar)})
+    backend = Policy()
+    with ExitStack() as stack:
+        # Reserve two distinct available local ports until both have been chosen.
+        sockets = [socket.socket(), socket.socket()]
+        for sock in sockets:
+            sock.bind(('127.0.0.1', 0))
+        robot_port, policy_port = [sock.getsockname()[1] for sock in sockets]
+        for sock in sockets:
+            sock.close()
+        for server in (create_robot_server(controller, host='127.0.0.1', port=robot_port),
+                       create_policy_server(backend, host='127.0.0.1', port=policy_port)):
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            stack.callback(thread.join, 5)
+            stack.callback(server.shutdown)
+        stack.callback(controller.shutdown)
+        scheduler = OpenPiOfflineScheduler(f'ws://127.0.0.1:{policy_port}', f'ws://127.0.0.1:{robot_port}',
+                                          master_source='last_infer', phase_source='last_infer')
+        stack.callback(scheduler._shutdown)
+        client = WebSocketClient(url=f'ws://127.0.0.1:{robot_port}')
+        stack.callback(client.close)
+        valid = {
+            'arms': np.zeros((3, 14), dtype=np.float64),
+            'memory_prediction_ids': np.ones((4 if layout == 'full' else 1, 1), dtype=np.int32),
+            'memory_model_rows': np.arange(3, dtype=np.int64),
+            'memory_query_target_index': 0,
+        }
+        for field, value, message in (
+            ('memory_prediction_ids', valid['memory_prediction_ids'].astype(np.float32) + 0.5,
+             'prediction IDs must be integers'),
+            ('memory_model_rows', np.arange(3, dtype=np.float32) + 0.5,
+             'model rows must be one integer per action'),
+            ('memory_query_target_index', 0.5, 'query target index must be an integer'),
+            ('memory_query_target_index', np.asarray(0, dtype=np.float32),
+             'query target index must be an integer'),
+        ):
+            response = client.call({'cmd': 'execute', 'actions': {**valid, field: value}})
+            assert response['status'] == 'error'
+            assert message in response['message']
+            assert controller.is_idle()
+            assert controller._current_frame == 0
+        assert not received
+        for _ in range(7):
+            status = scheduler.run_iteration()
+            if status == 'stop':
+                break
+            assert status == 'ok'
+        assert status == 'stop'
+        assert backend.calls == 6
+        assert backend.resets == 2
+        assert controller.is_idle()
+
+        assert len(received) == 6
+        for index, payload in enumerate(received):
+            assert payload['arms'].dtype == np.float32
+            assert payload['memory_prediction_ids'].dtype == np.int32
+            assert payload['memory_model_rows'].dtype == np.int64
+            assert isinstance(payload['memory_query_target_index'], int)
+            assert payload['memory_query_target_index'] == (index % 3) * 3
+
+    metrics = json.loads((output / 'metrics.json').read_text())
+    assert len(metrics['episodes']) == 2
+    for name in ('ep_0001', 'ep_0002'):
+        with np.load(output / f'{name}.npz') as result:
+            np.testing.assert_array_equal(result['action_execution_target_indices'], np.arange(1, 9))
+            np.testing.assert_array_equal(result['action_query_target_indices'], [0, 0, 0, 3, 3, 3, 6, 6])
+            np.testing.assert_allclose(result['actions'], result['action_gt'])
+            queries = [0, 0, 0, 3, 3, 3, 6, 6] if layout == 'full' else [0, 3, 6]
+            rows = [0, 1, 2, 0, 1, 2, 0, 1] if layout == 'full' else [0, 0, 0]
+            np.testing.assert_array_equal(
+                result['memory_prediction'],
+                [[(query + row) % 3 + 1] for query, row in zip(queries, rows)],
+            )
+            samples = [_sample(config, entry, query) for query in queries]
+            np.testing.assert_array_equal(result['memory_gt'], [s.target_ids[row] for s, row in zip(samples, rows)])
+            np.testing.assert_array_equal(result['memory_valid'], [s.target_mask[row] for s, row in zip(samples, rows)])
+            metric = next(m for m in metrics['episodes'] if m['episode'] == name)
+            valid = result['memory_valid'][:, 0]
+            correct = result['memory_prediction'][:, 0] == result['memory_gt'][:, 0]
+            assert metric['phase_samples'] == int(valid.sum())
+            assert metric['phase_accuracy'] == pytest.approx(correct[valid].mean())
+    assert all(m['frames'] == 8 and m['action_supervision_mae'] == 0 for m in metrics['episodes'])
