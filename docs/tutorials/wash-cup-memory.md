@@ -34,8 +34,9 @@ GitHub 已有该 commit，也不需要推送到 GitHub。
 ```bash
 # 主臂
 source ~/.robot_bridge_env.sh
-BRIDGE_DIR="$RB_REPO"
-RB_PY="$RB_PY"
+BRIDGE_DIR="${RB_REPO:?RB_REPO is required on the master}"
+: "${RB_PY:?RB_PY is required on the master}"
+export RB_PY
 
 # 从臂：填写该机实际值，不要猜测或复用主臂路径
 # BRIDGE_DIR=/actual/path/to/robot-bridge
@@ -46,7 +47,9 @@ RB_PY="$RB_PY"
 BRIDGE_COMMIT=041405f0b35b2a173ac3461d297a43141d028026
 POLICY_GIT_SOURCE='<现场可访问的 policy 主机 robot-bridge Git SSH URL>'
 
-test -d "$BRIDGE_DIR/.git" || { echo "invalid BRIDGE_DIR: $BRIDGE_DIR"; exit 2; }
+git -C "$BRIDGE_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
+  echo "invalid BRIDGE_DIR: $BRIDGE_DIR"; exit 2;
+}
 policy_head=$(git ls-remote "$POLICY_GIT_SOURCE" HEAD | awk 'NR == 1 {print $1}')
 test "$policy_head" = "$BRIDGE_COMMIT" || {
   echo "policy Git HEAD is not the reviewed bridge commit: $policy_head"; exit 1;
@@ -103,7 +106,9 @@ sha256sum /tmp/openpi-client-wheel/openpi_client-*.whl
 
 ```bash
 cd "$BRIDGE_DIR"
-RB_PY="$RB_PY" bash scripts/deployment/install_openpi_client.sh \
+: "${RB_PY:?RB_PY must name the master scheduler interpreter}"
+export RB_PY
+bash scripts/deployment/install_openpi_client.sh \
   /path/to/openpi_client-0.1.0-py3-none-any.whl
 ```
 
@@ -121,10 +126,21 @@ PyYAML。若 `import yaml` 或 `import numpy` 失败，停止并报告
 source ~/.robot_bridge_env.sh
 # RB_POLICY_SSH / RB_MASTER_SSH / RB_SCHEDULER_SSH 由现场填写为实际 SSH target。
 # RB_ROBOT_SSH、RB_POLICY_URL、RB_ROBOT_URL、RB_MASTER_URL 必须指向当前现场拓扑。
-for var in RB_POLICY_SSH RB_ROBOT_SSH RB_MASTER_SSH RB_SCHEDULER_SSH \
-           RB_POLICY_URL RB_ROBOT_URL RB_MASTER_URL; do
+required_rb_vars=(
+  RB_POLICY_SSH RB_ROBOT_SSH RB_MASTER_SSH RB_SCHEDULER_SSH
+  RB_POLICY_URL RB_ROBOT_URL RB_MASTER_URL
+)
+for var in "${required_rb_vars[@]}"; do
   [[ -n "${!var:-}" ]] || { echo "missing $var"; exit 2; }
 done
+# source/手填变量都要 export；新 tmux server 才会继承它们。
+export "${required_rb_vars[@]}"
+# 旧 tmux server 不会自动刷新环境，先显式覆盖全局值。
+if tmux list-sessions >/dev/null 2>&1; then
+  for var in "${required_rb_vars[@]}"; do
+    tmux set-environment -g "$var" "${!var}"
+  done
+fi
 
 bash scripts/launch/x1pro_takeover.sh
 ```
