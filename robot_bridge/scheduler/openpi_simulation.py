@@ -75,6 +75,7 @@ class OpenPiSimulationScheduler(SchedulerBase):
         legacy_full_feedback_selector: dict[str, Any] | None = None,
         debug_iterations: int = 0,
         control_port: int | None = None,
+        policy_first_infer_timeout: float = 30.0,
         cli_overrides=(),
     ):
         if move_steps is not None and move_steps <= 0:
@@ -111,6 +112,7 @@ class OpenPiSimulationScheduler(SchedulerBase):
             robot_url=robot_url,
             debug_iterations=debug_iterations,
             control_port=control_port,
+            policy_first_infer_timeout=policy_first_infer_timeout,
             cli_overrides=cli_overrides,
         )
         self._reset_simulation_if_configured()

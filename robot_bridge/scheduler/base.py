@@ -63,6 +63,7 @@ stops the loop. Only the offline controller emits it today.
 """
 
 import logging
+import math
 import re
 import threading
 import time
@@ -94,6 +95,8 @@ class SchedulerBase:
         robot_url: WebSocket URL of the robot server.
         debug_iterations: Number of iterations before stopping (0 = run forever).
         control_port: Control UI / API port (None = disabled).
+        policy_first_infer_timeout: Receive budget for only the first policy
+            infer in this scheduler process. Defaults to the normal 30 seconds.
         cli_overrides: Param names given via ``--overrides params.*`` on
             the command line; see ``resolve_param``.
     """
@@ -104,10 +107,18 @@ class SchedulerBase:
         robot_url: str,
         debug_iterations: int = 0,
         control_port: int = None,
+        policy_first_infer_timeout: float = 30.0,
         cli_overrides=(),
     ):
         self._debug_iterations = debug_iterations
         self._control_port = control_port
+        try:
+            self._policy_first_infer_timeout = float(policy_first_infer_timeout)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("policy_first_infer_timeout must be a positive finite number") from exc
+        if not math.isfinite(self._policy_first_infer_timeout) or self._policy_first_infer_timeout <= 0:
+            raise ValueError("policy_first_infer_timeout must be a positive finite number")
+        self._first_policy_infer_pending = True
         # Param names that came from --overrides on the command line —
         # the operator's explicit one-off intent, see resolve_param.
         self._cli_overrides = frozenset(cli_overrides or ())
@@ -464,6 +475,20 @@ class SchedulerBase:
     # ------------------------------------------------------------------
     # Main loop
     # ------------------------------------------------------------------
+    def _call_policy_infer(self, policy_obs: dict[str, Any]) -> dict[str, Any]:
+        """Call inference, allowing a bounded cold-start budget once."""
+        request = {"cmd": "infer", **policy_obs}
+        if getattr(self, "_first_policy_infer_pending", True):
+            timeout = getattr(self, "_policy_first_infer_timeout", 30.0)
+            if timeout != 30.0:
+                logger.info("First policy inference uses %.1fs RPC budget.", timeout)
+                result = self._policy_client.call(request, timeout=timeout)
+            else:
+                result = self._policy_client.call(request)
+            self._first_policy_infer_pending = False
+            return result
+        return self._policy_client.call(request)
+
     def run_iteration(self) -> str:
         """One obs → infer → act cycle.
 
@@ -515,7 +540,7 @@ class SchedulerBase:
         # 3. Infer.  The cmd is transport protocol, not policy input —
         # the base adds it so build_policy_obs stays a pure converter.
         t_infer = time.time()
-        policy_result = self._policy_client.call({"cmd": "infer", **policy_obs})
+        policy_result = self._call_policy_infer(policy_obs)
         t_infer_end = time.time()
 
         if policy_result.get("status") != "ok":
