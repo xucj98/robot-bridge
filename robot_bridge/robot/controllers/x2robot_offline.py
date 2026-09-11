@@ -69,6 +69,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
+from robot_bridge.memory_config import EpisodeMemoryData, load_memory_config
 from robot_bridge.robot.controllers.base import RobotControllerBase
 
 logger = logging.getLogger(__name__)
@@ -178,13 +179,6 @@ class _MemoryV1OfflineEvaluation:
         episode_name: str,
         source_frame_count: int,
     ):
-        try:
-            from openpi_client.memory_config import EpisodeMemoryData, load_memory_config
-        except ImportError as exc:  # pragma: no cover - environment failure
-            raise RuntimeError(
-                "Memory v1 offline evaluation requires the light openpi_client package"
-            ) from exc
-
         entries = _sidecar_entries(sidecar_path)
         if episode_name not in entries:
             raise ValueError(f"Memory sidecar {sidecar_path} has no entry for {episode_name}")

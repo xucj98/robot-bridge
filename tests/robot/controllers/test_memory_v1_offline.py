@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from openpi_client.memory_config import EpisodeMemoryData, load_memory_config
+from robot_bridge.memory_config import EpisodeMemoryData, load_memory_config
 from robot_bridge.robot.controllers.x2robot_offline import X2RobotOfflineController
 from robot_bridge.scheduler.openpi_offline import OpenPiOfflineScheduler
 

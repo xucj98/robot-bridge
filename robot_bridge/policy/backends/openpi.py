@@ -392,7 +392,7 @@ class OpenPiBackend(PolicyBackend):
             memory_config: canonical resolved Memory v1 configuration saved
                 with a new checkpoint.  This is passed through without
                 interpreting or translating it; schedulers validate it with
-                openpi_client.memory_config when that capability is present.
+                robot_bridge.memory_config when that capability is present.
             prompts: distinct training prompts in first-appearance
                 order (absent for promptless checkpoints).
             policy_dir: the loaded checkpoint directory — a fact
@@ -408,7 +408,7 @@ class OpenPiBackend(PolicyBackend):
             raise TypeError("OpenPI policy metadata must be a mapping")
         # Memory v1 is self-contained in checkpoint metadata.  Keep this
         # opaque here: parser and validation ownership belongs to
-        # openpi_client.memory_config, which lets old checkpoints continue
+        # robot_bridge.memory_config, which lets old checkpoints continue
         # through the established metadata path unchanged.
         if "memory_config" in policy_metadata:
             meta["memory_config"] = policy_metadata["memory_config"]

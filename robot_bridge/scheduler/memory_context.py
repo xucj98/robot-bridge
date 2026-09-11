@@ -16,6 +16,8 @@ from typing import Any
 
 import numpy as np
 
+from robot_bridge.memory_config import load_memory_config
+
 logger = logging.getLogger(__name__)
 
 _COMPLETION_EVENTS = frozenset({"action_completed", "chunk_completed"})
@@ -49,10 +51,9 @@ class _PendingChunk:
 class MemoryContext:
     """Keep semantic Memory v1 values and apply declared feedback events.
 
-    ``MemoryContext`` deliberately imports ``openpi_client`` only while a
-    checkpoint actually declares ``memory_config``.  Legacy schedulers can
-    therefore retain their established paths even where the light client is
-    not installed.
+    The parser lives with this bridge package and has only NumPy/PyYAML
+    dependencies.  Legacy checkpoints still return ``None`` before any
+    schema parsing occurs.
     """
 
     def __init__(self, spec: Any, canonical_config: Mapping[str, Any]):
@@ -109,16 +110,6 @@ class MemoryContext:
 
         if "memory_config" not in metadata:
             return None
-        try:
-            # Keep this import local.  The runtime never imports OpenPI's
-            # training stack and old checkpoints do not require this package.
-            from openpi_client.memory_config import load_memory_config
-        except ImportError as exc:  # pragma: no cover - environment failure
-            raise RuntimeError(
-                "Checkpoint declares memory_config but openpi-client is unavailable; "
-                "install the light openpi_client package for this scheduler environment"
-            ) from exc
-
         resolved = load_memory_config(metadata["memory_config"])
         resolved.validate_model_dimensions(robot_dim=robot_dim, padded_dim=padded_dim)
         return cls(

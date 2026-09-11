@@ -59,14 +59,12 @@ export RB_PY=$HOME/Projects/sdk_robot/.venv/bin/python
 export RB_X1PRO_SDK_URL=x2://127.0.0.1:50051
 ```
 
-## Memory v1 scheduler 轻量依赖
+## Memory v1 scheduler schema
 
-`x1pro.sh` 只部署从臂 SDK 和 robot server。带 `memory_config` 的 checkpoint
-在 scheduler 机器上还需要轻量 `openpi-client` wheel；它复用 scheduler 的 `RB_PY`，
-不会安装 OpenPI 训练环境。按
-[Memory v1 scheduler 安装说明](../reference/memory-v1-scheduler.md#scheduler-侧安装-openpi-client)
-从已 review 的 OpenPI commit 构建 wheel，并在 scheduler 机器执行该文档中的
-`install_openpi_client.sh` 命令。
+带 `memory_config` 的 checkpoint 直接使用随 `robot-bridge` 源码交付的
+`robot_bridge.memory_config`。scheduler 的既有 `RB_PY` 只需项目已有的 NumPy/PyYAML；不安装
+`openpi-client` wheel，不安装完整 OpenPI 训练环境。日常更新沿
+`scripts/utils/push_code.sh auto` 同步 bridge 后按现有 TUI 入口启动。
 
 ## 手动部署
 

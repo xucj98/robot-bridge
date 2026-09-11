@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -23,7 +25,7 @@ def _config(
     updates: dict | None = None,
     infer_sources: dict[str, dict] | None = None,
 ) -> dict:
-    """Return a small, real openpi-client Memory v1 configuration."""
+    """Return a small, real Memory v1 configuration."""
 
     names = ("phase", "side")
     layout = "action_rows" if representation == "joint_dense" else "query"
@@ -111,6 +113,36 @@ def _context(config: dict) -> MemoryContext:
     result = MemoryContext.from_checkpoint_metadata({"memory_config": config}, robot_dim=2, padded_dim=16)
     assert result is not None
     return result
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "layout", "prediction_shape"),
+    [
+        ("wash_full_20k_metadata.json", "action_rows", (50, 1)),
+        ("wash_serial_20k_metadata.json", "query", (1, 1)),
+    ],
+)
+def test_real_wash_metadata_builds_context_from_bridge_schema(
+    fixture_name: str, layout: str, prediction_shape: tuple[int, int]
+) -> None:
+    """Both shipped wash metadata variants parse through the bridge schema."""
+
+    fixture = Path(__file__).with_name("fixtures") / fixture_name
+    metadata = json.loads(fixture.read_text(encoding="utf-8"))
+    context = MemoryContext.from_checkpoint_metadata(
+        metadata,
+        robot_dim=metadata["slave_state_dim"],
+        padded_dim=metadata["model_action_dim"],
+    )
+
+    assert context is not None
+    assert context.spec.target_layout == layout
+    assert context.action_horizon == 50
+    assert context.execution_rows == 30
+    assert context.prediction_shape == prediction_shape
+    request: dict = {}
+    context.add_inputs(request)
+    np.testing.assert_array_equal(request["memory_input_ids"], [0])
 
 
 def _progress(completed: int, queued: int) -> dict:

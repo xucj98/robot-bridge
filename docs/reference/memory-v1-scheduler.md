@@ -2,7 +2,7 @@
 
 > 与代码同步维护的 as-built 文档；最后核对：2026-09-10。
 
-带 `metadata.memory_config` 的 checkpoint 由 `openpi_client.memory_config` 解析。
+带 `metadata.memory_config` 的 checkpoint 由 `robot_bridge.memory_config` 解析。
 真机、offline 和 RMBench simulation scheduler 都复用同一个 `MemoryContext`：每次
 infer 在原有机器人 `state`、images 与 prompt 旁发送有序的 `memory_input_ids`（`(F,)`）；
 checkpoint 的真实输入 transform 负责 full one-hot 或 serial token 编码。输出 transform
@@ -23,47 +23,18 @@ diagnostics 同时记录人读的 1-based row number。`last_executed` 只在真
 确认后选择对应行。监督标签相同不表示模型的不同输出行相同，因此不会自动把
 `first`、`last_executed` 或 `index` 互相替换。
 
-## scheduler 侧安装 `openpi-client`
+## scheduler 侧 schema 来源
 
-Memory v1 scheduler 只需要 `openpi_client.memory_config`，不需要 OpenPI 训练、JAX
-或 Torch。发布时由经过 review 的 OpenPI 源树构建 wheel；不要让 scheduler 通过
-`pip install openpi-client` 按名称从索引解析，因为同名旧包不保证包含该模块。当前
-训练交付的来源 commit 是 `ffa308d5485a2c8222d3e7735b08723c6e93a237`。本任务
-OpenPI worktree 的等价 cherry-pick 也可用于构建，只要 client package tree 与该
-commit 相同。
+bridge 运行时使用的 parser、编码和 sample helper 随 bridge 源码位于
+`robot_bridge.memory_config`。scheduler、takeover 与 offline 直接导入它；带
+`memory_config` 的 checkpoint 不需要 `openpi-client` wheel、OpenPI 训练环境、JAX 或 Torch。
 
-在有固定 OpenPI 源树的构建机上：
+OpenPI 与 bridge 当前各维护本地 `memory_config.py`，运行时没有跨库导入。
 
-```bash
-OPENPI_ROOT=/path/to/openpi
-OPENPI_COMMIT=ffa308d5485a2c8222d3e7735b08723c6e93a237
-git -C "$OPENPI_ROOT" diff --quiet "$OPENPI_COMMIT" -- packages/openpi-client \
-  || { echo "openpi-client source differs from reviewed commit"; exit 1; }
-uv build --wheel --out-dir /tmp/openpi-client-wheel "$OPENPI_ROOT/packages/openpi-client"
-sha256sum /tmp/openpi-client-wheel/openpi_client-*.whl
-```
-
-将该 wheel 按正常的已审计产物传到 scheduler 机器后，在 scheduler 本机执行：
-
-```bash
-cd "$RB_REPO"
-RB_PY="$RB_PY" bash scripts/deployment/install_openpi_client.sh \
-  /path/to/openpi_client-0.1.0-py3-none-any.whl
-```
-
-该入口复用 `run_scheduler.sh` 的 `RB_PY`，只从传入 wheel 安装且使用 `--no-deps`；
-bridge 已有的 NumPy/PyYAML 即可支撑 `MemoryContext`。它不改 `x1pro.sh` 的
-SDK/robot-server 部署，也不安装训练环境。脚本会创建一个本地 `MemoryContext` 做
-导入检查，不发 RPC、不连接硬件。
-
-发布前可在构建机运行隔离验证；它在 `/tmp` 新建 venv，安装 robot-bridge 和
-openpi-client 的 wheel，实际创建 `MemoryContext`，并确认其中没有 `openpi`、JAX
-或 Torch：
-
-```bash
-bash scripts/tests/local/test_openpi_client_wheel.sh \
-  --openpi-root "$OPENPI_ROOT" --openpi-commit "$OPENPI_COMMIT"
-```
+`robot-bridge` 已声明 NumPy/PyYAML，`scripts/utils/push_code.sh auto` 会把该纯模块随同
+bridge 代码同步到已配置的 scheduler 主机。现场只需按既有 `RB_*` 配置运行 TUI；不要从索引
+安装同名 client 包，也不要为 schema 单独传 wheel。模块 import 和 `MemoryContext` 的 CPU
+回归覆盖实际 parser、模型维度绑定与 feedback 合同，不连接硬件。
 
 ## 旧 full checkpoint 的 F0 入口
 
