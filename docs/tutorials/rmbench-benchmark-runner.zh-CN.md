@@ -28,6 +28,14 @@ controller v4 在实际 setup_demo 后按原 evaluator 的 RNG 顺序生成 inst
 解析后的 task_args。policy metadata 必须代表实际已加载模型；runner 会读取两端 metadata，
 校验 policy_dir 并保存。checkpoint启动时按输入审计scope验证一次，state_stats实际路径/hash另检。DM05使用service_info.runtime，Mem0使用provenance；缺少source/interpreter/依赖证据会拒绝。OpenPI新字段仍待作者，不以manifest ready替代运行验收。
 
+### RMBench 首帧状态探测
+
+RMBench worker 对 `get_obs`、`execute`、`reset` 串行处理。某次观测尚在运行时，runner 的
+`get_episode_status` 收到最后一次完整状态，并标记 `episode_status_source: cached`；它只说明
+worker 仍在运行，不能被当作 terminal。worker 已退出会明确返回 `worker_state: lost`，runner
+记录基础设施错误并回收子进程。这个处理不改变 scheduler 自身的 `get_obs` 预算，也不把超时
+episode 计入正常结果；scheduler 的实际超时仍需保留其 traceback 和 worker 日志排查。
+
 ## 结果与 smoke
 
 RMBench recorder 在原仓库写入 `eval_result/<experiment_group>/<run>`，非空 run 拒覆盖。

@@ -1,13 +1,18 @@
 """CPU-only coverage for the RMBench worker/proxy boundary."""
 
 import os
+import socket
 import sys
+import threading
+import time
 
 import numpy as np
 import pytest
 
+from robot_bridge.benchmark.runner import BenchmarkRunner, EpisodeFailure, _Supervisor
 from robot_bridge.robot.controllers.rmbench_sim_worker import RMBenchSimWorker
-from robot_bridge.robot.server import create_controller
+from robot_bridge.robot.server import create_controller, create_robot_server
+from robot_bridge.transport import WebSocketClient
 
 
 class _Pipe:
@@ -96,6 +101,101 @@ class _TestWorker(RMBenchSimWorker):
         return {"head_camera_w": 3, "head_camera_h": 2}
 
 
+def _free_local_port():
+    sock = socket.socket()
+    try:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+    finally:
+        sock.close()
+
+
+def _wait_for(path, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            return
+        time.sleep(0.01)
+    pytest.fail(f"timed out waiting for {path}")
+
+
+def _delayed_worker_controller(tmp_path, delay):
+    script = tmp_path / "delayed_worker.py"
+    script.write_text(
+        f'''import os
+import sys
+import time
+from pathlib import Path
+
+from robot_bridge.robot.controllers.rmbench_rpc import read_frame, write_frame
+
+root = Path(os.environ["RB_RMBENCH_ROOT"])
+marker = root / "get_obs.started"
+methods = root / "worker_methods.log"
+episode_status = {{"state": "ready", "terminal": False, "success": False,
+                  "failure_reason": None, "logical_step": 0, "step_limit": 500}}
+
+while True:
+    request = read_frame(sys.stdin.buffer)
+    method = request["method"]
+    with methods.open("a", encoding="utf-8") as handle:
+        handle.write(method + "\\n")
+    if method == "get_metadata":
+        result = {{"capabilities": {{}}}}
+    elif method == "reset":
+        result = {{"accepted": True, "episode_status": episode_status, "diagnostics": {{}}}}
+    elif method == "get_obs":
+        marker.write_text("started", encoding="utf-8")
+        time.sleep({delay!r})
+        result = {{"episode_status": episode_status, "diagnostics": {{}}, "logical_step": 0}}
+    elif method == "get_episode_status":
+        result = episode_status
+    elif method == "shutdown":
+        result = {{}}
+    else:
+        raise RuntimeError(method)
+    write_frame(sys.stdout.buffer, {{"id": request["id"], "ok": True, "result": result}})
+    if method == "shutdown":
+        break
+''',
+        encoding="utf-8",
+    )
+    return create_controller({
+        "controller": "rmbench_sim",
+        "params": {
+            "rmbench_root": str(tmp_path),
+            "worker_python": sys.executable,
+            "worker_script": str(script),
+            "worker_log_path": str(tmp_path / "worker.log"),
+            "startup_timeout": 3.0,
+            "rpc_timeout": 20.0,
+            "shutdown_timeout": 0.2,
+        },
+    })
+
+
+def _start_server(controller):
+    port = _free_local_port()
+    server = create_robot_server(controller, host="127.0.0.1", port=port)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread, f"ws://127.0.0.1:{port}"
+
+
+def _start_observation(client):
+    result = {}
+
+    def call():
+        try:
+            result["response"] = client.call({"cmd": "get_obs"}, timeout=3.0)
+        except Exception as exc:  # noqa: BLE001 - cleanup can surface any transport-close exception.
+            result["error"] = exc
+
+    thread = threading.Thread(target=call, daemon=True)
+    thread.start()
+    return thread, result
+
+
 def test_worker_queue_early_finish_and_render_rules(tmp_path, monkeypatch):
     envs = []
 
@@ -179,6 +279,131 @@ while True:
     assert proc is not None and proc.poll() is not None
     with pytest.raises(ProcessLookupError):
         os.kill(proc.pid, 0)
+
+
+def test_runner_wait_does_not_mislabel_a_slow_real_observation(tmp_path):
+    """A status probe must not queue behind an image-bearing worker RPC."""
+    controller = _delayed_worker_controller(tmp_path, delay=0.35)
+    server, server_thread, url = _start_server(controller)
+    status_client = WebSocketClient(url=url, timeout=0.2, connect_timeout=3.0)
+    observation_client = WebSocketClient(url=url, timeout=3.0, connect_timeout=3.0)
+    supervisor = None
+    observation_thread = None
+    try:
+        assert status_client.call({"cmd": "reset"})["status"] == "ok"
+        observation_thread, observation = _start_observation(observation_client)
+        _wait_for(tmp_path / "get_obs.started")
+        probe = status_client.call({"cmd": "get_episode_status"})
+        assert probe["worker_state"] == "running"
+        assert probe["episode_status_source"] == "cached"
+        assert probe["episode_status"]["state"] == "ready"
+
+        events = []
+        supervisor = _Supervisor(
+            tmp_path,
+            {},
+            events.append,
+            lambda _note: None,
+            lambda role, ordinal: tmp_path / f"{ordinal:03d}-{role}.log",
+        )
+        scheduler = supervisor.start(
+            "scheduler", f"{sys.executable} -c 'import time; time.sleep(10)'", {}
+        )
+        runner = object.__new__(BenchmarkRunner)
+        runner.client = status_client
+        runner.supervisor = supervisor
+        runner.episode_timeout = 0.1
+        runner.poll_interval = 0.01
+
+        with pytest.raises(EpisodeFailure) as failure:
+            runner._wait(scheduler)
+        assert failure.value.reason == "episode_timeout"
+        assert "get_episode_status" not in (tmp_path / "worker_methods.log").read_text().splitlines()
+        assert any(event.get("reason") == "episode_timeout" for event in events)
+
+        observation_thread.join(timeout=2.0)
+        assert not observation_thread.is_alive()
+        assert observation["response"]["status"] == "ok"
+    finally:
+        if supervisor is not None:
+            supervisor.close()
+        if observation_thread is not None:
+            observation_thread.join(timeout=2.0)
+        observation_client.close()
+        status_client.close()
+        server.shutdown()
+        server_thread.join(timeout=2.0)
+
+
+def test_runner_wait_reports_a_lost_real_worker(tmp_path):
+    controller = _delayed_worker_controller(tmp_path, delay=0.01)
+    server, server_thread, url = _start_server(controller)
+    status_client = WebSocketClient(url=url, timeout=0.2, connect_timeout=3.0)
+    supervisor = None
+    try:
+        assert status_client.call({"cmd": "reset"})["status"] == "ok"
+        proc = controller._proc
+        assert proc is not None
+        proc.terminate()
+        proc.wait(timeout=2.0)
+
+        events = []
+        supervisor = _Supervisor(
+            tmp_path,
+            {},
+            events.append,
+            lambda _note: None,
+            lambda role, ordinal: tmp_path / f"{ordinal:03d}-{role}.log",
+        )
+        scheduler = supervisor.start(
+            "scheduler", f"{sys.executable} -c 'import time; time.sleep(10)'", {}
+        )
+        runner = object.__new__(BenchmarkRunner)
+        runner.client = status_client
+        runner.supervisor = supervisor
+        runner.episode_timeout = 1.0
+        runner.poll_interval = 0.01
+
+        with pytest.raises(EpisodeFailure) as failure:
+            runner._wait(scheduler)
+        assert failure.value.reason == "robot_worker_lost"
+        assert failure.value.status["state"] == "ready"
+        assert any(event.get("reason") == "robot_worker_lost" for event in events)
+    finally:
+        if supervisor is not None:
+            supervisor.close()
+        status_client.close()
+        server.shutdown()
+        server_thread.join(timeout=2.0)
+
+
+def test_server_shutdown_interrupts_a_slow_worker_rpc(tmp_path):
+    controller = _delayed_worker_controller(tmp_path, delay=10.0)
+    server, server_thread, url = _start_server(controller)
+    client = WebSocketClient(url=url, timeout=3.0, connect_timeout=3.0)
+    observation_thread = None
+    try:
+        assert client.call({"cmd": "reset"})["status"] == "ok"
+        observation_thread, _ = _start_observation(client)
+        _wait_for(tmp_path / "get_obs.started")
+        proc = controller._proc
+        assert proc is not None
+
+        started = time.monotonic()
+        server.shutdown()
+        assert time.monotonic() - started < 2.0
+
+        observation_thread.join(timeout=2.0)
+        assert not observation_thread.is_alive()
+        assert proc.poll() is not None
+        server_thread.join(timeout=2.0)
+        assert not server_thread.is_alive()
+    finally:
+        if observation_thread is not None:
+            observation_thread.join(timeout=2.0)
+        client.close()
+        server.shutdown()
+        server_thread.join(timeout=2.0)
 
 
 def test_seed_reject_is_distinct_from_accepted_reset_failure():

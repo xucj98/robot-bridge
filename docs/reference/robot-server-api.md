@@ -121,6 +121,31 @@ N 个已知指令步在其 t0 之后，与训练时的 inpainting 几何严格�
 {"status": "ok", "queued": N}
 ```
 
+### `get_episode_status` — RMBench episode 状态
+
+RMBench simulation controller 支持：
+
+```python
+{"cmd": "get_episode_status"}
+```
+
+空闲 worker 的响应为：
+
+```python
+{
+    "status": "ok",
+    "worker_state": "running",
+    "episode_status_source": "worker",
+    "episode_status": {...},
+}
+```
+
+该 controller 的 worker RPC 是串行的。若已有 `get_obs`、`execute` 或 `reset` 在运行，
+状态探测不会排队到该 RPC 后面；它返回最后一次完整响应中的 `episode_status`，并把
+`episode_status_source` 标成 `"cached"`。缓存状态只能说明 worker 仍在运行，不能代替
+terminal 判定。worker 已退出时响应为 `status: "error"` 且
+`worker_state: "lost"`，并保留最后可得的 episode status 和 diagnostics。
+
 ### `configure` — 运行时配置（scheduler 握手）
 
 **请求**：

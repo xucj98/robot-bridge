@@ -435,6 +435,18 @@ class BenchmarkRunner:
             if not isinstance(response, Mapping):
                 self.supervisor.stop(scheduler, "invalid_episode_status")
                 raise EpisodeFailure("invalid_episode_status", str(response), latest)
+            if response.get("worker_state") == "lost":
+                status = response.get("episode_status")
+                if isinstance(status, Mapping):
+                    latest = dict(status)
+                diagnostics = response.get("diagnostics")
+                self.supervisor.stop(scheduler, "robot_worker_lost")
+                raise EpisodeFailure(
+                    "robot_worker_lost",
+                    str(response.get("message", "RMBench worker is not running")),
+                    latest,
+                    diagnostics if isinstance(diagnostics, Mapping) else {},
+                )
             status = response.get("episode_status")
             if response.get("status") != "ok" or not isinstance(status, Mapping):
                 self.supervisor.stop(scheduler, "invalid_episode_status")

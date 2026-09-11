@@ -15,6 +15,12 @@ from robot_bridge.robot.controllers.rmbench_rpc import read_frame_fd, write_fram
 logger = logging.getLogger(__name__)
 
 
+# ``get_episode_status`` is a health probe, not a rendering operation.  Once
+# the worker is idle it should answer promptly; keeping this bounded prevents
+# an idle-but-stuck worker from consuming the benchmark client's 30s budget.
+_STATUS_POLL_TIMEOUT = 5.0
+
+
 class RMBenchWorkerError(RuntimeError):
     """Worker error retaining the episode context needed to end a rollout."""
 
@@ -92,7 +98,7 @@ class RMBenchSimulationController(RobotControllerBase):
         if not isinstance(payload, dict):
             return
         if isinstance(payload.get("episode_status"), dict):
-            self._last_episode_status = payload["episode_status"]
+            self._last_episode_status = dict(payload["episode_status"])
         if isinstance(payload.get("diagnostics"), dict):
             self._last_diagnostics = payload["diagnostics"]
 
@@ -174,10 +180,47 @@ class RMBenchSimulationController(RobotControllerBase):
     def reset(self, **request) -> dict[str, Any]:
         return self._call("reset", request)
 
+    def _worker_is_running(self) -> bool:
+        proc = self._proc
+        return bool(
+            proc is not None
+            and proc.poll() is None
+            and proc.stdin is not None
+            and proc.stdout is not None
+        )
+
+    def _poll_episode_status(self) -> tuple[dict[str, Any], str]:
+        """Return a fresh status when idle or a cached one during worker RPC.
+
+        The worker protocol is deliberately serial.  A status request queued
+        behind a slow image-bearing ``get_obs`` cannot reveal anything new and
+        used to make the benchmark mistake an in-flight observation for a lost
+        robot.  The cached reset/observation status is sufficient while the
+        worker process remains alive; an absent process is still reported as
+        an error immediately.
+        """
+        if not self._lock.acquire(blocking=False):
+            if not self._worker_is_running():
+                proc = self._proc
+                raise self._error(
+                    "get_episode_status",
+                    f"worker is not running (returncode={None if proc is None else proc.returncode})",
+                )
+            if self._last_episode_status is None:
+                raise self._error("get_episode_status", "worker is busy before an episode status is available")
+            return dict(self._last_episode_status), "cached"
+        try:
+            status = self._request(
+                "get_episode_status",
+                timeout=min(self._rpc_timeout, _STATUS_POLL_TIMEOUT),
+            )
+        finally:
+            self._lock.release()
+        self._last_episode_status = dict(status)
+        return status, "worker"
+
     def get_episode_status(self) -> dict[str, Any]:
-        status = self._call("get_episode_status")
-        self._last_episode_status = status
-        return status
+        return self._poll_episode_status()[0]
 
     def get_obs(self, slave_state_ts=None, master_state_ts=None, image_ts=None, image_format=None, wait_condition=None):
         return self._call("get_obs", {
@@ -217,7 +260,22 @@ class RMBenchSimulationController(RobotControllerBase):
         return self._handle(lambda: self.reset(**{name: value for name, value in request.items() if name != "cmd"}))
 
     def handle_get_episode_status(self, request: dict[str, Any]) -> dict[str, Any]:
-        return self._handle(self.get_episode_status, "episode_status")
+        try:
+            status, source = self._poll_episode_status()
+        except RMBenchWorkerError as exc:
+            return {
+                "status": "error",
+                "message": str(exc),
+                "worker_state": "lost" if not self._worker_is_running() else "running",
+                "episode_status": exc.episode_status or self._last_episode_status,
+                "diagnostics": exc.diagnostics or self._last_diagnostics,
+            }
+        return {
+            "status": "ok",
+            "worker_state": "running",
+            "episode_status_source": source,
+            "episode_status": status,
+        }
 
     def is_idle(self) -> bool:
         return bool(self._call("is_idle").get("idle", False))
@@ -226,7 +284,15 @@ class RMBenchSimulationController(RobotControllerBase):
         return int(self._call("clear_actions").get("dropped", 0))
 
     def shutdown(self) -> None:
-        with self._lock:
-            self._stop_worker()
-            if not self._stderr.closed:
-                self._stderr.close()
+        if self._lock.acquire(blocking=False):
+            try:
+                self._stop_worker()
+            finally:
+                self._lock.release()
+        else:
+            # A controller RPC is reading the worker pipe.  Killing the child
+            # makes that read fail and lets its owner reap the streams instead
+            # of making Robot Server shutdown wait for the long RPC budget.
+            self._stop_worker(graceful=False)
+        if not self._stderr.closed:
+            self._stderr.close()
