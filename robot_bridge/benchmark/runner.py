@@ -469,7 +469,11 @@ class BenchmarkRunner:
             diagnostics = response.get("diagnostics")
             if isinstance(diagnostics, Mapping):
                 latest_diagnostics = dict(diagnostics)
-            if latest.get("terminal"):
+            # A cached status proves only that the worker was alive while a
+            # different serial RPC held its lock.  It cannot authoritatively
+            # end this scheduler's episode; retain compatibility with
+            # controllers that predate episode_status_source.
+            if latest.get("terminal") and response.get("episode_status_source") != "cached":
                 try:
                     code = scheduler.process.wait(timeout=max(.01, deadline - time.monotonic()))
                 except subprocess.TimeoutExpired as exc:
@@ -603,6 +607,7 @@ class BenchmarkRunner:
             env.update(CUDA_VISIBLE_DEVICES=str(self.gpu))
             env.setdefault("SAPIEN_RENDER_DEVICE", "cuda:0")
         profile_config = profile.get("config") if isinstance(profile.get("config"), str) else ""
+        rmbench_root = self.roots["RMBench"]
         context: dict[str, Any] = {
             "experiment_group": self.experiment_group,
             "run_id": self.run_id,
@@ -613,6 +618,10 @@ class BenchmarkRunner:
                         "command": command, "cwd": str(Path.cwd()), "git_commit": commit, "bridge_commit": commit,
                         "bridge_git_status": _git(self.bridge_root, "status", "--porcelain"), "env": env,
                         "bridge_content_sha256": source_content_hash(self.bridge_root),
+                        "rmbench_execution_tree": {
+                            "root": str(rmbench_root),
+                            "git_commit": _git(rmbench_root, "rev-parse", "HEAD"),
+                        },
                         "python_executable": sys.executable, "uv_lock_path": str(self.bridge_root / "uv.lock"),
                         "uv_lock_sha256": sha256_file(self.bridge_root / "uv.lock") if (self.bridge_root / "uv.lock").is_file() else None,
                         "timestamp": datetime.now(UTC).astimezone().isoformat(timespec="seconds")},

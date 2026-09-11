@@ -45,8 +45,9 @@ error；runner 在失败 episode 的 diagnostics 中保留至多 64 条 `bridge_
 ## 结果与 smoke
 
 RMBench recorder 在原仓库写入 `eval_result/<experiment_group>/<run>`，非空 run 拒覆盖。
-它保留原 `_result.txt`、eval log、诊断、视频、config、command 与 metadata 继承；记录 source
-commit/hash，不复制代码快照。`experiment_group` 按稳定实验目的命名，model、history、smoke
+smoke/formal 保留原 `_result.txt`；diagnostic 改写不含成功率入口的 `diagnostic_result.txt`，并保留
+eval log、诊断、视频、config、command 与 metadata 继承；runtime 中单列 `rmbench_execution_tree` 的实际
+source-root HEAD，与 `input_manifest.source_commit` 分开记录，不复制代码快照。`experiment_group` 按稳定实验目的命名，model、history、smoke
 和正式 run 归在同组，时间戳只用于 run 名。
 
 `--run-id` 只选择 manifest 中的 canonical run。可选 `--result-run` 是原样交给 recorder 的

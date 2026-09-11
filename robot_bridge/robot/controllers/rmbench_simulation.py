@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 # ``get_episode_status`` is a health probe, not a rendering operation.  Once
 # the worker is idle it should answer promptly; keeping this bounded prevents
 # an idle-but-stuck worker from consuming the benchmark client's 30s budget.
+# An idle probe that exceeds this bound is treated as a failed worker RPC and
+# is reaped by ``_request``; it is intentionally not a scheduler timeout.
 _STATUS_POLL_TIMEOUT = 5.0
 
 # Timeline collection is opt-in because status polling happens frequently in a
@@ -320,7 +322,9 @@ class RMBenchSimulationController(RobotControllerBase):
         used to make the benchmark mistake an in-flight observation for a lost
         robot.  The cached reset/observation status is sufficient while the
         worker process remains alive; an absent process is still reported as
-        an error immediately.
+        an error immediately.  If an otherwise idle worker does not answer
+        within ``_STATUS_POLL_TIMEOUT``, the probe is a failed worker RPC and
+        ``_request`` stops it rather than extending a scheduler deadline.
         """
         if not self._lock.acquire(blocking=False):
             if not self._worker_is_running():

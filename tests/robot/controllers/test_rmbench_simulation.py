@@ -120,7 +120,15 @@ def _wait_for(path, timeout=2.0):
     pytest.fail(f"timed out waiting for {path}")
 
 
-def _delayed_worker_controller(tmp_path, delay, trace_path=None):
+def _delayed_worker_controller(
+    tmp_path,
+    delay,
+    trace_path=None,
+    *,
+    reset_delay=0.0,
+    stale_terminal_during_reset=False,
+    status_delay=0.0,
+):
     script = tmp_path / "delayed_worker.py"
     script.write_text(
         f'''import json
@@ -133,10 +141,16 @@ from robot_bridge.robot.controllers.rmbench_rpc import read_frame, write_frame
 
 root = Path(os.environ["RB_RMBENCH_ROOT"])
 marker = root / "get_obs.started"
+reset_marker = root / "reset.started"
+status_marker = root / "get_episode_status.started"
 methods = root / "worker_methods.log"
 trace_path = os.environ.get("RB_RMBENCH_TRACE_PATH")
-episode_status = {{"state": "ready", "terminal": False, "success": False,
-                  "failure_reason": None, "logical_step": 0, "step_limit": 500}}
+ready_status = {{"state": "ready", "terminal": False, "success": False,
+                "failure_reason": None, "logical_step": 0, "step_limit": 500}}
+terminal_status = {{"state": "success", "terminal": True, "success": True,
+                   "failure_reason": None, "logical_step": 9, "step_limit": 500}}
+episode_status = ready_status
+reset_count = 0
 
 def trace(event, **details):
     if trace_path:
@@ -152,6 +166,14 @@ while True:
     if method == "get_metadata":
         result = {{"capabilities": {{}}}}
     elif method == "reset":
+        reset_count += 1
+        if {stale_terminal_during_reset!r} and reset_count == 1:
+            episode_status = terminal_status
+        else:
+            if {reset_delay!r}:
+                reset_marker.write_text("started", encoding="utf-8")
+                time.sleep({reset_delay!r})
+            episode_status = ready_status
         result = {{"accepted": True, "episode_status": episode_status, "diagnostics": {{}}}}
     elif method == "get_obs":
         trace("get_obs_enter", request_id=request["id"], observation_mode="render")
@@ -162,6 +184,9 @@ while True:
         result = {{"episode_status": episode_status, "diagnostics": {{}}, "logical_step": 0}}
         trace("get_obs_return", request_id=request["id"])
     elif method == "get_episode_status":
+        if {status_delay!r}:
+            status_marker.write_text("started", encoding="utf-8")
+            time.sleep({status_delay!r})
         result = episode_status
     elif method == "shutdown":
         result = {{}}
@@ -203,6 +228,20 @@ def _start_observation(client):
     def call():
         try:
             result["response"] = client.call({"cmd": "get_obs"}, timeout=3.0)
+        except Exception as exc:  # noqa: BLE001 - cleanup can surface any transport-close exception.
+            result["error"] = exc
+
+    thread = threading.Thread(target=call, daemon=True)
+    thread.start()
+    return thread, result
+
+
+def _start_reset(client):
+    result = {}
+
+    def call():
+        try:
+            result["response"] = client.call({"cmd": "reset"}, timeout=3.0)
         except Exception as exc:  # noqa: BLE001 - cleanup can surface any transport-close exception.
             result["error"] = exc
 
@@ -380,6 +419,105 @@ def test_runner_wait_does_not_mislabel_a_slow_real_observation(tmp_path):
             observation_thread.join(timeout=2.0)
         observation_client.close()
         status_client.close()
+        server.shutdown()
+        server_thread.join(timeout=2.0)
+
+
+def test_runner_wait_ignores_cached_terminal_during_another_reset(tmp_path):
+    """A cross-client cached terminal cannot finish a runner episode.
+
+    ``BenchmarkRunner._loop`` waits synchronously for its own reset before it
+    starts the scheduler.  This is therefore a defensive multi-client API
+    boundary, rather than a reconstruction of the historical formal failure.
+    """
+    trace_path = tmp_path / "worker.trace.jsonl"
+    controller = _delayed_worker_controller(
+        tmp_path,
+        delay=0.01,
+        trace_path=trace_path,
+        reset_delay=0.35,
+        stale_terminal_during_reset=True,
+    )
+    server, server_thread, url = _start_server(controller)
+    status_client = WebSocketClient(url=url, timeout=0.2, connect_timeout=3.0)
+    reset_client = WebSocketClient(url=url, timeout=3.0, connect_timeout=3.0)
+    supervisor = None
+    reset_thread = None
+    try:
+        first_reset = status_client.call({"cmd": "reset"})
+        assert first_reset["status"] == "ok"
+        assert first_reset["episode_status"]["terminal"]
+
+        reset_thread, reset = _start_reset(reset_client)
+        _wait_for(tmp_path / "reset.started")
+        cached = status_client.call({"cmd": "get_episode_status"})
+        assert cached["episode_status_source"] == "cached"
+        assert cached["episode_status"]["terminal"]
+
+        events = []
+        supervisor = _Supervisor(
+            tmp_path,
+            {},
+            events.append,
+            lambda _note: None,
+            lambda role, ordinal: tmp_path / f"{ordinal:03d}-{role}.log",
+        )
+        scheduler = supervisor.start(
+            "scheduler", f"{sys.executable} -c 'import time; time.sleep(10)'", {}
+        )
+        runner = object.__new__(BenchmarkRunner)
+        runner.client = status_client
+        runner.supervisor = supervisor
+        runner.episode_timeout = 0.1
+        runner.poll_interval = 0.01
+
+        with pytest.raises(EpisodeFailure) as failure:
+            runner._wait(scheduler)
+        assert failure.value.reason == "episode_timeout"
+        assert not any(event.get("reason") == "terminal_scheduler_timeout" for event in events)
+
+        reset_thread.join(timeout=2.0)
+        assert not reset_thread.is_alive()
+        assert reset["response"]["status"] == "ok"
+        assert not reset["response"]["episode_status"]["terminal"]
+    finally:
+        if supervisor is not None:
+            supervisor.close()
+        if reset_thread is not None:
+            reset_thread.join(timeout=2.0)
+        reset_client.close()
+        status_client.close()
+        server.shutdown()
+        server_thread.join(timeout=2.0)
+
+
+def test_idle_status_probe_timeout_reaps_living_worker(tmp_path, monkeypatch):
+    """An idle probe past its fixed health bound is a worker failure."""
+    trace_path = tmp_path / "worker.trace.jsonl"
+    controller = _delayed_worker_controller(tmp_path, delay=0.01, trace_path=trace_path, status_delay=0.2)
+    server, server_thread, url = _start_server(controller)
+    client = WebSocketClient(url=url, timeout=1.0, connect_timeout=3.0)
+    try:
+        assert client.call({"cmd": "reset"})["status"] == "ok"
+        proc = controller._proc
+        assert proc is not None and proc.poll() is None
+        monkeypatch.setattr(
+            "robot_bridge.robot.controllers.rmbench_simulation._STATUS_POLL_TIMEOUT",
+            0.05,
+        )
+
+        response = client.call({"cmd": "get_episode_status"})
+
+        assert (tmp_path / "get_episode_status.started").is_file()
+        assert response["status"] == "error"
+        assert response["worker_state"] == "lost"
+        assert controller._proc is None and proc.poll() is not None
+        timeline = response["diagnostics"]["bridge_rpc_timeline"]
+        failed = next(item for item in timeline["events"] if item["event"] == "worker_rpc_failed")
+        assert failed["method"] == "get_episode_status"
+        assert failed["error_type"] == "TimeoutError"
+    finally:
+        client.close()
         server.shutdown()
         server_thread.join(timeout=2.0)
 

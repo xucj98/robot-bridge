@@ -137,7 +137,7 @@ def _runner(tmp_path: Path, manifest: Path, root: Path, robot: _Robot, **kwargs)
 
 
 def _git_root(path: Path) -> Path:
-    path.mkdir()
+    path.mkdir(exist_ok=True)
     for command in (["git", "init", "-q", str(path)], ["git", "-C", str(path), "config", "user.email", "test@example.invalid"],
                     ["git", "-C", str(path), "config", "user.name", "Test"]):
         subprocess.run(command, check=True)
@@ -186,6 +186,25 @@ def test_diagnostic_runs_one_original_episode_without_smoke_semantics(tmp_path: 
         "purpose": "first_observation_timeline",
     }
     assert [kind for kind, _ in runner.result_recorder.events].count("episode") == 1
+
+
+def test_runtime_records_actual_rmbench_execution_tree_separately_from_manifest(tmp_path: Path):
+    manifest, root, _ = _prepared_manifest(tmp_path)
+    root = _git_root(root)
+    runner = _runner(tmp_path, manifest, root, _Robot(), mode="smoke", bridge_root=_git_root(tmp_path / "bridge"))
+
+    runner.run()
+
+    execution_tree = runner.result_recorder.context["runtime"]["rmbench_execution_tree"]
+    assert execution_tree == {
+        "root": str(root.resolve()),
+        "git_commit": subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], check=True, text=True, capture_output=True
+        ).stdout.strip(),
+    }
+    # The manifest lives outside the execution tree, so its source identity
+    # remains a separate field rather than being mistaken for the launcher HEAD.
+    assert runner.result_recorder.context["input_manifest"]["source_commit"] == "unknown"
 
 
 def test_result_run_is_delegated_without_changing_manifest_selection(tmp_path: Path):
