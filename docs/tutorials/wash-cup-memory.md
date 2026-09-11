@@ -45,17 +45,22 @@ source ~/.robot_bridge_env.sh
 export RB_POLICY_URL='<从 Policy Manager 的 full 实例卡片复制的 ws://…>'
 # RB_POLICY_SSH / RB_ROBOT_SSH / RB_MASTER_SSH / RB_SCHEDULER_SSH
 # 以及 RB_ROBOT_URL / RB_MASTER_URL 保持现场已有值。
-bash scripts/launch/x1pro_takeover.sh
+bash scripts/launch/x1pro_takeover.sh --skip-policy
 ```
 
 `RB_POLICY_SSH`、`RB_ROBOT_SSH`、`RB_MASTER_SSH` 和 `RB_SCHEDULER_SSH` 是现有
 机器拓扑；`RB_POLICY_URL`、`RB_ROBOT_URL`、`RB_MASTER_URL` 是 scheduler 的连接
 地址。它们属于 `~/.robot_bridge_env.sh`，不要提交或在本文中改成固定内网地址。
 
-不要用 `RB_OPENPI_POLICY_DIR` 改写 Manager 已部署实例。启动脚本仍会打开 policy pane，
-其既有端口探测应打印 `[skip] ... policy manager`，然后 scheduler 使用上面复制的
-`RB_POLICY_URL`。若它准备启动手工 policy server，而不是显示该 skip，先停止本次
-启动并由现场负责人核对 Manager 基准端口和现有实例，避免额外占用 GPU。
+不要用 `RB_OPENPI_POLICY_DIR` 改写 Manager 已部署实例。确认 PM child 已显示“运行中”后，
+必须以 `--skip-policy` 启动：policy pane 会明确显示使用外部 Manager policy，且不会调用
+`run_policy_server.sh`、探测端口或启动/重启任何 policy 进程。这个路径不需要
+`RB_OPENPI_POLICY_DIR` 或 `RB_POLICY_SSH`；已有值可保留但不会被使用。
+
+`--skip-policy` 会把本次 `RB_POLICY_URL` 内联传给 scheduler 的启动命令，因此即使本机
+还有其他 tmux session，scheduler 也使用刚从 PM card 复制的 child URL，不会继承旧 URL。
+若 URL 为空、不是 `ws://` / `wss://`，或 PM child 尚未就绪，停止本次启动并先修正 PM
+部署状态；不要退回默认路径去启动手工 policy server。
 
 ## full 现场检查
 
