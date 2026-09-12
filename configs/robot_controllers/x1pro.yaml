@@ -2,6 +2,13 @@ controller: x1pro
 params:
   sdk_url: x2://192.168.31.174:50051
   control_hz: 100.0
+  back:
+    history_s: 120.0
+    speed: 0.5
+    gripper_change_threshold: 0.5
+    debounce_s: 0.1
+    pre_event_steps: 10
+    pre_event_step_source: policy  # policy: VLA steps; control: execution ticks
   gain_tuning:
     enabled: true
     container: ex001-ex001_app-1

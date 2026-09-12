@@ -492,6 +492,34 @@ def test_do_homing_forces_idle_as_race_backstop(stack):
     assert ("homing",) in master.calls
 
 
+def test_back_forces_idle_and_only_reverses_slave(stack, monkeypatch):
+    scheduler, _, master, slave = stack
+    state = {}
+
+    def back(controller, operation_id):
+        controller.calls.append(("back", operation_id))
+        state.update(operation_id=operation_id, phase="completed", back=True)
+        return state
+
+    monkeypatch.setattr(RecordingSlave, "back", back)
+    monkeypatch.setattr(RecordingSlave, "back_status", lambda controller: dict(state))
+    scheduler._robot_capabilities = scheduler._fetch_robot_capabilities()
+    scheduler._transition_to("autonomous")
+    master.calls.clear()
+    scheduler.control_actions()["back"]({"operation_id": "back-one"})
+    assert scheduler._chunk_invalidated() and scheduler._pending_mode == "idle"
+    with pytest.raises(RuntimeError, match="back"):
+        scheduler._set_pending("autonomous")
+    with pytest.raises(RuntimeError, match="back"):
+        scheduler._homing()
+    scheduler._do_back()  # Covers the obs-hook race before the outer mode transition.
+    assert scheduler.get_status()["back"]["phase"] == "completed"
+    assert scheduler._mode == "idle" and scheduler._single_step and scheduler._auto_starting
+    assert ("set_mode", "idle") in master.calls
+    assert not any(call[0] in {"execute", "homing", "back"} for call in master.calls)
+    assert ("back", "back-one") in slave.calls
+
+
 def test_takeover_autonomous_loop_e2e(stack):
     """idle → autonomous via the pending flag; the mode machine drives
     run_iteration for debug_iterations cycles, mirroring each executed

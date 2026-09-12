@@ -86,7 +86,7 @@ def test_capabilities_hide_unsupported_robot_pose(robot_client):
     resp = robot_client.call({"cmd": "capabilities"})
     assert resp == {
         "status": "ok",
-        "capabilities": {"robot_pose": False, "controller_gains": False},
+        "capabilities": {"robot_pose": False, "controller_gains": False, "back": False},
     }
 
 

@@ -200,6 +200,12 @@ class RobotControllerBase:
         self.homing()
         return {"status": "ok"}
 
+    def handle_back(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        return {"status": "ok", "back": self.back(request["operation_id"])}
+
+    def handle_back_status(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        return {"status": "ok", "back": self.back_status()}
+
     def handle_start_recording(self, request: Dict[str, Any]) -> Dict[str, Any]:
         episode_dir = self.start_recording(
             episode_name=request.get("episode_name"),
@@ -251,6 +257,7 @@ class RobotControllerBase:
         return {
             "status": "ok",
             "capabilities": {
+                "back": self.supports("back") and self.supports("back_status"),
                 "robot_pose": (
                     self.supports("get_robot_pose")
                     and self.supports("set_robot_pose")
@@ -418,6 +425,13 @@ class RobotControllerBase:
     def homing(self):
         """Move the robot to its home/reset pose (blocking)."""
         raise NotImplementedError
+
+    def back(self, operation_id: str) -> Dict[str, Any]:
+        """Begin optional asynchronous trajectory recovery; clear_actions cancels it."""
+        raise NotImplementedError("This controller does not support back")
+
+    def back_status(self) -> Dict[str, Any]:
+        raise NotImplementedError("This controller does not support back")
 
     def shutdown(self):
         """Release resources (worker processes, streams, file handles).

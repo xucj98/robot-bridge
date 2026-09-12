@@ -39,6 +39,11 @@ class FakeManager:
 def bare_controller(source="idle"):
     controller = object.__new__(X1ProController)
     controller._controller_gain_lock = threading.Lock()
+    controller._back_lock = threading.RLock()
+    controller._back_state = {"phase": "idle", "operation_id": None}
+    controller._back_results = {}
+    controller._back_status_queue = queue.Queue()
+    controller._exec_proc = type("Worker", (), {"is_alive": lambda self: True})()
     controller._controller_gain_busy = False
     controller._controller_gain_fail_closed = False
     controller._controller_gain_udp_drop_logged = False

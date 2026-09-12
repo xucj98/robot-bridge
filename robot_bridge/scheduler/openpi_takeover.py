@@ -175,6 +175,8 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         if mode not in MODES:
             logger.warning("Unknown mode: %s", mode)
             return
+        if self._back_pending() and mode != "idle":
+            raise RuntimeError("back is in progress; remain idle until it finishes")
         gain_fault = getattr(self, "_controller_gain_fault", None)
         if (self._controller_gain_busy or gain_fault) and mode != "idle":
             logger.warning(
@@ -223,6 +225,18 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
         if self._mode != "idle":
             self._transition_to("idle")
         super()._do_homing()
+
+    def _back(self, args):
+        result = super()._back(args)
+        if self._back_pending():
+            self._set_pending("idle")
+        return result
+
+    def _do_back(self):
+        # The master stays idle; only the slave's executed path is reversed.
+        if self._mode != "idle":
+            self._transition_to("idle")
+        super()._do_back()
 
     def _call_homing(self):
         def _call(client, name):
@@ -525,6 +539,8 @@ class OpenPiTakeoverScheduler(OpenPiScheduler):
                 # _do_homing itself forces idle as a race backstop.
                 if self._homing_requested and self._mode != "autonomous":
                     self._do_homing()
+                if self._back_pending():
+                    self._do_back()
 
                 if self._mode == "autonomous":
                     if not self._loop_step():

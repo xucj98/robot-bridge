@@ -92,6 +92,12 @@ class X1ProController(RobotControllerBase):
         self._controller_gain_busy = False
         self._controller_gain_fail_closed = False
         self._controller_gain_udp_drop_logged = False
+        self._back_lock = threading.RLock()
+        self._back_state = {"phase": "idle", "operation_id": None}
+        self._back_results = {}
+        from .backtrack import BacktrackHistory
+        self._back_config = dict(config.get("back") or {})
+        BacktrackHistory(self.control_hz, **self._back_config)  # Validate before starting hardware workers.
         gain_config = config.get("gain_tuning") or {}
         self._controller_gain_manager = (
             ControllerGainManager(gain_config) if gain_config.get("enabled", False) else None
@@ -135,6 +141,7 @@ class X1ProController(RobotControllerBase):
         self._mp_ctx = ctx
         self._stream_data_queue: mp.Queue = ctx.Queue()
         self._action_exec_queue: mp.Queue = ctx.Queue()
+        self._back_status_queue: mp.Queue = ctx.Queue()
         self._stop_event: mp.Event = ctx.Event()
         self._stream_ready: mp.Event = ctx.Event()
         self._exec_ready: mp.Event = ctx.Event()
@@ -153,7 +160,8 @@ class X1ProController(RobotControllerBase):
         from .exec_worker import exec_worker_main
         self._exec_proc = ctx.Process(
             target=exec_worker_main,
-            args=(sdk_url, self._action_exec_queue, self._stop_event, self._exec_ready, self.control_hz),
+            args=(sdk_url, self._action_exec_queue, self._stop_event, self._exec_ready, self.control_hz,
+                  self._back_status_queue, self._back_config),
             name="exec_worker",
             daemon=True,
         )
@@ -474,6 +482,8 @@ class X1ProController(RobotControllerBase):
         if not self._controller_gain_lock.acquire(blocking=False):
             raise RuntimeError("controller gain reconfiguration is in progress")
         try:
+            if self.back_status()["phase"] in {"queued", "running"}:
+                raise RuntimeError("back is in progress; normal actions are locked")
             if self._controller_gain_fail_closed:
                 raise RuntimeError(
                     "controller gain rollback failed; robot actions are locked "
@@ -503,6 +513,8 @@ class X1ProController(RobotControllerBase):
 
     def is_idle(self) -> bool:
         """Return True if no actions are scheduled in the future."""
+        if self.back_status()["phase"] in {"queued", "running"}:
+            return False
         now = time.time()
         return self._action_queue.first_after(now) is None
 
@@ -523,11 +535,61 @@ class X1ProController(RobotControllerBase):
         (e.g. the first teleop packet) is approached from the pose the
         arm was actually commanded to, not jumped to.
         """
-        cut = time.time()
-        dropped = self._action_queue.drop_after(cut)
-        self._action_exec_queue.put((cut, None))
+        with self._back_lock:
+            cut = time.time()
+            dropped = self._action_queue.drop_after(cut)
+            self._action_exec_queue.put((cut, None))
         logger.info("clear_actions: dropped %d queued actions", dropped)
         return dropped
+
+    def handle_back(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        return {"status": "ok", "back": self.back(request["operation_id"], policy_hz=request.get("policy_hz"))}
+
+    def back(self, operation_id: str, *, policy_hz=None) -> Dict[str, Any]:
+        if not isinstance(operation_id, str) or not operation_id or len(operation_id) > 128:
+            raise ValueError("back operation_id must be nonempty text (maximum 128 characters)")
+        if not self._controller_gain_lock.acquire(blocking=False):
+            raise RuntimeError("controller reconfiguration is in progress")
+        try:
+            with self._back_lock:
+                state = self.back_status()
+                if state.get("operation_id") == operation_id:
+                    return state  # Never replay a repeated request.
+                if operation_id in self._back_results:
+                    return dict(self._back_results[operation_id])
+                if state["phase"] in {"queued", "running"}:
+                    raise RuntimeError("back is already in progress")
+                if self._controller_gain_fail_closed:
+                    raise RuntimeError("robot actions are locked after controller gain failure")
+                if state.get("operation_id"):
+                    self._back_results[state["operation_id"]] = dict(state)
+                self.clear_actions()
+                self._back_state = {"phase": "queued", "operation_id": operation_id}
+                command = {"cmd": "back", "operation_id": operation_id}
+                if policy_hz is not None:
+                    command["policy_hz"] = policy_hz
+                self._action_exec_queue.put(command)
+                return dict(self._back_state)
+        finally:
+            self._controller_gain_lock.release()
+
+    def back_status(self) -> Dict[str, Any]:
+        with self._back_lock:
+            while True:
+                try:
+                    state = self._back_status_queue.get_nowait()
+                except _queue.Empty:
+                    break
+                if state.get("operation_id") != self._back_state.get("operation_id"):
+                    continue
+                self._back_state = state
+                if state["phase"] == "completed":
+                    # Future policy context must start at the recovered pose.
+                    self._action_queue.clear()
+                    self._action_queue.insert(time.time(), np.asarray(state["target"], dtype=np.float32))
+            if self._back_state["phase"] in {"queued", "running"} and not self._exec_proc.is_alive():
+                self._back_state = {**self._back_state, "phase": "failed", "error": "exec worker stopped"}
+            return dict(self._back_state)
 
     def _pose_client(self):
         if self._robot_pose_client is None:
@@ -545,6 +607,8 @@ class X1ProController(RobotControllerBase):
         if not self._controller_gain_lock.acquire(blocking=False):
             raise RuntimeError("controller gain reconfiguration is in progress")
         try:
+            if self.back_status()["phase"] in {"queued", "running"}:
+                raise RuntimeError("back is in progress")
             if self._controller_gain_fail_closed:
                 raise RuntimeError(
                     "controller gain rollback failed; robot actions are locked "
@@ -555,6 +619,7 @@ class X1ProController(RobotControllerBase):
             # Protect direct API callers too: no stale arm target should survive the
             # temporary switch to joint-position mode.
             self.clear_actions()
+            self._action_exec_queue.put({"cmd": "back_history"})
             with self._robot_pose_lock:
                 current = apply_pose(self._pose_client(), pose)
             logger.info("Emergency robot pose applied: %s", current.as_dict())
@@ -564,6 +629,8 @@ class X1ProController(RobotControllerBase):
 
     def set_action_source(self, source: str):
         """Publish the current action source for the recorder."""
+        if source == "teleop" and self._source_pub.current() != "teleop":
+            self._action_exec_queue.put({"cmd": "back_history"})
         self._source_pub.set(source)
 
     # ------------------------------------------------------------------
@@ -640,6 +707,8 @@ class X1ProController(RobotControllerBase):
                 self._controller_gain_udp_drop_logged = True
             return False
         try:
+            if self.back_status()["phase"] in {"queued", "running"}:
+                return False
             if self._controller_gain_fail_closed:
                 if not self._controller_gain_udp_drop_logged:
                     logger.critical("Dropping UDP actions: controller gain rollback failed")
@@ -865,6 +934,9 @@ class X1ProController(RobotControllerBase):
 
     def homing(self):
         """Open grippers, move slave arms to zero pose, then close grippers."""
+        if self.back_status()["phase"] in {"queued", "running"}:
+            raise RuntimeError("cancel back and wait for completion before homing")
+        self._action_exec_queue.put({"cmd": "back_history", "recording": False})
         now = time.time()
         _, pose_l = self._pose_l.lookup_nearest(now)
         _, pose_r = self._pose_r.lookup_nearest(now)
@@ -917,6 +989,7 @@ class X1ProController(RobotControllerBase):
         # (commanded zero pose + gripper open/close ramp) would be
         # served as an out-of-distribution master context.
         self._action_queue.clear()
+        self._action_exec_queue.put({"cmd": "back_history", "recording": True})
         logger.info("Homing done, action queue cleared")
 
     def shutdown(self):

@@ -85,6 +85,7 @@ def test_gain_actions_are_advertised_from_capability():
 
 def test_mode_switch_is_ignored_while_reload_is_busy():
     scheduler = object.__new__(OpenPiTakeoverScheduler)
+    scheduler._back_state = {"phase": "idle", "operation_id": None}
     scheduler._controller_gain_busy = True
     scheduler._mode = "idle"
     scheduler._pending_mode = None

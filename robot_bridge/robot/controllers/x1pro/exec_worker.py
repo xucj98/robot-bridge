@@ -30,6 +30,7 @@ import time
 from robot_bridge.utils.logging import configure_logging
 
 from .buffers import TimestampedBuffer
+from .backtrack import BacktrackExecutor, BacktrackHistory
 from .helpers import array_to_pose_msg, clip_gripper
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,8 @@ def exec_worker_main(
     stop_event: "mp.Event",
     ready_event: "mp.Event",
     control_hz: float = 100.0,
+    back_status_queue=None,
+    back_config=None,
 ):
     """Main function for the exec worker process.
 
@@ -102,6 +105,8 @@ def exec_worker_main(
     ready_event.set()
 
     buffer = TimestampedBuffer(maxlen=300)  # 3s @ 100Hz
+    back = BacktrackExecutor(BacktrackHistory(control_hz, **(back_config or {})),
+                             back_status_queue.put if back_status_queue is not None else lambda state: None)
     dt = 1.0 / control_hz
     next_tick = time.time()
     last_exec_time = None
@@ -114,8 +119,18 @@ def exec_worker_main(
                 item = action_queue.get_nowait()
             except queue.Empty:
                 break
+            if isinstance(item, dict):
+                if item["cmd"] == "back":
+                    buffer.clear()
+                    back.begin(item["operation_id"], time.time(), policy_hz=item.get("policy_hz"))
+                elif item["cmd"] == "back_history":
+                    back.cancel("back interrupted by history reset")
+                    back.history.clear()
+                    back.recording = item.get("recording", True)
+                continue
             ts, action = item
             if action is None:
+                back.cancel()
                 # Cut marker (clear_actions): drop everything scheduled
                 # after ``ts``.  It travels the same queue as the
                 # actions, so anything enqueued before the cut and not
@@ -123,12 +138,18 @@ def exec_worker_main(
                 dropped = buffer.drop_after(ts)
                 logger.info("Exec worker: cut, dropped %d queued actions", dropped)
                 continue
+            if back.active is not None:
+                continue  # Defense in depth against late TCP/UDP commands.
             buffer.insert(ts, action)
 
         # 2. Tick at control_hz
         time.sleep(max(0, next_tick - time.time()))
         next_tick += dt
         now = time.time()
+
+        if back.tick(now, lambda action: _do_execute(robot, action)):
+            last_exec_time = None
+            continue
 
         # 3. Sample: interpolate between before and after
         before = buffer.last_at_or_before(now)
@@ -141,7 +162,9 @@ def exec_worker_main(
             exec_start = time.time()
             try:
                 _do_execute(robot, action)
+                back.record(now, action)
             except Exception as e:
+                back.history.clear()  # Partial SDK dispatch leaves no trustworthy path.
                 logger.warning("Exec worker: execute failed: %s", e)
 
             if last_exec_time is not None:

@@ -54,6 +54,7 @@ Keyboard:
 
 import logging
 import threading
+import time
 from typing import Any, Dict
 
 import numpy as np
@@ -162,6 +163,11 @@ class OpenPiScheduler(SchedulerBase):
         self._single_step = debug_iterations == 0
         self._step_event = threading.Event()
         self._homing_requested = False
+        self._back_lock = threading.RLock()
+        self._back_state = {"phase": "idle", "operation_id": None}
+        self._back_results = {}
+        self._back_cancelled = threading.Event()
+        self._back_invalidating = False
 
         super().__init__(
             policy_url=policy_url,
@@ -418,6 +424,8 @@ class OpenPiScheduler(SchedulerBase):
         concurrently.  Forces pause first; a chunk waiting at the
         single-step gate is released and dropped.
         """
+        if self._back_pending():
+            raise RuntimeError("cancel back before homing")
         self._single_step = True
         self._homing_requested = True
         logger.info("Homing requested — pausing; runs at next iteration start")
@@ -462,9 +470,104 @@ class OpenPiScheduler(SchedulerBase):
         phase/prompt) that landed after this chunk's inputs were read
         — its actions belong to the old context.  Subclasses may add
         conditions (e.g. a pending mode switch away from autonomous)."""
-        if self._homing_requested:
+        if self._homing_requested or self._back_pending() or self._back_invalidating:
             return True
         return self._context_epoch != self._iter_context_epoch
+
+    def _back_pending(self):
+        return self._back_state["phase"] in {"queued", "running"}
+
+    def _back(self, args):
+        from uuid import uuid4
+        operation_id = args.get("operation_id") or uuid4().hex
+        if not isinstance(operation_id, str) or len(operation_id) > 128:
+            raise ValueError("invalid back operation_id")
+        with self._back_lock:
+            if self._back_state.get("operation_id") == operation_id:
+                return {"back": dict(self._back_state)}
+            if operation_id in self._back_results:
+                return {"back": dict(self._back_results[operation_id])}
+            if self._homing_requested or self._back_pending() or self._controller_gain_busy or self._controller_gain_fault:
+                raise RuntimeError("another recovery or controller operation is in progress")
+            if self._back_state.get("operation_id"):
+                self._back_results[self._back_state["operation_id"]] = dict(self._back_state)
+            self._single_step = True
+            self._context_epoch += 1
+            self._back_invalidating = True
+            self._back_cancelled.clear()
+            self._back_state = {"phase": "queued", "operation_id": operation_id}
+            self._step_event.set()  # Release and discard any paused prediction.
+            return {"back": dict(self._back_state)}
+
+    def _cancel_back(self, args):
+        # Signal first even if dispatch is awaiting its acknowledgement. The
+        # lock orders that dispatch before the caller's subsequent queue cut.
+        operation_id = args.get("operation_id")
+        if not operation_id or operation_id == self._back_state.get("operation_id"):
+            self._back_cancelled.set()
+        with self._back_lock:
+            operation_id = args.get("operation_id")
+            if operation_id and operation_id != self._back_state.get("operation_id"):
+                raise ValueError("stale back operation_id")
+            self._single_step = True
+            self._back_invalidating = True
+            self._context_epoch += 1
+            self._back_cancelled.set()
+            if self._back_state["phase"] == "queued":
+                self._back_state = {**self._back_state, "phase": "cancelled", "error": "back cancelled"}
+            self._step_event.set()
+            return {"back": dict(self._back_state)}
+
+    def _do_back(self):
+        """Run at the iteration boundary; RPCs are short, recovery is polled."""
+        with self._back_lock:
+            if self._back_state["phase"] != "queued" or self._back_cancelled.is_set():
+                return
+            operation_id = self._back_state["operation_id"]
+            self._back_state = {**self._back_state, "phase": "running"}
+        try:
+            with self._back_lock:
+                if self._back_cancelled.is_set():
+                    raise RuntimeError("back cancelled")
+                response = self._robot_client.call({"cmd": "back", "operation_id": operation_id,
+                                                    "policy_hz": self._policy_hz})
+            if response.get("status") != "ok":
+                raise RuntimeError(str(response))
+            deadline = time.monotonic() + 600
+            while True:
+                if self._back_cancelled.is_set():
+                    raise RuntimeError("back cancelled")
+                response = self._robot_client.call({"cmd": "back_status"})
+                state = response.get("back", {})
+                if response.get("status") != "ok" or state.get("operation_id") != operation_id:
+                    raise RuntimeError(f"invalid back status: {response}")
+                if state.get("phase") in {"completed", "failed", "cancelled"}:
+                    if state["phase"] != "completed":
+                        raise RuntimeError(state.get("error", "back failed"))
+                    self._phase = float(self._initial_phase)
+                    self._phase_locked = False
+                    self._context_epoch += 1
+                    self._auto_starting = True
+                    self._last_logged_phase = None
+                    with self._back_lock:
+                        if self._back_cancelled.is_set():
+                            raise RuntimeError("back cancelled")
+                        self._back_state = dict(state)
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("back timed out")
+                self._back_cancelled.wait(0.05)
+        except Exception as exc:
+            try:
+                self._robot_client.call({"cmd": "clear_actions"})
+            except Exception:
+                logger.exception("Failed to clear actions after back failure")
+            self._back_state = {"phase": "cancelled" if self._back_cancelled.is_set() else "failed",
+                                "operation_id": operation_id, "error": str(exc)}
+            logger.error("Back failed: %s", exc)
+        finally:
+            self._single_step = True
+            self._step_event.clear()
 
     # ------------------------------------------------------------------
     # Control plane (same methods as the keyboard shortcuts)
@@ -484,6 +587,7 @@ class OpenPiScheduler(SchedulerBase):
             "phase_labels": self._phase_labels,
             "digit_mode": self._digit_mode,
             "homing_pending": self._homing_requested,
+            "back": dict(self._back_state),
         })
         return status
 
@@ -497,6 +601,9 @@ class OpenPiScheduler(SchedulerBase):
             "step": lambda args: self._step_event.set(),
             "homing": lambda args: self._homing(),
         })
+        if self._robot_capabilities.get("back"):
+            actions["back"] = self._back
+            actions["cancel_back"] = self._cancel_back
         if self._has_phase:
             actions["set_phase"] = lambda args: self._set_phase(int(args["phase"]))
             actions["toggle_phase_lock"] = lambda args: self._toggle_phase_lock()
@@ -517,6 +624,12 @@ class OpenPiScheduler(SchedulerBase):
         # scheduler thread, before any new observation is taken.
         if self._homing_requested:
             self._do_homing()
+        if self._back_pending():
+            self._do_back()
+        # Keep cancelled requests invalidating until this boundary too. An
+        # observation built concurrently with request+cancel can otherwise
+        # snapshot the new epoch and make its old prediction look current.
+        self._back_invalidating = False
 
         # Snapshot latency for this iteration — the keyboard may change
         # it between calls; obs/act of one iteration must agree.  Fresh

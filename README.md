@@ -29,6 +29,7 @@
 - [policy-server.md](docs/tutorials/policy-server.md) — Policy server（openpi 环境 + `pip install -e .`）
 - [x1pro.md](docs/tutorials/x1pro.md) — 机器人侧一键部署（从臂/主臂）
 - [x1.md](docs/tutorials/x1.md) — X1 (turtle2) 机器人侧部署（容器内 ROS1 直控）
+- [back.md](docs/reference/back.md) — X1 Pro 倒放轨迹与夹爪动作，退到上次抓取准备之前（Back）
 
 本地冒烟测试（无需机器人和 GPU）：
 
