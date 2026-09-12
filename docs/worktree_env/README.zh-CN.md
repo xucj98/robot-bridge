@@ -10,10 +10,10 @@
 
 | worktree 路径 | 源实体约束 |
 | --- | --- |
-| logs、eval_result | ignored 且没有 tracked 冲突；缺失时只在稳定源目录创建。现有 eval 结果保留原位，不迁移。 |
+| logs | ignored 且没有 tracked 冲突；缺失时只在稳定源目录创建。 |
 | .local | 指向稳定源目录的本机入口；入口文件必须是可执行的 create_worktree.sh。 |
 
-脚本逐项检查目录类型、git ls-files、git check-ignore 和已有 source 软链接；目标已有文件、目录或软链接时拒绝。bridge 不创建 checkpoint、dataset 或 openpi 根目录，继续由各自仓库的 config 或环境参数引用。
+评测结果由实际评测器写入指定路径；创建 worktree 不会提供或迁移结果目录。脚本逐项检查目录类型、git ls-files、git check-ignore 和已有 source 软链接；目标已有文件、目录或软链接时拒绝。bridge 不创建 checkpoint、dataset 或 openpi 根目录，继续由各自仓库的 config 或环境参数引用。
 
 ## 安装后检查与实验
 

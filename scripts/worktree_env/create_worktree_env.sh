@@ -220,7 +220,7 @@ ensure_shared_entry() {
   fi
 }
 
-readonly ROBOT_BRIDGE_SHARED_ENTRIES=(logs eval_result)
+readonly ROBOT_BRIDGE_SHARED_ENTRIES=(logs)
 for relative_path in "${ROBOT_BRIDGE_SHARED_ENTRIES[@]}"; do
   ensure_shared_entry "$relative_path"
 done
