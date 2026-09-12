@@ -10,7 +10,7 @@ Back 先保持历史抓持开度沿搬运轨迹返回，再在原抓取位置反
 
 ## 操作识别与历史
 
-- 按每只夹爪的开度变化方向识别操作；默认变化幅度至少 0.5，持续 0.1 秒后确认。
+- 按每只夹爪的开度变化方向识别操作；默认变化幅度至少 0.1，持续 0.1 秒后确认。
   不要求夹爪完全闭合，因此可以识别夹住物体时停止于中间开度的收拢。
   操作起点取确认前的极值平台末端，允许幅度阈值 10% 以内的噪声，不取确认时刻。
 - 同一夹爪的张开准备及其后的收拢组成一次操作，起点保留为张开开始时刻。
@@ -36,7 +36,7 @@ Back 先保持历史抓持开度沿搬运轨迹返回，再在原抓取位置反
 back:
   history_s: 120.0
   speed: 0.5
-  gripper_change_threshold: 0.5
+  gripper_change_threshold: 0.1
   debounce_s: 0.1
   pre_event_steps: 10
   pre_event_step_source: policy
@@ -46,6 +46,7 @@ back:
 速度范围为 `(0, 1]`。`pre_event_steps` 为非负整数；`policy` 使用 Scheduler 实际策略频率，
 `control` 使用 exec worker 的控制频率，例如 100 Hz 下 10 步为 0.1 秒。
 升级旧版 Back 配置时，删除 `closed_threshold` / `open_threshold`，使用上述变化幅度阈值。
+原默认阈值 0.5 会漏掉例如张开 0.2 的小幅抓取；显式使用旧阈值的自定义 YAML 也需更新。
 
 ## 接口与完成依据
 
@@ -63,6 +64,10 @@ Robot Server RPC：
 `duration_s`、`reverse_duration_s`（两者相同）、`target_arms`、`interaction_start_ts`、
 `target_ts`、`pre_event_steps`、`step_hz` 和 `gripper_policy: replay_history`。
 时间戳属于记录历史的时间轴；成功后保留分支会重定位到恢复时间。
+无法规划时，`error_code` 区分 `no_history`、`no_gripper_interaction` 和
+`insufficient_pre_event_history` 等原因；`diagnostics` 提供历史长度、采样数、事件数、
+实际阈值、去抖时长及两爪指令的最小/最大值和变化范围，Scheduler 保留这些诊断。
+错误文字包含同样的主要数值，便于外部网页定位小幅开合漏检。
 
 completed 仅在最终历史目标成功下发后报告，`completion_basis: sdk_dispatch`；不代表编码器到位。
 整段位姿与夹爪回放都属于 running，并可被 `clear_actions` 中断。回退时拒绝普通 TCP 动作，
@@ -81,7 +86,8 @@ Back 会暂停并使旧预测失效，在迭代边界发起；`openpi_takeover` 
 执行端状态 RPC 均为短请求，Scheduler 通过轮询等待回退完成。
 
 外部 manual_bridge 使用其 `/manual` 的 **Back / 回退（B）** 进入这条链路，
-由 Runtime 等待执行完成并交接 loop。需要同时更新 Robot Server、Scheduler 和 Runtime；
+由 Runtime 等待执行完成后继续保持恢复选择，loop 留在 recovering；
+Homing 或遥操作调整完成后才进入 ready。需要同时更新 Robot Server、Scheduler 和 Runtime；
 Policy Server、GRM 和 SAM3 无需更新。完整使用说明位于 dualsystem-agentic 的
 `docs/manual_bridge_back.md`。
 

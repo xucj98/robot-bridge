@@ -102,6 +102,44 @@ def test_initially_open_gripper_can_undo_a_partial_closing_without_preparation()
     assert plan.actions[0, 6] == 2
 
 
+def test_small_pen_grasp_below_old_threshold_is_detected_and_fully_reversed():
+    old, current = BacktrackHistory(gripper_change_threshold=.5), BacktrackHistory()
+    for i in range(401):
+        ts = i / 100
+        a = grasp_sample(ts)
+        a[6] = .25 + a[6] / 4.5 * .2  # Open by .2, close by .111 to hold a thin object.
+        old.append(ts, a)
+        current.append(ts, a)
+    with pytest.raises(ValueError, match="no retained"):
+        old.plan(policy_hz=20)
+    plan = current.plan(policy_hz=20)
+    assert len(current.interactions) == 1
+    assert plan.interaction_start_ts == pytest.approx(1, abs=.02)
+    assert plan.target_ts == pytest.approx(.5, abs=.02)
+    assert plan.actions[-1, 6] == pytest.approx(.25)
+    assert plan.sample((4 - 2) / .5)[6] == pytest.approx(.45)
+    assert plan.sample((4 - 2.25) / .5)[6] == pytest.approx(.25 + 2 / 4.5 * .2)
+
+
+@pytest.mark.parametrize("kind", ["no_history", "no_gripper_interaction", "insufficient_pre_event_history"])
+def test_failed_back_explains_history_and_actual_gripper_range(kind):
+    h = history(history_s=3) if kind == "insufficient_pre_event_history" else BacktrackHistory()
+    if kind == "no_gripper_interaction":
+        for i in range(100):
+            h.append(i / 100, pose(i / 100, left=.2 + (i % 2) * .02))
+    states = []
+    executor = BacktrackExecutor(h, states.append)
+    executor.begin("diagnose", 100, policy_hz=20)
+    failed = states[-1]
+    assert failed["phase"] == "failed" and failed["error_code"] == kind
+    assert failed["diagnostics"]["samples"] == len(h.samples)
+    assert failed["diagnostics"]["gripper_change_threshold"] == .1
+    assert "threshold=0.1" in failed["error"] and "debounce_s=0.1" in failed["error"]
+    if kind == "no_gripper_interaction":
+        assert failed["diagnostics"]["grippers"]["left"]["range"] == pytest.approx(.02)
+        assert "left=[0.200, 0.220]" in failed["error"]
+
+
 def test_stable_initial_state_noise_and_unconfirmed_pulse_are_not_operations():
     h = BacktrackHistory()
     for ts, grip in [(0, 0), (.1, .05), (.2, 0), (.3, 2), (.32, 0), (.5, 0)]:

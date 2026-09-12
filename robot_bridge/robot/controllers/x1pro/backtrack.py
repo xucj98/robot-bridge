@@ -13,6 +13,12 @@ from dataclasses import dataclass
 import numpy as np
 
 
+class BacktrackUnavailable(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 @dataclass
 class ReverseTrajectory:
     times: np.ndarray
@@ -110,7 +116,7 @@ class _GripperMotion:
 
 class BacktrackHistory:
     def __init__(self, control_hz=100.0, *, history_s=120.0, speed=0.5,
-                 gripper_change_threshold=0.5, debounce_s=0.1,
+                 gripper_change_threshold=0.1, debounce_s=0.1,
                  pre_event_steps=10, pre_event_step_source="policy"):
         values = (control_hz, history_s, speed, gripper_change_threshold, debounce_s)
         if not all(math.isfinite(float(v)) for v in values):
@@ -164,16 +170,30 @@ class BacktrackHistory:
             self.interactions.append(interaction)
         self.interactions = deque(i for i in self.interactions if i.changed >= self.samples[0][0])
 
+    def diagnostics(self):
+        grippers = {}
+        for name, column in (("left", 6), ("right", 13)):
+            values = [float(a[column]) for _, a in self.samples]
+            grippers[name] = ({"min": min(values), "max": max(values),
+                               "range": max(values) - min(values)} if values else None)
+        return {"samples": len(self.samples), "interactions": len(self.interactions),
+                "retained_s": self.samples[-1][0] - self.samples[0][0] if self.samples else 0,
+                "gripper_change_threshold": self.gripper_change_threshold,
+                "debounce_s": self.debounce_s, "grippers": grippers}
+
     def plan(self, *, policy_hz=None):
-        if not self.interactions or len(self.samples) < 2:
-            raise ValueError("no retained gripper interaction to undo")
+        if len(self.samples) < 2:
+            raise BacktrackUnavailable("no_history", "回退历史不足：没有连续下发的动作记录 (no back history)")
+        if not self.interactions:
+            raise BacktrackUnavailable("no_gripper_interaction",
+                                      "未检测到可回退的夹爪开合 (no retained gripper interaction to undo)")
         hz = policy_hz if self.pre_event_step_source == "policy" else self.control_hz
         try:
             frequency = float(hz)
         except (TypeError, ValueError):
             frequency = float("nan")
         if isinstance(hz, bool) or not math.isfinite(frequency) or frequency <= 0:
-            raise ValueError("back requires a positive policy_hz for policy-step lookback")
+            raise BacktrackUnavailable("invalid_policy_hz", "back requires a positive policy_hz for policy-step lookback")
         hz = frequency
         latest = max(i.changed for i in self.interactions)
         interactions = [i for i in self.interactions if i.changed == latest]
@@ -181,12 +201,14 @@ class BacktrackHistory:
         target = start - self.pre_event_steps / hz
         samples = list(self.samples)
         if target < samples[0][0] - 1e-9:
-            raise ValueError("history does not cover the requested steps before the gripper interaction")
+            missing = samples[0][0] - target
+            raise BacktrackUnavailable("insufficient_pre_event_history",
+                                      f"抓取前历史不足，还缺 {missing:.3f}s (history does not cover the requested steps before the gripper interaction)")
         target = max(target, samples[0][0])  # Floating-point tolerance only.
         timestamps = np.array([ts for ts, _ in samples])
         index = int(np.searchsorted(timestamps, target, side="right")) - 1
         if index < 0 or index >= len(samples) - 1:
-            raise ValueError("invalid back history boundary")
+            raise BacktrackUnavailable("invalid_history_boundary", "invalid back history boundary")
         before, after = samples[index], samples[index + 1]
         alpha = (target - before[0]) / (after[0] - before[0])
         boundary = before[1] * (1 - alpha) + after[1] * alpha
@@ -220,7 +242,14 @@ class BacktrackExecutor:
         try:
             trajectory = self.history.plan(policy_hz=policy_hz)
         except ValueError as exc:
-            self.publish({"operation_id": operation_id, "phase": "failed", "error": str(exc)})
+            diagnostics = self.history.diagnostics()
+            ranges = ", ".join(f"{arm}=" + (f"[{values['min']:.3f}, {values['max']:.3f}]"
+                                          if values is not None else "无数据")
+                               for arm, values in diagnostics["grippers"].items())
+            error = (f"{exc}; samples={diagnostics['samples']}, retained_s={diagnostics['retained_s']:.3f}, "
+                     f"threshold={self.history.gripper_change_threshold:g}, debounce_s={self.history.debounce_s:g}, {ranges}")
+            self.publish({"operation_id": operation_id, "phase": "failed", "error": error,
+                          "error_code": getattr(exc, "code", "invalid_history"), "diagnostics": diagnostics})
             return
         self.active = (operation_id, now, trajectory)
         self.publish({"operation_id": operation_id, "phase": "running", **trajectory.metadata()})

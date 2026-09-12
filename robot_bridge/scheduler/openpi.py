@@ -525,6 +525,7 @@ class OpenPiScheduler(SchedulerBase):
                 return
             operation_id = self._back_state["operation_id"]
             self._back_state = {**self._back_state, "phase": "running"}
+        failure_details = {}
         try:
             with self._back_lock:
                 if self._back_cancelled.is_set():
@@ -543,6 +544,7 @@ class OpenPiScheduler(SchedulerBase):
                     raise RuntimeError(f"invalid back status: {response}")
                 if state.get("phase") in {"completed", "failed", "cancelled"}:
                     if state["phase"] != "completed":
+                        failure_details = {key: state[key] for key in ("error_code", "diagnostics") if key in state}
                         raise RuntimeError(state.get("error", "back failed"))
                     self._phase = float(self._initial_phase)
                     self._phase_locked = False
@@ -563,7 +565,7 @@ class OpenPiScheduler(SchedulerBase):
             except Exception:
                 logger.exception("Failed to clear actions after back failure")
             self._back_state = {"phase": "cancelled" if self._back_cancelled.is_set() else "failed",
-                                "operation_id": operation_id, "error": str(exc)}
+                                "operation_id": operation_id, "error": str(exc), **failure_details}
             logger.error("Back failed: %s", exc)
         finally:
             self._single_step = True
