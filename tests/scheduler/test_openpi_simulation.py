@@ -427,6 +427,7 @@ def test_real_controller_images_through_scheduler_loop() -> None:
     worker._set_state("ready", terminal=False, success=False, reason=None)
     worker._episode_info = {"prompt": "move the blocks"}
     controller = object.__new__(RMBenchSimulationController)
+    controller._trace_enabled = False  # Matches the ordinary constructor default without worker_trace_path.
     controller._call = lambda method, params: getattr(worker, method)(**params)
     requests, observations, inputs = [], [], []
 
