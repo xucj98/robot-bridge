@@ -1,0 +1,11 @@
+controller: table1000
+params:
+  control_hz: 100.0
+  device: cpu
+  fixed_joints:
+    lift_joint: 0.40
+    head_pitch_joint: 0.20
+    head_yaw_joint: 0.0
+env_map:
+  params.root: RB_TABLE1000_ROOT
+  params.assets: RB_TABLE1000_ASSETS

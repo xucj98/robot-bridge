@@ -36,7 +36,10 @@ class DualServer:
             self._udp.start()
 
     def serve_forever(self):
-        self._ws.serve_forever()
+        if self._controller is None:
+            self._ws.serve_forever()
+        else:
+            self._controller.serve(self._ws.serve_forever, self._ws.shutdown)
 
     def shutdown(self):
         if self._controller is not None:
@@ -52,6 +55,7 @@ _CONTROLLERS = {
     "x1pro_master": "robot_bridge.robot.controllers.x1pro_master:X1ProMasterController",
     "x2robot_offline": "robot_bridge.robot.controllers.x2robot_offline:X2RobotOfflineController",
     "mock": "robot_bridge.robot.controllers.mock:MockRobotController",
+    "table1000": "robot_bridge.robot.controllers.table1000.controller:Table1000Controller",
 }
 
 
@@ -125,7 +129,9 @@ def create_robot_server(
             logger.exception("Handler error")
             return {"status": "error", "message": str(e)}
 
-    ws_server = WebSocketServer(handler, host=host, port=port)
+    ws_server = WebSocketServer(
+        lambda request: controller.dispatch_request(handler, request), host=host, port=port
+    )
 
     # The base class defines on_udp (raising NotImplementedError), so
     # hasattr is always true — open the UDP listener only for controllers

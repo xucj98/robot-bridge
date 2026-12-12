@@ -139,6 +139,7 @@ class OpenPiScheduler(SchedulerBase):
         debug_iterations: int = 0,
         control_port: int = None,
         cli_overrides=(),
+        rpc_timeout: float = 30.0,
     ):
         if latency_step < 0:
             raise ValueError(f"Invalid latency_step: {latency_step}")
@@ -169,6 +170,7 @@ class OpenPiScheduler(SchedulerBase):
             debug_iterations=debug_iterations,
             control_port=control_port,
             cli_overrides=cli_overrides,
+            rpc_timeout=rpc_timeout,
         )
 
     def init_state(self):

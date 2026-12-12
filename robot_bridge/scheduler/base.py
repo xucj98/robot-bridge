@@ -104,6 +104,7 @@ class SchedulerBase:
         debug_iterations: int = 0,
         control_port: int = None,
         cli_overrides=(),
+        rpc_timeout: float = 30.0,
     ):
         self._debug_iterations = debug_iterations
         self._control_port = control_port
@@ -116,8 +117,8 @@ class SchedulerBase:
         # (set from the control UI; empty = default episode naming).
         self._person = ""
 
-        self._policy_client = WebSocketClient(url=policy_url)
-        self._robot_client = WebSocketClient(url=robot_url)
+        self._policy_client = WebSocketClient(url=policy_url, timeout=rpc_timeout)
+        self._robot_client = WebSocketClient(url=robot_url, timeout=rpc_timeout)
 
         self._keyboard: KeyboardListener | None = None
 
@@ -148,6 +149,10 @@ class SchedulerBase:
         if meta:
             logger.info("Policy metadata: %s", meta)
         return meta
+
+    def get_policy_metadata(self) -> Dict[str, Any]:
+        """Metadata reported by the connected policy for this scheduler."""
+        return dict(self._policy_meta)
 
     def resolve_param(self, name: str, config_value):
         """Resolve a model-structure parameter: CLI override > metadata > yaml.

@@ -1,6 +1,6 @@
 # robot-bridge
 
-连接训练好的 VLA 策略与物理机器人的部署框架。
+连接训练好的 VLA 策略与真机或仿真机器人的部署框架。
 
 ## 架构
 
@@ -28,6 +28,7 @@
 - [quick-start.md](docs/tutorials/quick-start.md) — 从零跑通三端部署 + 端到端测试
 - [policy-server.md](docs/tutorials/policy-server.md) — Policy server（openpi 环境 + `pip install -e .`）
 - [x1pro.md](docs/tutorials/x1pro.md) — 机器人侧一键部署（从臂/主臂）
+- [table1000.md](docs/tutorials/table1000.md) — 在 Table-1000 中评测 X1Pro 策略
 - [x1.md](docs/tutorials/x1.md) — X1 (turtle2) 机器人侧部署（容器内 ROS1 直控）
 
 本地冒烟测试（无需机器人和 GPU）：
@@ -60,6 +61,7 @@ robot-bridge/
 │   │       ├── mock.py             # Mock 控制器（测试用）
 │   │       ├── x2robot_offline.py  # 离线数据集回放（评测用）
 │   │       ├── x1/                 # X1 (turtle2)，容器内 ROS1 直控
+│   │       ├── table1000/          # Table-1000 Isaac Lab 仿真后端
 │   │       ├── x1pro/              # X1 Pro 从臂（三进程：stream/exec/main）
 │   │       └── x1pro_master/       # X1 Pro 主臂（遥操作源）
 │   ├── scheduler/
