@@ -10,6 +10,8 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from robot_bridge.utils.image import process_images
+
 from ..x1pro.buffers import TimestampedBuffer
 from .clock import CommandClock
 from .controller import ARMS, CAMERAS
@@ -23,6 +25,22 @@ def stack_states(states):
         else np.concatenate([state[name] for state in states])
         for name, value in states[0].items()
     }
+
+
+def camera_settings(spec, resolutions):
+    """Render at the native aspect ratio before applying the dataset's stretch."""
+    from table_1000.robots.spec import override_cameras
+
+    cameras = {name: spec.cameras[name] for name in CAMERAS}
+    sizes = {}
+    for name, camera in cameras.items():
+        width, height = camera.sensor.resolution
+        divisor = math.gcd(width, height)
+        aspect_width, aspect_height = width // divisor, height // divisor
+        target_height, target_width = resolutions[name]
+        scale = max(math.ceil(target_width / aspect_width), math.ceil(target_height / aspect_height))
+        sizes[name] = {"resize": (scale * aspect_width, scale * aspect_height)}
+    return override_cameras(cameras, sizes)
 
 
 class EnclosureBounds:
@@ -71,7 +89,7 @@ class VectorTable1000:
 
     def __init__(self, root, assets, initial_states, seeds, order, timeout_s, resolutions, control_hz, video_seeds):
         from table_1000.robots.preview import link_poses
-        from table_1000.robots.spec import built_spec, override_cameras
+        from table_1000.robots.spec import built_spec
         from table_1000.scenes import load
         from table_1000.scenes.initial import read_states
         from table_1000.scenes.world import check_same_world, world_of_scene
@@ -80,6 +98,7 @@ class VectorTable1000:
 
         self.seeds = tuple(seeds)
         self.order = order
+        self.resolutions = resolutions
         self.video_seeds = set(video_seeds)
         self.timing = defaultdict(float)
         self.results = [None] * len(seeds)
@@ -91,9 +110,7 @@ class VectorTable1000:
         check_same_world(header["world"], world_of_scene(scene, "x1pro", assets, root), initial_states)
         initial = stack_states([states[seed][1] for seed in seeds])
         self.attempts = [states[seed][0] for seed in seeds]
-        cameras = override_cameras({name: spec.cameras[name] for name in CAMERAS}, {
-            name: {"resize": tuple(reversed(resolutions[name]))} for name in CAMERAS
-        })
+        cameras = camera_settings(spec, resolutions)
         view = scene.IMAGE_VIEW
         self.views = {view: scene.VIEWS[view] | {"resolution": (320, 240)}} if self.video_seeds else {}
         started = time.perf_counter()
@@ -263,11 +280,14 @@ class VectorTable1000:
                 commands.lookup_nearest(master_time + dt)[1] for dt in request["master_state_ts"]
             ], axis=1)
         started = time.perf_counter()
-        frames = self.env.render((*CAMERAS, *self.views))
+        captured = self.env.render((*CAMERAS, *self.views))
+        rgb = process_images({name: captured[name]["rgb"] for name in CAMERAS},
+                             {"size": self.resolutions, "encoding": "raw"})
+        frames = {**rgb, **{name: captured[name]["rgb"] for name in self.views}}
         self.timing["render_s"] += time.perf_counter() - started
         observations = [
             {**{name: batch[index] for name, batch in obs.items()},
-             "images": {name: frames[name]["rgb"][index:index+1] for name in CAMERAS}}
+             "images": {name: frames[name][index:index+1] for name in CAMERAS}}
             for index in indices
         ]
         return indices, observations, frames

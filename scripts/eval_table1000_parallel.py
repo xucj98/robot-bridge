@@ -77,8 +77,8 @@ def run(args, client, config, metadata, prompt, output):
                 scheduler.after_execute(request)
                 seed = args.seeds[index]
                 if seed in videos:
-                    face, left, right = [frames[name]["rgb"][index] for name in CAMERAS]
-                    wide = frames[next(iter(env.views))]["rgb"][index]
+                    face, left, right = [frames[name][index] for name in CAMERAS]
+                    wide = frames[next(iter(env.views))][index]
                     top = np.concatenate((face, wide), axis=1)
                     bottom = np.concatenate((left, right), axis=1)
                     videos[seed].append(np.concatenate((top, bottom), axis=0))
@@ -129,7 +129,7 @@ def main():
     parser.add_argument("--seeds", type=int, nargs="+", default=range(100))
     parser.add_argument("--drawer-order", type=int, choices=range(len(DRAWER_ORDERS)), default=0)
     parser.add_argument("--prompt")
-    parser.add_argument("--timeout-s", type=float, default=180.)
+    parser.add_argument("--timeout-s", type=float, default=300.)
     parser.add_argument("--batch-size", type=int)
     parser.add_argument("--video-seeds", type=int, nargs="*", default=[])
     parser.add_argument("--rpc-timeout", type=float, default=900.)
