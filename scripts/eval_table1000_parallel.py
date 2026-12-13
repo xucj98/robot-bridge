@@ -33,7 +33,6 @@ def save_video(path, frames, fps):
 
 def run(args, client, config, metadata, prompt, output):
     params = config["params"] | {"prompt": prompt}
-    params["image_format"] = {"encoding": "raw"}
     params["debug_iterations"] = 1  # Request builders run unattended.
     overrides = frozenset(item.split("=", 1)[0].removeprefix("params.") for item in args.overrides
                           if item.startswith("params."))
@@ -43,7 +42,7 @@ def run(args, client, config, metadata, prompt, output):
     ]
     env = VectorTable1000(args.root, args.assets, args.initial_states, args.seeds, args.drawer_order,
                           args.timeout_s, metadata["image_resolutions"], params.get("control_hz", 100.),
-                          args.video_seeds)
+                          args.video_seeds, args.render_size)
     batch_size = args.batch_size or len(args.seeds)
     videos = {seed: [] for seed in args.video_seeds}
     calls = np.zeros(len(args.seeds), dtype=int)
@@ -70,14 +69,14 @@ def run(args, client, config, metadata, prompt, output):
                 prediction.extend(result["actions"])
             calls[indices] += 1
             commands = []
-            for index, obs, actions in zip(indices, robot_obs, prediction, strict=True):
+            for index, obs, sample, actions in zip(indices, robot_obs, policy_obs, prediction, strict=True):
                 scheduler = schedulers[index]
                 request = scheduler.build_act_request({"actions": actions}, obs)
                 commands.append(request["actions"]["arms"])
                 scheduler.after_execute(request)
                 seed = args.seeds[index]
                 if seed in videos:
-                    face, left, right = [frames[name][index] for name in CAMERAS]
+                    face, left, right = [sample["images"][name] for name in CAMERAS]
                     wide = frames[next(iter(env.views))][index]
                     top = np.concatenate((face, wide), axis=1)
                     bottom = np.concatenate((left, right), axis=1)
@@ -97,7 +96,8 @@ def run(args, client, config, metadata, prompt, output):
             (output / f"seed-{seed}.json").write_text(json.dumps(episode, indent=2) + "\n")
         (output / "timing.json").write_text(json.dumps({
             **env.timing, "episode_wall_s": episode_wall, "batch_calls": batch_times,
-            "action_scale": args.action_scale, "wall_with_video_s": time.perf_counter() - started,
+            "action_scale": args.action_scale, "render_size": args.render_size,
+            "wall_with_video_s": time.perf_counter() - started,
         }, indent=2) + "\n")
         successes = sum(result["status"] == "success" for result in env.results)
         errors = sum(result["status"] == "error" for result in env.results)
@@ -131,6 +131,8 @@ def main():
     parser.add_argument("--prompt")
     parser.add_argument("--timeout-s", type=float, default=300.)
     parser.add_argument("--batch-size", type=int)
+    parser.add_argument("--render-size", choices=("native", "policy"), default="native",
+                        help="Render at camera native size or at policy size for throughput comparison")
     parser.add_argument("--video-seeds", type=int, nargs="*", default=[])
     parser.add_argument("--rpc-timeout", type=float, default=900.)
     parser.add_argument("--action-scale", type=float, default=1.,

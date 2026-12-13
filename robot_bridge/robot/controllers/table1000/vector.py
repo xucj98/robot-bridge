@@ -27,20 +27,16 @@ def stack_states(states):
     }
 
 
-def camera_settings(spec, resolutions):
-    """Render at the native aspect ratio before applying the dataset's stretch."""
+def camera_settings(spec, resolutions, render_size):
+    """Use the physical camera sizes, or the policy size for a throughput comparison."""
     from table_1000.robots.spec import override_cameras
 
     cameras = {name: spec.cameras[name] for name in CAMERAS}
-    sizes = {}
-    for name, camera in cameras.items():
-        width, height = camera.sensor.resolution
-        divisor = math.gcd(width, height)
-        aspect_width, aspect_height = width // divisor, height // divisor
-        target_height, target_width = resolutions[name]
-        scale = max(math.ceil(target_width / aspect_width), math.ceil(target_height / aspect_height))
-        sizes[name] = {"resize": (scale * aspect_width, scale * aspect_height)}
-    return override_cameras(cameras, sizes)
+    if render_size == "native":
+        return cameras
+    return override_cameras(cameras, {
+        name: {"resize": tuple(reversed(resolutions[name]))} for name in cameras
+    })
 
 
 class EnclosureBounds:
@@ -87,7 +83,8 @@ class EnclosureBounds:
 class VectorTable1000:
     """One physics clock for environments receiving synchronized command chunks."""
 
-    def __init__(self, root, assets, initial_states, seeds, order, timeout_s, resolutions, control_hz, video_seeds):
+    def __init__(self, root, assets, initial_states, seeds, order, timeout_s, resolutions, control_hz,
+                 video_seeds, render_size):
         from table_1000.robots.preview import link_poses
         from table_1000.robots.spec import built_spec
         from table_1000.scenes import load
@@ -98,7 +95,6 @@ class VectorTable1000:
 
         self.seeds = tuple(seeds)
         self.order = order
-        self.resolutions = resolutions
         self.video_seeds = set(video_seeds)
         self.timing = defaultdict(float)
         self.results = [None] * len(seeds)
@@ -110,7 +106,7 @@ class VectorTable1000:
         check_same_world(header["world"], world_of_scene(scene, "x1pro", assets, root), initial_states)
         initial = stack_states([states[seed][1] for seed in seeds])
         self.attempts = [states[seed][0] for seed in seeds]
-        cameras = camera_settings(spec, resolutions)
+        cameras = camera_settings(spec, resolutions, render_size)
         view = scene.IMAGE_VIEW
         self.views = {view: scene.VIEWS[view] | {"resolution": (320, 240)}} if self.video_seeds else {}
         started = time.perf_counter()
@@ -281,16 +277,17 @@ class VectorTable1000:
             ], axis=1)
         started = time.perf_counter()
         captured = self.env.render((*CAMERAS, *self.views))
-        rgb = process_images({name: captured[name]["rgb"] for name in CAMERAS},
-                             {"size": self.resolutions, "encoding": "raw"})
-        frames = {**rgb, **{name: captured[name]["rgb"] for name in self.views}}
         self.timing["render_s"] += time.perf_counter() - started
+        started = time.perf_counter()
+        images = process_images({name: [captured[name]["rgb"][index] for index in indices] for name in CAMERAS},
+                                request.get("image_format"))
         observations = [
             {**{name: batch[index] for name, batch in obs.items()},
-             "images": {name: frames[name][index:index+1] for name in CAMERAS}}
-            for index in indices
+             "images": {name: images[name][position:position+1] for name in CAMERAS}}
+            for position, index in enumerate(indices)
         ]
-        return indices, observations, frames
+        self.timing["preprocess_s"] += time.perf_counter() - started
+        return indices, observations, {name: captured[name]["rgb"] for name in self.views}
 
     def execute(self, indices, commands, action_scale):
         initial = self.initial_state[indices]
