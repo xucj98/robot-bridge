@@ -466,7 +466,7 @@ episode 开始时 master 用 GT 播种、phase 为 0），用于模拟真机上�
 `controller: table1000` 在安装了 Table-1000 的环境中加载 000010 和 X1Pro。仿真进程沿用 robot server 的 WebSocket 接口。它使用 `get_obs`、`execute`、`clear_actions`、`is_idle`、`homing` 和 `configure` 的通用参数。
 
 - `slave_state` 和 `master_state` 均为 `float32 [N,14]`。按左臂、右臂拼接，每臂为 XYZ 米、SciPy 外禀 XYZ 欧拉角弧度、夹爪电机弧度。每侧位姿为当前 `arm_link6` 相对该侧的零位 `arm_link6`。观测取实测位姿和夹爪，master 取带模拟时间戳的目标。
-- `execute.actions.arms` 使用同一 14 维布局的绝对目标。驱动用 Isaac Lab 差分 IK，夹爪目标限制在 0–4.5 rad，每指 0.00852694 m/rad。底盘、升降和头保持在复位位置。
+- `execute.actions.arms` 使用同一 14 维布局的绝对目标。驱动用 Isaac Lab 差分 IK。夹爪目标按每指 0.00852694 m/rad 换算，再限制到资产定义的仿真开口范围。X1Pro 的范围是 0–0.0975 m，满开约 5.717 rad。实测读数按相同比例换算。底盘、升降和头保持在复位位置。
 - 三路相机为 `face_view`（1280×720）、`left_wrist_view` 和 `right_wrist_view`（各 640×480）。图像按请求渲染并进入时间戳历史。带负偏移的图像查询取最近的已采集帧。RGB、逐相机 resize 和 JPEG 沿用通用接口。
 - `configure.control_hz` 需在本次仿真服务的第一个 episode 前设置，默认 100 Hz。物理步长 4 ms，动作在首个到达其时间戳的物理步生效。`get_obs(wait_condition=...)` 先推进旧队列到指定剩余条数。`execute` 收到新 chunk 后推进重叠窗口内剩余的旧动作，再把新 chunk 接到旧队尾。初次推理及 `latency_step=0` 时，推理阶段耗费零个物理步。仿真按这些 RPC 推进，单独读取状态或轮询 `is_idle` 不推进队列。阻塞 `execute` 会运行至队列耗尽或 episode 终止。
 

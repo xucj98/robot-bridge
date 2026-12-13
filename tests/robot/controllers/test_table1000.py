@@ -79,9 +79,17 @@ def test_pose_round_trip_in_rotated_scene_with_tcp_offset():
 
 
 def test_gripper_uses_x1pro_motor_radians_and_command_limits():
-    assert gripper_gap(-1) == 0
-    assert gripper_gap(2) == pytest.approx(.03410776)
-    assert gripper_gap(7) == pytest.approx(.07674246)
+    assert gripper_gap(-1, .0975) == 0
+    assert gripper_gap(2, .0975) == pytest.approx(.03410776)
+    assert gripper_gap(7, .0975) == .0975
+    assert gripper_gap(4, .060) == .060
+
+
+def test_gripper_full_open_round_trips_in_simulator_units():
+    gap = gripper_gap(5.717, max_gap=.0975)
+    assert gap == pytest.approx(.0975, abs=1e-5)
+    pose = np.eye(4)
+    assert sdk_state(pose, pose, gap)[6] == pytest.approx(5.717, abs=0.001)
 
 
 @pytest.mark.parametrize("order", DRAWER_ORDERS)

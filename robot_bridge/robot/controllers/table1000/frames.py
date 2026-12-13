@@ -5,7 +5,6 @@ from scipy.spatial.transform import Rotation
 
 # Native motor radians convert to metres of travel for each of two fingers.
 GAP_PER_RADIAN = 2 * 0.00852694
-MAX_COMMAND_RAD = 4.5
 
 
 def sdk_state(world_zero, world_link, gap):
@@ -23,5 +22,5 @@ def tcp_delta(command, world_zero, link_to_tcp, current_tcp):
     return np.r_[translation, rotation]
 
 
-def gripper_gap(command):
-    return np.clip(command, 0, MAX_COMMAND_RAD) * GAP_PER_RADIAN
+def gripper_gap(command, max_gap):
+    return np.clip(command * GAP_PER_RADIAN, 0, max_gap)

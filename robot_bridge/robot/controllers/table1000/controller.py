@@ -9,9 +9,9 @@ from tempfile import TemporaryDirectory
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from ....utils.image import process_images
 from ..base import RobotControllerBase
 from ..x1pro.buffers import TimestampedBuffer
-from ....utils.image import process_images
 from .clock import CommandClock
 from .frames import gripper_gap, sdk_state, tcp_delta
 from .owner import OwnerThread
@@ -151,7 +151,7 @@ class Table1000Controller(RobotControllerBase):
         for side, command in zip(ARMS, target.reshape(2, 7)):
             current = self.env.obs["agent"]["tcp"][side][0]
             action[side] = tcp_delta(command, self.world_zero[side], self.link_to_tcp[side], current)
-            action[f"{side}_gripper"] = [gripper_gap(command[6])]
+            action[f"{side}_gripper"] = [gripper_gap(command[6], self.spec.arms[side].max_gap)]
         self.env.step(action)
         self.slave.append(self.clock.time, self._state())
         base = self.env.obs["agent"]["base_pose"][0]
