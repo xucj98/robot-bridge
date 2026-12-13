@@ -19,6 +19,7 @@ duck typing) must satisfy:
 
 
 import logging
+from inspect import signature
 import threading
 import time
 from typing import Any, Callable, Dict
@@ -35,6 +36,7 @@ class WebSocketServer:
         handler: Callable that receives a request dict and returns a response dict.
         host: Bind address (``0.0.0.0`` listens on all interfaces).
         port: Listen port.
+        ping_timeout: Keepalive response deadline on versions that send pings.
     """
 
     def __init__(
@@ -42,10 +44,12 @@ class WebSocketServer:
         handler: Callable[[Dict[str, Any]], Dict[str, Any]],
         host: str = "0.0.0.0",
         port: int = 9000,
+        ping_timeout: float = 20.,
     ):
         self._handler = handler
         self._host = host
         self._port = port
+        self._ping_timeout = ping_timeout
         self._server = None
         self._conns: set = set()
         self._conns_lock = threading.Lock()
@@ -72,9 +76,11 @@ class WebSocketServer:
                 with self._conns_lock:
                     self._conns.discard(conn)
 
-        self._server = websockets.sync.server.serve(
-            ws_handler, self._host, self._port, compression=None, max_size=None
-        )
+        serve = websockets.sync.server.serve
+        options = {"compression": None, "max_size": None}
+        if "ping_timeout" in signature(serve).parameters:
+            options["ping_timeout"] = self._ping_timeout
+        self._server = serve(ws_handler, self._host, self._port, **options)
         logger.info("WebSocket server listening on %s:%d", self._host, self._port)
         try:
             self._server.serve_forever()

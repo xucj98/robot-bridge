@@ -92,7 +92,8 @@ def create_policy_server(
             logger.exception("Handler error")
             return {"status": "error", "message": str(e)}
 
-    return WebSocketServer(handler, host=host, port=port)
+    # A rollout can spend minutes loading or stepping a large simulation batch.
+    return WebSocketServer(handler, host=host, port=port, ping_timeout=900.)
 
 
 def create_policy_server_from_config(
