@@ -50,7 +50,7 @@ def run(args, client, config, metadata, prompt, output):
     batch_times = []
     started = time.perf_counter()
     iteration = 0
-    status = 0
+    status = 1
     try:
         while env.active.any():
             iteration += 1

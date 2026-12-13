@@ -25,6 +25,47 @@ def stack_states(states):
     }
 
 
+class EnclosureBounds:
+    """Reject impossible Enclosed results using the same collision vertices."""
+
+    def __init__(self, goal):
+        from table_1000.experts.predicates.geometry import _piece_points
+
+        def vertices(name, selected=None):
+            by_body = defaultdict(list)
+            for body, part, transform, kind, data in goal.geometry[name].shapes:
+                if selected is None or body == selected or part == selected or part.startswith(selected + "."):
+                    by_body[f"{name}:{body}"].append(_piece_points(np.eye(4), transform, kind, data))
+            return {body: np.vstack(points) for body, points in by_body.items()}
+
+        self.drawers = {
+            drawer: (vertices("cabinet", drawer), vertices(items[0]))
+            for drawer, items in goal.assignments.items()
+        }
+
+    @staticmethod
+    def bounds(vertices, poses):
+        lows, highs = [], []
+        for body, points in vertices.items():
+            frame = poses[body]
+            world = points @ frame[:, :3, :3].transpose(0, 2, 1) + frame[:, None, :3, 3]
+            lows.append(world.min(axis=1))
+            highs.append(world.max(axis=1))
+        return np.min(lows, axis=0), np.max(highs, axis=0)
+
+    def candidates(self, poses):
+        # Enclosed needs hits in two opposite directions. The midpoint must
+        # therefore be within the drawer's world AABB. Include a small numeric
+        # margin for its ray tests, then use the original predicates to score.
+        allowed = np.ones(len(next(iter(poses.values()))), dtype=bool)
+        for drawer, item in self.drawers.values():
+            low, high = self.bounds(drawer, poses)
+            item_low, item_high = self.bounds(item, poses)
+            center = (item_low + item_high) / 2
+            allowed &= ((center >= low - 1e-5) & (center <= high + 1e-5)).all(axis=1)
+        return allowed
+
+
 class VectorTable1000:
     """One physics clock for environments receiving synchronized command chunks."""
 
@@ -73,8 +114,12 @@ class VectorTable1000:
             self.spec = spec
             self.timing["stage_start_s"] = time.perf_counter() - started
             started = time.perf_counter()
-            self.env.reset_to_state(initial)
             self.env.env.cfg.decimation = 1
+            self.env.reset_to_state(initial)
+            # Fabric publishes GPU transforms only after a physics step on a fresh stage.
+            # Warm it up before restoring the rollout's initial state and starting its clock.
+            self.env.step()
+            self.env.reset_to_state(initial)
             self.dt = self.env.env.physics_dt
             self.timeout_ticks = math.ceil(timeout_s / self.dt)
             self.goal_interval = round(.04 / self.dt)
@@ -105,10 +150,11 @@ class VectorTable1000:
             self.clock = CommandClock(self.dt, control_hz, self.state, 1000)
             self.physics_start = self.env.env.sim.get_physics_step_count()
             self.goal = DrawerGoal(SimpleNamespace(privileged=self._scoring_row), scene, assets, order, root=root)
+            self.enclosure_bounds = EnclosureBounds(self.goal)
             self.timing["reset_s"] = time.perf_counter() - started
             self._score()
         except BaseException:
-            self.close()
+            self.close(exit_code=1)
             raise
 
     def _state(self):
@@ -172,15 +218,18 @@ class VectorTable1000:
         }
 
     def _score(self):
+        started = time.perf_counter()
         self.scoring_state = self.env.privileged()
         expired = self.clock.tick >= self.timeout_ticks
-        for index in np.flatnonzero(self.active):
+        candidates = self.active if expired else self.active & self.enclosure_bounds.candidates(self.scoring_state["poses"])
+        for index in np.flatnonzero(candidates):
             self.scoring_index = index
             success = self.goal.passed()
             if success or expired:
                 self._finish(index, "success" if success else "timeout", drawers=self.goal.details(),
                              max_base_drift_xy_yaw=self.max_base[index].tolist(),
                              max_fixed_joint_drift=dict(zip(self.body_joints, self.max_body[index].tolist())))
+        self.timing["score_s"] += time.perf_counter() - started
 
     def _finish(self, index, status, **fields):
         step_count = self.env.env.sim.get_physics_step_count() - self.physics_start
