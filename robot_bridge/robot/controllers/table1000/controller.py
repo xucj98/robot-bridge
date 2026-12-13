@@ -34,7 +34,7 @@ class Table1000Controller(RobotControllerBase):
         from table_1000.sim.isaaclab.app import start_app
         from table_1000.sim.isaaclab.render import RT2_ARGS, configure
 
-        root = Path(config.get("root", ROOT)).resolve()
+        self.root = root = Path(config.get("root", ROOT)).resolve()
         self.assets = Path(config.get("assets", root / "assets")).resolve()
         self.scene = load("000010", root=root)
         robot = self.scene.ROBOTS["x1pro"]
@@ -118,7 +118,7 @@ class Table1000Controller(RobotControllerBase):
         self.body_start = self.env.qpos(self.body_joints)[0].copy()
         self.max_base_drift = np.zeros(3)
         self.max_body_drift = np.zeros(len(self.body_joints))
-        self.goal = DrawerGoal(self.env, self.scene, self.assets, self.order)
+        self.goal = DrawerGoal(self.env, self.scene, self.assets, self.order, root=self.root)
         self.timeout_ticks = math.ceil(self.timeout / self.physics_dt)
         self.physics_origin = self.env.env.sim.get_physics_step_count()
         self.initial_attempt = initial["attempt"]

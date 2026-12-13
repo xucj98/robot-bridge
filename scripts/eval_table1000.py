@@ -26,7 +26,7 @@ def rollout(args, client, prompt, scheduler_params, seed, output):
     call(client, {
         "cmd": "reset_episode", "seed": seed, "layout": args.layout,
         "drawer_order": args.drawer_order, "timeout_s": args.timeout_s,
-        "video": str(output / f"seed-{seed}.mp4"),
+        "video": None if args.no_video else str(output / f"seed-{seed}.mp4"),
     })
     scheduler = OpenPiScheduler(policy_url=args.policy_url, robot_url=args.robot_url, **scheduler_params)
     if scheduler.get_status()["single_step"]:
@@ -66,6 +66,7 @@ def main():
     parser.add_argument("--timeout-s", type=float, default=180)
     parser.add_argument("--rpc-timeout", type=float, default=300)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--no-video", action="store_true", help="Skip wide-view rendering and encoding")
     args = parser.parse_args()
     configure_logging()
 
