@@ -89,6 +89,10 @@ class OpenPiBackend(PolicyBackend):
             "policy_timing": result.get("policy_timing", {}),
         }
 
+    def infer_batch(self, observations):
+        """Run one JAX sample across observations, using the policy's per-example transforms."""
+        return infer_jax_batch(self._policy, observations)
+
     def get_metadata(self) -> Dict[str, Any]:
         """Expose training-time parameters for scheduler auto-configuration.
 
@@ -187,3 +191,26 @@ class OpenPiBackend(PolicyBackend):
                     override, meta["policy_hz"],
                 )
         return meta
+
+
+def infer_jax_batch(policy, observations):
+    import jax
+    import jax.numpy as jnp
+    from openpi.models.model import Observation
+
+    if policy._is_pytorch_model:
+        raise ValueError("Batched OpenPI inference requires a JAX checkpoint")
+    if not observations:
+        raise ValueError("Expected at least one observation")
+    inputs = [
+        policy._input_transform(jax.tree.map(lambda value: value, obs))
+        for obs in observations
+    ]
+    batch = jax.tree.map(lambda *values: jnp.asarray(np.stack(values)), *inputs)
+    policy._rng, sample_rng = jax.random.split(policy._rng)
+    actions = np.asarray(policy._sample_actions(sample_rng, Observation.from_dict(batch),
+                                               **policy._sample_kwargs))
+    return np.stack([
+        policy._output_transform({"state": obs["state"], "actions": action})["actions"]
+        for obs, action in zip(inputs, actions, strict=True)
+    ]).astype(np.float32, copy=False)

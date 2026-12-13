@@ -68,7 +68,6 @@ import time
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-import numpy as np
 
 from robot_bridge.transport import WebSocketClient
 from robot_bridge.utils.keyboard import KeyboardListener
@@ -95,6 +94,8 @@ class SchedulerBase:
         control_port: Control UI / API port (None = disabled).
         cli_overrides: Param names given via ``--overrides params.*`` on
             the command line; see ``resolve_param``.
+        policy_metadata: Use the request builders with supplied metadata and
+            a caller-managed transport.
     """
 
     def __init__(
@@ -105,6 +106,8 @@ class SchedulerBase:
         control_port: int = None,
         cli_overrides=(),
         rpc_timeout: float = 30.0,
+        *,
+        policy_metadata=None,
     ):
         self._debug_iterations = debug_iterations
         self._control_port = control_port
@@ -117,17 +120,15 @@ class SchedulerBase:
         # (set from the control UI; empty = default episode naming).
         self._person = ""
 
-        self._policy_client = WebSocketClient(url=policy_url, timeout=rpc_timeout)
-        self._robot_client = WebSocketClient(url=robot_url, timeout=rpc_timeout)
-
         self._keyboard: KeyboardListener | None = None
-
-        logger.info(
-            "Connected to policy_server (%s) and robot_server (%s)",
-            policy_url, robot_url,
-        )
-
-        self._policy_meta = self._fetch_policy_metadata()
+        if policy_metadata is None:
+            self._policy_client = WebSocketClient(url=policy_url, timeout=rpc_timeout)
+            self._robot_client = WebSocketClient(url=robot_url, timeout=rpc_timeout)
+            logger.info("Connected to policy_server (%s) and robot_server (%s)", policy_url, robot_url)
+            self._policy_meta = self._fetch_policy_metadata()
+        else:
+            self._policy_client = self._robot_client = None
+            self._policy_meta = dict(policy_metadata)
 
         self.init_state()
 
