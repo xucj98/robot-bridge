@@ -1,6 +1,6 @@
 # X1 Pro Robot Server 设计文档
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+> 与代码同步维护的 as-built 文档；批量接口与命令派发核对于 2026-12-25。
 
 本文档描述 `X1ProController` 的当前架构和设计推理。控制器封装 x2robot SDK 的流式接口，提供基于时间戳的观测查询（`get_obs`）、带时间戳的动作执行队列（`execute`）和 UDP 遥操作路径（`push_action`）。
 
@@ -103,26 +103,26 @@ exec_ts = master_ts + smoothed_delay + buffer_delay
 
 ### 录制
 
-`start_recording` 在容器 `ex001-recorder-1` 内 `docker exec … ros2 bag record`，录固定 topic 列表（双臂 end_pose / joint_states、夹爪、head/lift/odom、三路压缩图像、控制器指令），默认输出 `/home/xr/bagfiles/bags/<episode>`。`stop_recording` 需第二个 `docker exec` 向容器内进程发 SIGINT（`docker exec` 不转发信号），让 `ros2 bag record` 优雅落盘 metadata.yaml；落盘后第三个 `docker exec` 把 episode 目录打成 `<episode>.tar`（先写 `.tar.partial` 再 rename，成功后 `rm -rf` 原目录），失败只记日志、保留目录——录到的数据比打包重要。
+`start_recording` 在容器 `ex001-recorder-1` 内 `docker exec … ros2 bag record`，录固定 topic 列表（双臂 end_pose / joint_states、夹爪、head/lift/odom、三路压缩图像、控制器指令），输出到容器内的挂载目录，例如 `/mnt/recordings/<episode>`。`stop_recording` 需第二个 `docker exec` 向容器内进程发 SIGINT（`docker exec` 不转发信号），让 `ros2 bag record` 优雅落盘 metadata.yaml；落盘后第三个 `docker exec` 把 episode 目录打成 `<episode>.tar`（先写 `.tar.partial` 再 rename，成功后 `rm -rf` 原目录），失败只记日志、保留目录——录到的数据比打包重要。
 
 ## Server 层（robot/server.py）
 
 `create_robot_server` 构建 `DualServer` = WebSocket 服务 + 可选 UDP 监听：
 
-- WebSocket handler 内置 `get_obs` / `execute` / `is_idle` / `is_recording` / `get_log`，其余 cmd 按 `handle_{cmd}` → 直接同名方法的顺序分发到 controller，server 不硬编码命令表。
+- WebSocket 服务仅内置 `get_log`。其余命令只派发到 controller 的 `handle_{cmd}(request)`。`get_obs`、`execute` 等通用命令由基类的 `handle_` 方法包装，缺少处理方法时返回未知命令错误。
 - **UDP 监听按需开启**：基类定义了 `on_udp`（抛 NotImplementedError），所以不能用 hasattr 判断——只有 controller **类**真正覆写了 `on_udp` 才绑定 `udp_port`。这是防呆：不能处理 UDP 包的 server（如 master server）不该占着端口对每个包抛异常。X1ProController 覆写了，slave 侧 UDP 遥操作路径由此接通。（scheduler 自己的 master 状态监听用临时端口，经 `start_state_push` 告知 master，与各 server 的 TCP+1 无关。）
 
 ## 配置参数
 
 | 参数 | 默认 | 说明 |
 |------|------|------|
-| `sdk_url` | `x2://192.168.31.174:50051` | 三条 SDK 连接共用 |
+| `sdk_url` | `x2://x1pro.example.org:50051` | 三条 SDK 连接共用 |
 | `state_buffer_size` | 1000 | pose/gripper buffer（~4s @250Hz） |
 | `image_buffer_size` | 120 | 图像 buffer（~4s @30Hz） |
 | `action_buffer_size` | 2000 | 主进程动作队列（20s @100Hz 历史） |
 | `buffer_delay_ms` | 50 | UDP 遥操作 jitter buffer |
 | `delay_ema_alpha` | 0.9999 | DelayEstimator EMA |
-| `recorder.output_dir` | `/home/xr/bagfiles/bags` | 录制输出（容器内路径） |
+| `recorder.output_dir` | 见部署配置 | 容器内挂载目录的绝对路径，例如 `/mnt/recordings` |
 
 ## 时钟系统
 

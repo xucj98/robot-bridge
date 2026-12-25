@@ -17,6 +17,7 @@ from typing import Any, Dict
 import numpy as np
 
 from robot_bridge.policy.backends.base import PolicyBackend
+from robot_bridge.version import revision
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,9 @@ class OpenPiBackend(PolicyBackend):
             "policy_timing": result.get("policy_timing", {}),
         }
 
+    def infer_batch(self, observations):
+        return self._policy.infer_batch(observations)
+
     def get_metadata(self) -> Dict[str, Any]:
         """Expose training-time parameters for scheduler auto-configuration.
 
@@ -123,6 +127,7 @@ class OpenPiBackend(PolicyBackend):
                 e.g. by the scheduler to stamp recording names.
         """
         meta: Dict[str, Any] = {"policy_dir": self._policy_dir}
+        meta.update(openpi_commit=revision("openpi"), policy_bridge_commit=revision("robot-bridge"))
         data_cfg = self._train_config.data
         # project_from_sm2sm: the checkpoint was trained on the full
         # sm2sm dataset with a server-side projection into `mode`

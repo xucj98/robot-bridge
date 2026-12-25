@@ -6,8 +6,8 @@
 
 ## 网络拓扑
 
-- **从臂（机器人）**: `192.168.31.174`，SSH 别名 `x1pro`
-- **主臂**: `192.168.31.118`，SSH 别名 `x1pro-m`
+- **从臂（机器人）**: `x1pro.example.org`，SSH 别名 `x1pro`
+- **主臂**: `policy.example.org`，SSH 别名 `x1pro-m`
 - 两者都运行 Docker，ROS2 Jazzy，DDS 域 ID 为 0
 
 ## 从臂控制

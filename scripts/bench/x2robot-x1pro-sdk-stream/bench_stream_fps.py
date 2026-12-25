@@ -15,7 +15,7 @@ Tests the following streams for ~5 seconds each:
 Reports: count, mean interval, mean FPS, timestamp stats.
 
 Usage:
-    python scripts/bench/x2robot-x1pro-sdk-stream/bench_stream_fps.py --sdk-url x2://192.168.31.174:50051
+    python scripts/bench/x2robot-x1pro-sdk-stream/bench_stream_fps.py --sdk-url x2://192.0.2.10:50051
 """
 
 import argparse

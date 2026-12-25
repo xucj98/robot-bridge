@@ -14,14 +14,14 @@
 #   RB_OPENPI_CKPT_ROOT      — 本地模型库根目录（默认取 yaml）
 #
 # Env vars (locally, for SSH):
-#   RB_POLICY_SSH  — SSH target (required, e.g. xr@192.168.31.51)
+#   RB_POLICY_SSH  — SSH target (required, e.g. xr@192.0.2.12)
 #
 # Usage:
 #   bash run_policy_manager.sh [configs/policy_manager.yaml]
 
 set -uo pipefail
 
-: "${RB_POLICY_SSH:?RB_POLICY_SSH is required (e.g. xr@192.168.31.51)}"
+: "${RB_POLICY_SSH:?RB_POLICY_SSH is required (e.g. xr@192.0.2.12)}"
 
 CONFIG=${1:-configs/policy_manager.yaml}
 

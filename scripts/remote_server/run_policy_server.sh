@@ -12,14 +12,14 @@
 #   RB_OPENPI_POLICY_CONFIG    — openpi config name（仅老 checkpoint 需要）
 #
 # Env vars (locally, for SSH):
-#   RB_POLICY_SSH  — SSH target (required, e.g. xr@192.168.31.51)
+#   RB_POLICY_SSH  — SSH target (required, e.g. xr@192.0.2.12)
 #
 # Usage:
 #   bash run_policy_server.sh configs/policy_backends/openpi.yaml
 
 set -uo pipefail
 
-: "${RB_POLICY_SSH:?RB_POLICY_SSH is required (e.g. xr@192.168.31.51)}"
+: "${RB_POLICY_SSH:?RB_POLICY_SSH is required (e.g. xr@192.0.2.12)}"
 
 CONFIG=${1:-configs/policy_backends/openpi.yaml}
 

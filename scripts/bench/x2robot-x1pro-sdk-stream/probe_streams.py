@@ -8,7 +8,7 @@ For each stream, collect ~5 seconds of data and report:
 - Frame count and measured frequency
 
 Usage:
-    python scripts/bench/x2robot-x1pro-sdk-stream/probe_streams.py --sdk-url x2://192.168.31.174:50051
+    python scripts/bench/x2robot-x1pro-sdk-stream/probe_streams.py --sdk-url x2://192.0.2.10:50051
 """
 
 import argparse

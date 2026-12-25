@@ -13,8 +13,8 @@
 用法：
     python scripts/tests/launcher/stop_check.py <启动器host:port> <从臂ssh> <从臂ws>
 例：
-    python scripts/tests/launcher/stop_check.py 172.16.12.141:8200 \\
-        jx-x1pro-H1 ws://172.16.12.41:9946
+    python scripts/tests/launcher/stop_check.py 198.51.100.141:8200 \\
+        x1pro.example.org ws://198.51.100.41:9946
 
 会真的录一小段（~10s，约 90MB）并留下 tar，跑完机器上不会有残留进程。
 """

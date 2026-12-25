@@ -33,9 +33,9 @@ def run_calls(monkeypatch):
 def test_archive_returns_tar_path_and_runs_in_container(run_calls):
     c = make_controller()
 
-    tar = c._archive_episode("/home/xr/bagfiles/bags/ep_1")
+    tar = c._archive_episode("/mnt/recordings/ep_1")
 
-    assert tar == "/home/xr/bagfiles/bags/ep_1.tar"
+    assert tar == "/mnt/recordings/ep_1.tar"
     cmd, kwargs = run_calls[0]
     assert cmd[:3] == ["docker", "exec", X1ProController._RECORDER_CONTAINER]
     # No timeout: docker exec can't cancel the container-side tar, so a
@@ -47,7 +47,7 @@ def test_archive_returns_tar_path_and_runs_in_container(run_calls):
     assert "set -e" in script
     assert script.index("ep_1.tar.partial ep_1") < script.index("mv ep_1.tar.partial")
     assert script.index("mv ep_1.tar.partial") < script.index("rm -rf ep_1")
-    assert "cd /home/xr/bagfiles/bags" in script
+    assert "cd /mnt/recordings" in script
 
 
 def test_episode_name_is_quoted(run_calls):

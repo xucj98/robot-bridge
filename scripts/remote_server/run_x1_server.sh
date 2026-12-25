@@ -14,11 +14,11 @@
 #   RB_ROBOT_PORT     — TCP listen port (default: 9000)
 #   RB_X1_CONTAINER   — docker 容器名（default: turtle2_release）
 #   RB_X1_REPO        — 仓库在容器内的路径
-#                       (default: /home/arm/diversity/robot-bridge；
+#                       (例如 /mnt/code/robot-bridge，
 #                       host 上 ~/Projects/robot-bridge 是指向它的软链接)
 #
 # Env vars (locally, for SSH):
-#   RB_ROBOT_SSH  — SSH target (required, e.g. arm@192.168.31.206)
+#   RB_ROBOT_SSH  — SSH target (required, e.g. arm@192.0.2.11)
 #   RB_SSH_OPTS   — extra ssh options, space separated
 #   RB_TMUX_DETACHED — see _tmux_run.sh
 #
@@ -27,7 +27,7 @@
 
 set -uo pipefail
 
-: "${RB_ROBOT_SSH:?RB_ROBOT_SSH is required (e.g. arm@192.168.31.206)}"
+: "${RB_ROBOT_SSH:?RB_ROBOT_SSH is required (e.g. arm@192.0.2.11)}"
 
 tty_opt=()
 [ -t 0 ] && tty_opt=(-t)

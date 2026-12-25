@@ -3,8 +3,8 @@ set -euo pipefail
 
 usage() {
   echo "Usage: bash scripts/utils/push_code.sh [--dry-run|-n] <ssh-host>|auto"
-  echo "Example: bash scripts/utils/push_code.sh jx-4090-2"
-  echo "Example: bash scripts/utils/push_code.sh --dry-run jx-4090-2"
+  echo "Example: bash scripts/utils/push_code.sh policy.example.org"
+  echo "Example: bash scripts/utils/push_code.sh --dry-run policy.example.org"
   echo ""
   echo "auto: push to every host found in RB_POLICY_SSH / RB_MASTER_SSH /"
   echo "      RB_ROBOT_SSH / RB_SCHEDULER_SSH (deduplicated); unreachable"

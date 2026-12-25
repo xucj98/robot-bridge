@@ -11,7 +11,7 @@ Usage:
     # handler_fn(msg: dict, addr: tuple) -> None
 
     client = UDPClient()
-    client.send("192.168.31.174", 9947, {"cmd": "execute", ...})
+    client.send("192.0.2.10", 9947, {"cmd": "execute", ...})
 """
 
 import logging

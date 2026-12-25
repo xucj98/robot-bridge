@@ -30,7 +30,7 @@ import time
 from robot_bridge.utils.logging import configure_logging
 
 from .buffers import TimestampedBuffer
-from .helpers import array_to_pose_msg, clip_gripper
+from .helpers import array_to_pose_msg, clip_gripper, split_arms
 
 logger = logging.getLogger(__name__)
 
@@ -46,8 +46,7 @@ def _do_execute(robot, action):
     """Send one action to the slave arm via SDK."""
     from x2robot.sdk import GripperPosition
 
-    left = action[:7]
-    right = action[7:14]
+    left, right = split_arms(action)
     robot.left_arm.set_end_pose(array_to_pose_msg(left[:6]))
     robot.right_arm.set_end_pose(array_to_pose_msg(right[:6]))
     robot.left_gripper.set_position(

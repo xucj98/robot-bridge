@@ -146,6 +146,14 @@ class RobotControllerBase:
         if "control_hz" in config:
             self.control_hz = config["control_hz"]
 
+    def serve(self, serve, stop):
+        """Serve requests, with an optional runtime owned by the calling thread."""
+        serve()
+
+    def dispatch_request(self, handler, request):
+        """Run a decoded request on the controller's execution context."""
+        return handler(request)
+
     def supports(self, name: str) -> bool:
         """True if this controller overrides the base method *name*.
 

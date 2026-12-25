@@ -7,7 +7,7 @@
 
 ## 1. 定位与边界
 
-Policy Manager 是运行在 **policy 机**（当前 jx-4090-2）上的独立常驻进程，
+Policy Manager 是运行在 **policy 机**上的独立常驻进程，
 职责三件：
 
 1. **模型库管理**：扫描训练服务器（页面上增删，可多台）上的 checkpoint 树，
@@ -28,7 +28,7 @@ Policy Manager 是运行在 **policy 机**（当前 jx-4090-2）上的独立常�
 - **不碰任务语义**。phase/prompt/录制等仍归 scheduler；manager 不知道
   scheduler 的存在（换模型导致 scheduler 断连由操作者处理，见交互设计）。
 - **不做跨机调度**：manager 只管本机的 GPU 与实例。
-- **网络拓扑不变**：浏览器 → manager（jx-4090-2），rsync 由 jx-4090-2
+- **网络拓扑不变**：浏览器 → manager（policy.example.org），rsync 由 policy.example.org
   直连训练机拉取，开发机不在数据路径上。
 
 ```
@@ -249,7 +249,7 @@ scheduler 寻址实例的手段，一台机器上天然唯一。
 
 ### 7.2 端口分配
 
-- **基准端口 = `RB_POLICY_PORT`**（jx-4090-2 上 8946）。默认取 ≥ 基准的最小空闲
+- **基准端口 = `RB_POLICY_PORT`**（示例为 8946）。默认取 ≥ 基准的最小空闲
   端口（8946 → 8947 → …，向上无封顶），所以第一个实例落在基准端口，现有
   scheduler 的 `RB_POLICY_URL` 不用改就能连上；停掉唯一实例再部署新模型，拿回
   的还是同一个端口。
@@ -330,7 +330,7 @@ XLA_PYTHON_CLIENT_MEM_FRACTION = fraction(gpu)
 | A100 80G | 81920 MiB | 0.100 |
 | A100 40G | 40960 MiB | 0.200 |
 
-**实测**（jx-4090-2、RTX 4090 24564 MiB、jaxlib 0.5.3、pi0 checkpoint、2026-07-28）：
+**实测**（RTX 4090 24564 MiB、jaxlib 0.5.3、pi0 checkpoint、2026-07-28）：
 
 | 配置 | 结果 |
 |------|------|
@@ -366,7 +366,7 @@ memory.total,memory.used,memory.free --format=csv,noheader,nounits`，几秒一�
 CI）→ 空列表，GPU 选择沿用 `RB_POLICY_GPU`；某卡容量解析不出来（MIG 等）→
 跳过并告警，MIG 不在支持范围。
 
-**实测量级参考**（jx-4090-2、jaxlib 0.5.3、GPU1 空卡、2026-07-28），供填数参考：
+**实测量级参考**（jaxlib 0.5.3、GPU1 空卡、2026-07-28），供填数参考：
 
 | 设置 | 池子理论值 | nvidia-smi 进程占用 | 池子外 |
 |------|-----------|--------------------|-------|
@@ -504,7 +504,7 @@ CI）→ 空列表，GPU 选择沿用 `RB_POLICY_GPU`；某卡容量解析不出
   - server：WS 客户端打全部命令，验证互斥规则、多实例 status 形状；训练服务器
     增删（加完立即可同步、扫不通不落盘、删除保留本地镜像、同步中拒绝删除、
     重启后读回改动后的列表）。
-- `scripts/tests/policy_manager/`（真实环境，人眼）：jx-4090-2 上
+- `scripts/tests/policy_manager/`（真实环境，人眼）：policy.example.org 上
   扫描→同步→部署→重启→删除全流程；显存与延迟实测（§7.4 的表格就是这么来的：
   各池子档位能否加载、稳态推理延迟、占满卡时的 BLAS 失败与退化）。
 

@@ -5,13 +5,12 @@
 
 ## 1. 安装 openpi
 
-按 openpi README 安装（我们用 fork [xucj98/openpi](https://github.com/xucj98/openpi)，
-含训练配置）。需要先装好 [uv](https://docs.astral.sh/uv/)：
+按含训练配置的 openpi 分支 README 安装。用 OPENPI_REPO_URL 和 BRIDGE_REPO_URL 指定仓库地址。需要先装好 [uv](https://docs.astral.sh/uv/)：
 
 ```bash
 ssh -A policy-server
 mkdir -p ~/Projects && cd ~/Projects
-git clone --recurse-submodules git@github.com:xucj98/openpi.git
+git clone --recurse-submodules "$OPENPI_REPO_URL" openpi
 cd openpi
 GIT_LFS_SKIP_SMUDGE=1 uv sync            # SKIP_SMUDGE：LeRobot 依赖需要
 GIT_LFS_SKIP_SMUDGE=1 uv pip install -e .
@@ -22,7 +21,7 @@ uv pip install pip        # openpi README 之外的额外一步：robot-bridge �
 
 ```bash
 cd ~/Projects
-git clone git@github.com:xucj98/robot-bridge.git
+git clone "$BRIDGE_REPO_URL" robot-bridge
 cd robot-bridge
 source ~/Projects/openpi/.venv/bin/activate
 pip install -e .

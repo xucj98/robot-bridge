@@ -21,9 +21,9 @@
 #
 # 用法（RB_* 建议长期配置在 ~/.robot_bridge_env.sh）:
 #
-#   RB_ROBOT_SSH=arm@192.168.31.206 \
-#   RB_ROBOT_URL=ws://192.168.31.206:9946 \
-#   RB_POLICY_URL=ws://192.168.31.51:8946 \
+#   RB_ROBOT_SSH=arm@192.0.2.11 \
+#   RB_ROBOT_URL=ws://192.0.2.11:9946 \
+#   RB_POLICY_URL=ws://192.0.2.12:8946 \
 #   bash scripts/launch/x1.sh
 #
 # 停止: tmux kill-session -t x1_e2e 只断开本机 pane；远端 server 活在

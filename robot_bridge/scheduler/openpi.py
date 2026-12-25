@@ -59,7 +59,7 @@ from typing import Any, Dict
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
-from robot_bridge.scheduler.base import SchedulerBase
+from robot_bridge.scheduler.base import PolicyParameters, SchedulerBase
 from robot_bridge.utils.keyboard import KeyboardListener
 
 logger = logging.getLogger(__name__)
@@ -103,29 +103,19 @@ def interpolate_actions(actions: np.ndarray, factor: int) -> np.ndarray:
     return result
 
 
-class OpenPiScheduler(SchedulerBase):
-    """Real-robot async scheduler for phase-augmented sm2sm checkpoints.
+class OpenPiRow(PolicyParameters):
+    """One independent history, phase and action interpolation context."""
 
-    Config params:
-        latency_step: pipeline latency in policy steps (0 = sync
-            behaviour); adjustable at runtime via [ / ].
-        move_steps: predicted steps executed per inference.
-        control_hz: robot control frequency (Hz) for interpolation.
-        initial_phase: phase fed before the first prediction.
-        prompt: initial prompt (default: first training prompt from
-            metadata; "" for promptless checkpoints).
-        image_format: optional image encoding/resize dict.
-        debug_iterations: stop after N iterations (0 = run forever).
+    def __init__(self, metadata, **params):
+        self._policy_meta = metadata
+        self._cli_overrides = frozenset()
+        self._single_step = False
+        self._homing_requested = False
+        self._configure(**params)
+        self.init_state()
 
-    Training-time parameters (state_history_size, state_future_size,
-    state_step, policy_hz, phase layout) come from policy metadata;
-    the state-related ones can be overridden via config.
-    """
-
-    def __init__(
+    def _configure(
         self,
-        policy_url: str,
-        robot_url: str,
         latency_step: int = 4,
         move_steps: int = 15,
         control_hz: float = 100.0,
@@ -136,9 +126,6 @@ class OpenPiScheduler(SchedulerBase):
         state_step: int = None,
         policy_hz: float = None,
         image_format: dict = None,
-        debug_iterations: int = 0,
-        control_port: int = None,
-        cli_overrides=(),
     ):
         if latency_step < 0:
             raise ValueError(f"Invalid latency_step: {latency_step}")
@@ -153,23 +140,6 @@ class OpenPiScheduler(SchedulerBase):
         self._state_step = state_step
         self._policy_hz = policy_hz
         self._image_format = image_format
-
-        # Interactive state.  Interactive deployments always start
-        # paused (single-step mode): nothing executes until the
-        # operator releases the first step or turns single-step off.
-        # debug_iterations > 0 means an unattended batch run (smoke
-        # tests, CI) — no operator, so no pause.
-        self._single_step = debug_iterations == 0
-        self._step_event = threading.Event()
-        self._homing_requested = False
-
-        super().__init__(
-            policy_url=policy_url,
-            robot_url=robot_url,
-            debug_iterations=debug_iterations,
-            control_port=control_port,
-            cli_overrides=cli_overrides,
-        )
 
     def init_state(self):
         self._state_history_size = self.resolve_param("state_history_size", self._state_history_size)
@@ -293,160 +263,6 @@ class OpenPiScheduler(SchedulerBase):
             return (0, self._slave_dim)
         raise ValueError(f"Unrecognized policy mode {mode!r}")
 
-    # ------------------------------------------------------------------
-    # Keyboard interaction
-    # ------------------------------------------------------------------
-    def setup_keyboard_handlers(self, kl: KeyboardListener):
-        if self._has_phase or self._prompts:
-            for digit in range(10):
-                kl.register(str(digit), lambda d=digit: self._on_digit(d))
-        if self._has_phase:
-            kl.register("l", self._toggle_phase_lock)
-        if self._has_phase and self._prompts:
-            kl.register("p", self._toggle_digit_mode)
-        kl.register("[", lambda: self._adjust_latency(-1))
-        kl.register("]", lambda: self._adjust_latency(+1))
-        kl.register("s", self._on_key_s)
-        kl.register("enter", self._step_event.set)
-        kl.register("r", self._toggle_recording)
-        kl.register("h", self._homing)
-        digit_help = ""
-        if self._has_phase and self._prompts:
-            digit_help = "0-9=%s  p=switch-digit-mode  l=phase-lock  " % self._digit_mode
-        elif self._has_phase:
-            digit_help = "0-9=phase  l=phase-lock  "
-        elif self._prompts:
-            digit_help = "0-9=prompt  "
-        logger.info(
-            "Keyboard: %s[/]=latency  s=single-step  Enter=next  r=record  h=homing",
-            digit_help,
-        )
-
-    def _on_digit(self, digit: int):
-        if self._digit_mode == "prompt":
-            self._set_prompt(digit)
-        else:
-            self._set_phase(digit)
-
-    def _toggle_digit_mode(self):
-        self._digit_mode = "prompt" if self._digit_mode == "phase" else "phase"
-        logger.info("Digit keys (0-9) now set the %s", self._digit_mode)
-        if self._digit_mode == "prompt":
-            for i, prompt in enumerate(self._prompts):
-                marker = "*" if prompt == self._prompt else " "
-                logger.info("Prompt %d%s %s", i, marker, prompt)
-
-    def _set_prompt(self, index: int):
-        if index >= len(self._prompts):
-            logger.warning(
-                "No prompt %d (checkpoint has %d prompts)", index, len(self._prompts)
-            )
-            return
-        if self._prompts[index] == self._prompt:
-            return
-        self._prompt = self._prompts[index]
-        self._context_epoch += 1
-        logger.info("Prompt → %d: %s", index, self._prompt)
-        # Same staleness rule as a phase change: a chunk inferred with
-        # the old prompt is dropped; release the single-step gate.
-        self._step_event.set()
-
-    def _set_phase(self, phase: int):
-        self._phase = float(phase)
-        self._context_epoch += 1
-        label = self._phase_labels.get(str(phase), "")
-        logger.info("Manual phase → %d %s", phase, f"({label})" if label else "")
-        # A chunk inferred from the pre-override context is now stale;
-        # release the single-step gate so it gets dropped and the next
-        # inference picks up the new phase immediately.
-        self._step_event.set()
-
-    def _toggle_phase_lock(self):
-        self._phase_locked = not self._phase_locked
-        logger.info(
-            "Phase lock %s (phase=%.2f)",
-            "ON" if self._phase_locked else "OFF", self._phase,
-        )
-
-    def _adjust_latency(self, delta: int):
-        max_latency = max(0, self._action_horizon - self._move_steps)
-        new = min(max(self._latency_step + delta, 0), max_latency)
-        if new != self._latency_step:
-            self._latency_step = new
-            logger.info("latency_step → %d (takes effect next iteration)", new)
-        else:
-            logger.info("latency_step unchanged (%d, bounds [0, %d])", new, max_latency)
-
-    def _adjust_move_steps(self, delta: int):
-        """Change how many predicted steps execute per inference.
-
-        Shares the horizon with latency_step (latency + move ≤
-        action_horizon, mirroring ``_adjust_latency``).  Larger chunks
-        ride out network jitter better but run open-loop longer.
-        """
-        max_move = max(1, self._action_horizon - self._latency_step)
-        new = min(max(self._move_steps + delta, 1), max_move)
-        if new != self._move_steps:
-            self._move_steps = new
-            logger.info("move_steps → %d (takes effect next iteration)", new)
-        else:
-            logger.info("move_steps unchanged (%d, bounds [1, %d])", new, max_move)
-
-    def _on_key_s(self):
-        self._single_step = not self._single_step
-        if self._single_step:
-            logger.info("Single-step ON — press Enter to execute each step")
-        else:
-            logger.info("Single-step OFF — continuous execution")
-            self._step_event.set()
-
-    def _homing(self):
-        """Request homing = task reset (keyboard/UI thread).
-
-        Only sets flags: the actual robot call and pipeline reset run
-        in the scheduler thread at the next iteration start
-        (:meth:`_do_homing`), so no in-flight state is mutated
-        concurrently.  Forces pause first; a chunk waiting at the
-        single-step gate is released and dropped.
-        """
-        self._single_step = True
-        self._homing_requested = True
-        logger.info("Homing requested — pausing; runs at next iteration start")
-        self._step_event.set()
-
-    def _do_homing(self):
-        """Execute homing and reset the task (scheduler thread).
-
-        Homing is a task reset: the phase restarts from initial_phase,
-        the lock is cleared, the next iteration is a fresh autonomous
-        start (auto_starting), and the scheduler stays paused until
-        the operator releases the first step of the new task.
-        """
-        self._call_homing()
-        # Task reset: phase back to initial, lock cleared, next
-        # iteration is a fresh autonomous start.  Prompt and latency
-        # are kept.
-        self._phase = float(self._initial_phase)
-        self._phase_locked = False
-        self._context_epoch += 1
-        self._auto_starting = True
-        self._last_logged_phase = None
-        self._homing_requested = False
-        logger.info("Task reset — paused; press Enter / UI 下一步 to start")
-
-    def _call_homing(self):
-        """The homing robot call itself.  The takeover subclass
-        overrides this to home the master arm as well."""
-        logger.info("Homing: moving robot to home pose...")
-        try:
-            resp = self._robot_client.call({"cmd": "homing"})
-            if resp.get("status") == "ok":
-                logger.info("Homing complete")
-            else:
-                logger.error("Homing failed: %s", resp)
-        except Exception as e:
-            logger.error("Homing error: %s", e)
-
     def _chunk_invalidated(self) -> bool:
         """True when the chunk being computed must be dropped instead
         of executed: a pending homing, or a context change (manual
@@ -457,51 +273,6 @@ class OpenPiScheduler(SchedulerBase):
             return True
         return self._context_epoch != self._iter_context_epoch
 
-    # ------------------------------------------------------------------
-    # Control plane (same methods as the keyboard shortcuts)
-    # ------------------------------------------------------------------
-    def get_status(self) -> Dict[str, Any]:
-        status = super().get_status()
-        status.update({
-            "latency_step": self._latency_step,
-            "move_steps": self._move_steps,
-            "auto_starting": self._auto_starting,
-            "single_step": self._single_step,
-            "prompt": self._prompt,
-            "prompts": self._prompts,
-            "has_phase": self._has_phase,
-            "phase": int(round(self._phase)) if self._has_phase else None,
-            "phase_locked": self._phase_locked,
-            "phase_labels": self._phase_labels,
-            "digit_mode": self._digit_mode,
-            "homing_pending": self._homing_requested,
-        })
-        return status
-
-    def control_actions(self) -> Dict[str, Any]:
-        actions = super().control_actions()
-        actions.update({
-            "adjust_latency": lambda args: self._adjust_latency(int(args["delta"])),
-            "adjust_move_steps": lambda args: self._adjust_move_steps(int(args["delta"])),
-            "toggle_single_step": lambda args: self._on_key_s(),
-            "step": lambda args: self._step_event.set(),
-            "homing": lambda args: self._homing(),
-        })
-        if self._has_phase:
-            actions["set_phase"] = lambda args: self._set_phase(int(args["phase"]))
-            actions["toggle_phase_lock"] = lambda args: self._toggle_phase_lock()
-        if self._prompts:
-            actions["set_prompt"] = lambda args: self._set_prompt(int(args["index"]))
-        if self._has_phase or self._prompts:
-            # Same digit-key state machine as the terminal (`p` toggle).
-            actions["press_digit"] = lambda args: self._on_digit(int(args["digit"]))
-        if self._has_phase and self._prompts:
-            actions["toggle_digit_mode"] = lambda args: self._toggle_digit_mode()
-        return actions
-
-    # ------------------------------------------------------------------
-    # Build requests (subclass interface)
-    # ------------------------------------------------------------------
     def build_obs_request(self) -> Dict[str, Any]:
         # Pending homing runs here — the iteration start, in the
         # scheduler thread, before any new observation is taken.
@@ -758,3 +529,257 @@ class OpenPiScheduler(SchedulerBase):
         self._auto_starting = False
 
         return {"cmd": "execute", "actions": {"arms": exec_actions}, "blocking": False}
+
+
+class OpenPiScheduler(OpenPiRow, SchedulerBase):
+    """Real-robot async scheduler for phase-augmented sm2sm checkpoints.
+
+    Config params:
+        latency_step: pipeline latency in policy steps (0 = sync
+            behaviour); adjustable at runtime via [ / ].
+        move_steps: predicted steps executed per inference.
+        control_hz: robot control frequency (Hz) for interpolation.
+        initial_phase: phase fed before the first prediction.
+        prompt: initial prompt (default: first training prompt from
+            metadata; "" for promptless checkpoints).
+        image_format: optional image encoding/resize dict.
+        debug_iterations: stop after N iterations (0 = run forever).
+
+    Training-time parameters (state_history_size, state_future_size,
+    state_step, policy_hz, phase layout) come from policy metadata;
+    the state-related ones can be overridden via config.
+    """
+
+    def __init__(
+        self,
+        policy_url: str,
+        robot_url: str,
+        latency_step: int = 4,
+        move_steps: int = 15,
+        control_hz: float = 100.0,
+        initial_phase: float = 0.0,
+        prompt: str = None,
+        state_history_size: int = None,
+        state_future_size: int = None,
+        state_step: int = None,
+        policy_hz: float = None,
+        image_format: dict = None,
+        debug_iterations: int = 0,
+        control_port: int = None,
+        cli_overrides=(),
+    ):
+        self._configure(latency_step, move_steps, control_hz, initial_phase, prompt, state_history_size,
+                        state_future_size, state_step, policy_hz, image_format)
+        # Interactive state.  Interactive deployments always start
+        # paused (single-step mode): nothing executes until the
+        # operator releases the first step or turns single-step off.
+        # debug_iterations > 0 means an unattended batch run (smoke
+        # tests, CI) — no operator, so no pause.
+        self._single_step = debug_iterations == 0
+        self._step_event = threading.Event()
+        self._homing_requested = False
+
+        SchedulerBase.__init__(
+            self,
+            policy_url=policy_url,
+            robot_url=robot_url,
+            debug_iterations=debug_iterations,
+            control_port=control_port,
+            cli_overrides=cli_overrides,
+        )
+
+    # ------------------------------------------------------------------
+    # Keyboard interaction
+    # ------------------------------------------------------------------
+    def setup_keyboard_handlers(self, kl: KeyboardListener):
+        if self._has_phase or self._prompts:
+            for digit in range(10):
+                kl.register(str(digit), lambda d=digit: self._on_digit(d))
+        if self._has_phase:
+            kl.register("l", self._toggle_phase_lock)
+        if self._has_phase and self._prompts:
+            kl.register("p", self._toggle_digit_mode)
+        kl.register("[", lambda: self._adjust_latency(-1))
+        kl.register("]", lambda: self._adjust_latency(+1))
+        kl.register("s", self._on_key_s)
+        kl.register("enter", self._step_event.set)
+        kl.register("r", self._toggle_recording)
+        kl.register("h", self._homing)
+        digit_help = ""
+        if self._has_phase and self._prompts:
+            digit_help = "0-9=%s  p=switch-digit-mode  l=phase-lock  " % self._digit_mode
+        elif self._has_phase:
+            digit_help = "0-9=phase  l=phase-lock  "
+        elif self._prompts:
+            digit_help = "0-9=prompt  "
+        logger.info(
+            "Keyboard: %s[/]=latency  s=single-step  Enter=next  r=record  h=homing",
+            digit_help,
+        )
+
+    def _on_digit(self, digit: int):
+        if self._digit_mode == "prompt":
+            self._set_prompt(digit)
+        else:
+            self._set_phase(digit)
+
+    def _toggle_digit_mode(self):
+        self._digit_mode = "prompt" if self._digit_mode == "phase" else "phase"
+        logger.info("Digit keys (0-9) now set the %s", self._digit_mode)
+        if self._digit_mode == "prompt":
+            for i, prompt in enumerate(self._prompts):
+                marker = "*" if prompt == self._prompt else " "
+                logger.info("Prompt %d%s %s", i, marker, prompt)
+
+    def _set_prompt(self, index: int):
+        if index >= len(self._prompts):
+            logger.warning(
+                "No prompt %d (checkpoint has %d prompts)", index, len(self._prompts)
+            )
+            return
+        if self._prompts[index] == self._prompt:
+            return
+        self._prompt = self._prompts[index]
+        self._context_epoch += 1
+        logger.info("Prompt → %d: %s", index, self._prompt)
+        # Same staleness rule as a phase change: a chunk inferred with
+        # the old prompt is dropped; release the single-step gate.
+        self._step_event.set()
+
+    def _set_phase(self, phase: int):
+        self._phase = float(phase)
+        self._context_epoch += 1
+        label = self._phase_labels.get(str(phase), "")
+        logger.info("Manual phase → %d %s", phase, f"({label})" if label else "")
+        # A chunk inferred from the pre-override context is now stale;
+        # release the single-step gate so it gets dropped and the next
+        # inference picks up the new phase immediately.
+        self._step_event.set()
+
+    def _toggle_phase_lock(self):
+        self._phase_locked = not self._phase_locked
+        logger.info(
+            "Phase lock %s (phase=%.2f)",
+            "ON" if self._phase_locked else "OFF", self._phase,
+        )
+
+    def _adjust_latency(self, delta: int):
+        max_latency = max(0, self._action_horizon - self._move_steps)
+        new = min(max(self._latency_step + delta, 0), max_latency)
+        if new != self._latency_step:
+            self._latency_step = new
+            logger.info("latency_step → %d (takes effect next iteration)", new)
+        else:
+            logger.info("latency_step unchanged (%d, bounds [0, %d])", new, max_latency)
+
+    def _adjust_move_steps(self, delta: int):
+        """Change how many predicted steps execute per inference.
+
+        Shares the horizon with latency_step (latency + move ≤
+        action_horizon, mirroring ``_adjust_latency``).  Larger chunks
+        ride out network jitter better but run open-loop longer.
+        """
+        max_move = max(1, self._action_horizon - self._latency_step)
+        new = min(max(self._move_steps + delta, 1), max_move)
+        if new != self._move_steps:
+            self._move_steps = new
+            logger.info("move_steps → %d (takes effect next iteration)", new)
+        else:
+            logger.info("move_steps unchanged (%d, bounds [1, %d])", new, max_move)
+
+    def _on_key_s(self):
+        self._single_step = not self._single_step
+        if self._single_step:
+            logger.info("Single-step ON — press Enter to execute each step")
+        else:
+            logger.info("Single-step OFF — continuous execution")
+            self._step_event.set()
+
+    def _homing(self):
+        """Request homing = task reset (keyboard/UI thread).
+
+        Only sets flags: the actual robot call and pipeline reset run
+        in the scheduler thread at the next iteration start
+        (:meth:`_do_homing`), so no in-flight state is mutated
+        concurrently.  Forces pause first; a chunk waiting at the
+        single-step gate is released and dropped.
+        """
+        self._single_step = True
+        self._homing_requested = True
+        logger.info("Homing requested — pausing; runs at next iteration start")
+        self._step_event.set()
+
+    def _do_homing(self):
+        """Execute homing and reset the task (scheduler thread).
+
+        Homing is a task reset: the phase restarts from initial_phase,
+        the lock is cleared, the next iteration is a fresh autonomous
+        start (auto_starting), and the scheduler stays paused until
+        the operator releases the first step of the new task.
+        """
+        self._call_homing()
+        # Task reset: phase back to initial, lock cleared, next
+        # iteration is a fresh autonomous start.  Prompt and latency
+        # are kept.
+        self._phase = float(self._initial_phase)
+        self._phase_locked = False
+        self._context_epoch += 1
+        self._auto_starting = True
+        self._last_logged_phase = None
+        self._homing_requested = False
+        logger.info("Task reset — paused; press Enter / UI 下一步 to start")
+
+    def _call_homing(self):
+        """The homing robot call itself.  The takeover subclass
+        overrides this to home the master arm as well."""
+        logger.info("Homing: moving robot to home pose...")
+        try:
+            resp = self._robot_client.call({"cmd": "homing"})
+            if resp.get("status") == "ok":
+                logger.info("Homing complete")
+            else:
+                logger.error("Homing failed: %s", resp)
+        except Exception as e:
+            logger.error("Homing error: %s", e)
+
+    # ------------------------------------------------------------------
+    # Control plane (same methods as the keyboard shortcuts)
+    # ------------------------------------------------------------------
+    def get_status(self) -> Dict[str, Any]:
+        status = super().get_status()
+        status.update({
+            "latency_step": self._latency_step,
+            "move_steps": self._move_steps,
+            "auto_starting": self._auto_starting,
+            "single_step": self._single_step,
+            "prompt": self._prompt,
+            "prompts": self._prompts,
+            "has_phase": self._has_phase,
+            "phase": int(round(self._phase)) if self._has_phase else None,
+            "phase_locked": self._phase_locked,
+            "phase_labels": self._phase_labels,
+            "digit_mode": self._digit_mode,
+            "homing_pending": self._homing_requested,
+        })
+        return status
+
+    def control_actions(self) -> Dict[str, Any]:
+        actions = super().control_actions()
+        actions.update({
+            "adjust_latency": lambda args: self._adjust_latency(int(args["delta"])),
+            "adjust_move_steps": lambda args: self._adjust_move_steps(int(args["delta"])),
+            "toggle_single_step": lambda args: self._on_key_s(),
+            "step": lambda args: self._step_event.set(),
+            "homing": lambda args: self._homing(),
+        })
+        if self._has_phase:
+            actions["set_phase"] = lambda args: self._set_phase(int(args["phase"]))
+            actions["toggle_phase_lock"] = lambda args: self._toggle_phase_lock()
+        if self._prompts:
+            actions["set_prompt"] = lambda args: self._set_prompt(int(args["index"]))
+        if self._has_phase or self._prompts:
+            # Same digit-key state machine as the terminal (`p` toggle).
+            actions["press_digit"] = lambda args: self._on_digit(int(args["digit"]))
+        if self._has_phase and self._prompts:
+            actions["toggle_digit_mode"] = lambda args: self._toggle_digit_mode()
+        return actions

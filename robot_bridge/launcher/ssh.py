@@ -151,7 +151,7 @@ def resolve_host(target: str) -> str:
     """目标实际连的主机名/IP —— 交给 ssh 自己算（``ssh -G``）。
 
     现场的机器上 ``RB_ROBOT_SSH`` 往往是 ``~/.ssh/config`` 里的别名
-    （``jx-x1pro-369``），而 ``RB_ROBOT_URL`` 需要一个能被 socket 解析的地址。
+    （``x1pro-example``），而 ``RB_ROBOT_URL`` 需要一个能被 socket 解析的地址。
     别名不是 DNS 名，所以只能问 ssh：它读的就是那份 config。
     解析不出来时退回目标里的 host 部分。
     """

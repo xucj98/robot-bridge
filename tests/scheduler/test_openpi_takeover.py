@@ -424,7 +424,7 @@ def test_person_episode_naming(stack):
     assert scheduler.get_status()["person"] == "张三-zs-01"
 
     # model name = last two checkpoint-dir components (<run>/<step>)
-    scheduler._policy_meta["policy_dir"] = "/ckpts/jx-4090-2/pour_tea/run_v3/29000"
+    scheduler._policy_meta["policy_dir"] = "/ckpts/policy.example.org/pour_tea/run_v3/29000"
     assert scheduler.get_status()["model_name"] == "run_v3-29000"
 
     sent = []

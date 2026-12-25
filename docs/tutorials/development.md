@@ -54,7 +54,7 @@ bash scripts/utils/push_code.sh -n auto       # dry-run 预览
 | `RB_PY` | 所有 | python 解释器——**每台机器只有这一个**，robot/master 机 = sdk_robot venv，policy 机 = openpi venv。不按角色发明 RB_XXX_PY |
 | `RB_ROBOT_PORT` | robot / master | 本机 robot server 端口（从臂 9946，主臂 9948；master 也是 robot，共用这个变量）。UDP 监听 = TCP+1 |
 | `RB_X1PRO_SDK_URL` / `RB_X1PRO_MASTER_SDK_URL` | robot / master | x2robot SDK 地址（注入 config 的 `params.sdk_url`） |
-| `RB_X1_CONTAINER` / `RB_X1_REPO` | robot（X1） | X1 的 docker 容器名（默认 `turtle2_release`）/ 仓库在容器内的路径（默认 `/home/arm/diversity/robot-bridge`），见 [x1.md](x1.md) |
+| `RB_X1_CONTAINER` / `RB_X1_REPO` | robot（X1） | X1 的 docker 容器名（默认 `turtle2_release`）/ 仓库在容器内的路径（默认 `~/diversity/robot-bridge`），见 [x1.md](x1.md) |
 | `RB_POLICY_PORT` | policy | policy server 端口（部署约定 8946）；多实例时是**端口基准**，后续实例用 8947、8948… |
 | `RB_OPENPI_POLICY_DIR` | policy | checkpoint 目录（注入 `params.policy_dir`）。手工路径用；经 policy manager 部署时不需要 |
 | `RB_OPENPI_POLICY_CONFIG` | policy | 仅老 checkpoint（无 metadata/）需要 |

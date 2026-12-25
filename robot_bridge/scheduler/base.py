@@ -68,8 +68,6 @@ import time
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-import numpy as np
-
 from robot_bridge.transport import WebSocketClient
 from robot_bridge.utils.keyboard import KeyboardListener
 
@@ -85,69 +83,8 @@ def _sanitize_name_part(text: str) -> str:
     return _NAME_UNSAFE.sub("-", text.strip()).strip("-")
 
 
-class SchedulerBase:
-    """Abstract synchronous scheduler.
-
-    Args:
-        policy_url: WebSocket URL of the policy server.
-        robot_url: WebSocket URL of the robot server.
-        debug_iterations: Number of iterations before stopping (0 = run forever).
-        control_port: Control UI / API port (None = disabled).
-        cli_overrides: Param names given via ``--overrides params.*`` on
-            the command line; see ``resolve_param``.
-    """
-
-    def __init__(
-        self,
-        policy_url: str,
-        robot_url: str,
-        debug_iterations: int = 0,
-        control_port: int = None,
-        cli_overrides=(),
-    ):
-        self._debug_iterations = debug_iterations
-        self._control_port = control_port
-        # Param names that came from --overrides on the command line —
-        # the operator's explicit one-off intent, see resolve_param.
-        self._cli_overrides = frozenset(cli_overrides or ())
-        self._control_server = None
-        self._iteration = 0
-        # Data collector name, stamped into recording episode names
-        # (set from the control UI; empty = default episode naming).
-        self._person = ""
-
-        self._policy_client = WebSocketClient(url=policy_url)
-        self._robot_client = WebSocketClient(url=robot_url)
-
-        self._keyboard: KeyboardListener | None = None
-
-        logger.info(
-            "Connected to policy_server (%s) and robot_server (%s)",
-            policy_url, robot_url,
-        )
-
-        self._policy_meta = self._fetch_policy_metadata()
-
-        self.init_state()
-
-    def _fetch_policy_metadata(self) -> Dict[str, Any]:
-        """Query the policy server for training-time metadata.
-
-        Returns ``{}`` if the policy server has no metadata (e.g. mock
-        backend or an older server without get_metadata support).
-        """
-        try:
-            resp = self._policy_client.call({"cmd": "get_metadata"})
-        except Exception as e:
-            logger.warning("get_metadata failed: %s", e)
-            return {}
-        if resp.get("status") != "ok":
-            logger.warning("get_metadata not supported by policy server: %s", resp)
-            return {}
-        meta = resp.get("metadata") or {}
-        if meta:
-            logger.info("Policy metadata: %s", meta)
-        return meta
+class PolicyParameters:
+    """Resolve model parameters for a scheduler or one row of a batch."""
 
     def resolve_param(self, name: str, config_value):
         """Resolve a model-structure parameter: CLI override > metadata > yaml.
@@ -217,6 +154,72 @@ class SchedulerBase:
             )
         fmt["size"] = sizes
         return fmt
+
+
+class SchedulerBase(PolicyParameters):
+    """Abstract synchronous scheduler.
+
+    Args:
+        policy_url: WebSocket URL of the policy server.
+        robot_url: WebSocket URL of the robot server.
+        debug_iterations: Number of iterations before stopping (0 = run forever).
+        control_port: Control UI / API port (None = disabled).
+        cli_overrides: Param names given via ``--overrides params.*`` on
+            the command line; see ``resolve_param``.
+    """
+
+    def __init__(
+        self,
+        policy_url: str,
+        robot_url: str,
+        debug_iterations: int = 0,
+        control_port: int = None,
+        cli_overrides=(),
+        rpc_timeout: float = 30.,
+    ):
+        self._debug_iterations = debug_iterations
+        self._control_port = control_port
+        # Param names that came from --overrides on the command line —
+        # the operator's explicit one-off intent, see resolve_param.
+        self._cli_overrides = frozenset(cli_overrides or ())
+        self._control_server = None
+        self._iteration = 0
+        # Data collector name, stamped into recording episode names
+        # (set from the control UI; empty = default episode naming).
+        self._person = ""
+
+        self._policy_client = WebSocketClient(url=policy_url, timeout=rpc_timeout)
+        self._robot_client = WebSocketClient(url=robot_url, timeout=rpc_timeout)
+
+        self._keyboard: KeyboardListener | None = None
+
+        logger.info(
+            "Connected to policy_server (%s) and robot_server (%s)",
+            policy_url, robot_url,
+        )
+
+        self._policy_meta = self._fetch_policy_metadata()
+
+        self.init_state()
+
+    def _fetch_policy_metadata(self) -> Dict[str, Any]:
+        """Query the policy server for training-time metadata.
+
+        Returns ``{}`` if the policy server has no metadata (e.g. mock
+        backend or an older server without get_metadata support).
+        """
+        try:
+            resp = self._policy_client.call({"cmd": "get_metadata"})
+        except Exception as e:
+            logger.warning("get_metadata failed: %s", e)
+            return {}
+        if resp.get("status") != "ok":
+            logger.warning("get_metadata not supported by policy server: %s", resp)
+            return {}
+        meta = resp.get("metadata") or {}
+        if meta:
+            logger.info("Policy metadata: %s", meta)
+        return meta
 
     # ------------------------------------------------------------------
     # Subclass interface
