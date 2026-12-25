@@ -110,8 +110,12 @@ logs/robot_server-stream_worker/…            # worker 子进程各自一份
 单元/集成测试（本地，不需要机器人和 GPU）：
 
 ```bash
+uv venv --python 3.12
+uv pip install -e . pytest
 .venv/bin/python -m pytest tests/ -q
 ```
+
+这三条命令会在 robot-bridge 自己的虚拟环境中安装测试依赖，不需要机器人 SDK 或 openpi。
 
 端到端脚本按依赖分级（都在 tmux 里拉起整套服务，Ctrl-C 各 pane 停止）：
 
