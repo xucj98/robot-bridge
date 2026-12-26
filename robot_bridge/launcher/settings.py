@@ -212,7 +212,7 @@ def validate_robot_ssh(target: str) -> str:
     target = (target or "").strip()
     if not _SSH_TARGET_RE.match(target):
         raise SettingsError(
-            f"从臂机地址格式不对：{target!r}，要写成 用户名@IP，如 xr@172.16.12.118")
+            f"从臂机地址格式不对：{target!r}，要写成 用户名@IP，如 xr@198.51.100.118")
     return target
 
 
@@ -221,13 +221,13 @@ def validate_policy_url(url: str) -> str:
     parsed = urlparse(url)
     if parsed.scheme != "ws" or not parsed.hostname or not parsed.port:
         raise SettingsError(
-            f"推理服务地址格式不对：{url!r}，要写成 ws://IP:端口，如 ws://172.16.12.22:8946")
+            f"推理服务地址格式不对：{url!r}，要写成 ws://IP:端口，如 ws://198.51.100.22:8946")
     return f"ws://{parsed.hostname}:{parsed.port}"
 
 
 def robot_url_from_ssh(target: str, resolver: Optional[Callable[[str], str]] = None
                        ) -> str:
-    """``xr@172.16.12.118`` / ``jx-x1pro-369`` → ``ws://172.16.12.118:9946``。"""
+    """``xr@198.51.100.118`` / ``x1pro-example`` → ``ws://198.51.100.118:9946``。"""
     target = validate_robot_ssh(target)
     host = (resolver or _default_resolver)(target)
     if not host or not _HOST_RE.match(host):

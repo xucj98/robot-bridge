@@ -1,6 +1,6 @@
 # Robot Server 接口文档
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+> 与代码同步维护的 as-built 文档；批量接口与命令派发核对于 2026-12-25。
 
 ## 概述
 
@@ -16,7 +16,7 @@ Robot Server 运行在机器人设备上，提供观测采集和动作执行服�
 
 **命令分发约定**：命令 `xxx` 由 controller 的 `handle_xxx(request)` 方法服务，
 `handle_` 前缀就是全部的远程命令面——没有前缀的方法是进程内 API，永远不可远程
-调用。基类为所有命令提供了包装（含 ndarray 编解码等 marshalling），controller
+调用。基类为通用命令提供了包装（含 ndarray 编解码等 marshalling），controller
 通常只实现普通方法。controller 未实现的可选能力（如 mock 不支持录制）返回
 `{"status": "error", ...}`。唯一的 server 级命令是 `get_log`。
 
@@ -296,6 +296,43 @@ SIGINT，使其优雅退出并写出 `metadata.yaml`。返回 episode 目录和�
 
 ## Controller 实例
 
+### Table-1000 批量仿真
+
+`controller: table1000` 将场景参数传给 `table_1000.policy_env.open`。
+机器人服务在 Kit 主线程中依次处理请求。单环境也使用批量命令，行号为 0。
+先发送 `{"cmd": "configure", "control_hz": 100}`，再调用 `reset_episode`。
+下表省略公共请求字段 `cmd` 和成功响应字段 `status: "ok"`。
+
+| 命令 | 请求字段 | 成功响应及作用 |
+| --- | --- | --- |
+| `reset_episode` | 无 | `entries` 按行列出 `row, seed, attempt, instruction`，空列表表示没有下一批。`timing` 为累计耗时（秒）。 |
+| `get_obs_batch` | `rows, requests` | `rows, observations, time_s`。按请求顺序返回仍由策略控制的行和观测，略过已结束行及专家行。 |
+| `execute_batch` | `rows, arms`，可选 `failed_rows` | `active, time_s`。执行推理期间剩余的旧指令，按控制频率排入新目标，返回仍在运行的全部行号。 |
+| `episode_result` | `rows` | `results, time_s, boundary, ready`。结果与请求行号一一对应，查询不推进时间。`boundary` 表示当前在专家控制边界，`ready` 表示队列为空。 |
+| `advance` | `rows` | 返回与 `episode_result` 相同的字段。让队列推进至下一个专家控制边界、队列耗尽或全部结束。仅专家行活跃时可在空队列下推进。 |
+| `expert_takeover` | `rows, step` | 在专家控制边界启动指定行的第 `step` 步（从 1 起）。 |
+| `release` | `rows` | 交还已完成专家步骤的行，重设这些行的观测历史起点。 |
+
+行号从 0 起，仅在本次 `reset_episode` 到下次重置之间有效。跨批次跟踪使用
+`seed` 和 `attempt`。`time_s` 是本批共享的仿真秒数，物理步长为 4 ms，专家每 40 ms 调度一次。
+
+`requests` 按行列出 `get_obs` 风格的查询。每行提供 `slave_state_ts`、`image_ts: [0.0]`，
+可选 `master_state_ts`。整批共用首项的 `image_format` 和 `wait_condition`。
+若指定 `action_queue_remaining`，先执行旧队列至目标余量再采样。每项观测含
+`slave_state`、按需返回的 `master_state` 和 `images`。状态形状为 `[采样点数, 14]`。
+每路相机返回一帧，编码方式与 `get_obs` 一致。
+
+`arms` 形状为 `[len(rows), 控制帧数, 14]`，按请求行号排列。状态和目标均按左臂、右臂
+顺序排列。每臂依次为相对该臂编码器零位的连杆位置 xyz（米）、外旋 xyz（弧度）、
+SDK 夹爪读数。调度器在插值前将非有限预测的行号放入 `failed_rows`，从 `rows` 和
+`arms` 中去掉对应项。整批失败时两者均为空列表。服务对收到的非有限目标也按行报错。
+失败行在 `results` 中保留 `status: "error"` 和 `error` 原因，其余行继续。
+
+启用接管时，调度器在 `boundary` 检查 `results` 中的 `status, step, since_s, expert`。
+对需要接管的行发送 `expert_takeover`，通过 `advance` 推进并查询。专家结束且队列为空时，
+向仍在运行的已接管行发送 `release`，重建这些行的策略上下文，再取一次新观测。
+每行终态为 `success`、`timeout` 或 `error`，即使其他行继续运行也保留结束时刻和物理步数。
+
 ### X1 Pro
 
 连接 X1 Pro 双臂机器人，通过 x2robot SDK 流式接口采集传感器数据，在 `control_hz` 下执行动作。
@@ -305,13 +342,13 @@ SIGINT，使其优雅退出并写出 `metadata.yaml`。返回 episode 目录和�
 ```yaml
 controller: x1pro
 params:
-  sdk_url: x2://192.168.31.174:50051
+  sdk_url: x2://x1pro.example.org:50051
   control_hz: 100.0
-  # recorder: {output_dir: /home/xr/bagfiles/bags}  # 可选，录制根目录
+  # recorder: {output_dir: /mnt/recordings}  # 可选，录制根目录
 ```
 
-`params.recorder.output_dir` 可选，指定 `start_recording` 的默认根目录
-（默认 `/home/xr/bagfiles/bags`，为 recorder 容器内路径）。
+`params.recorder.output_dir` 可选。请填写 recorder 容器内持久化挂载目录的绝对路径，
+例如 `/mnt/recordings`。容器命令会保留字面值 `~`，不会展开成家目录。
 
 **`get_obs` 请求示例**：
 

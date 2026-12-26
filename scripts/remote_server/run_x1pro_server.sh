@@ -10,7 +10,7 @@
 #   RB_X1PRO_SDK_URL    — SDK URL (injected into params.sdk_url)
 #
 # Env vars (locally, for SSH):
-#   RB_ROBOT_SSH  — SSH target (required, e.g. xr@192.168.31.174)
+#   RB_ROBOT_SSH  — SSH target (required, e.g. xr@192.0.2.10)
 #   RB_SSH_OPTS   — extra ssh options, space separated (the launcher
 #                   passes -i/IdentitiesOnly so its own key is used)
 #   RB_TMUX_DETACHED — see _tmux_run.sh (launcher uses it; unset = as before)
@@ -20,7 +20,7 @@
 
 set -uo pipefail
 
-: "${RB_ROBOT_SSH:?RB_ROBOT_SSH is required (e.g. xr@192.168.31.174)}"
+: "${RB_ROBOT_SSH:?RB_ROBOT_SSH is required (e.g. xr@192.0.2.10)}"
 
 # Only ask for a tty when we have one: the launcher is a daemon, and the
 # tmux session brings its own pty.

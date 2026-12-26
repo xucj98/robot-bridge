@@ -161,10 +161,10 @@ def test_resolve_host(tmp_path, monkeypatch):
     bin_dir.mkdir(exist_ok=True)
     script = bin_dir / "ssh"
     script.write_text(f"#!{sys.executable}\nimport sys\n"
-                      "print('user xr')\nprint('hostname 172.16.12.118')\n")
+                      "print('user xr')\nprint('hostname 198.51.100.118')\n")
     script.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
-    assert ssh.resolve_host("jx-x1pro-369") == "172.16.12.118"
+    assert ssh.resolve_host("x1pro-example") == "198.51.100.118"
 
 
 def test_resolve_host_falls_back_when_ssh_fails(tmp_path, monkeypatch):
@@ -174,7 +174,7 @@ def test_resolve_host_falls_back_when_ssh_fails(tmp_path, monkeypatch):
     script.write_text(f"#!{sys.executable}\nimport sys\nsys.exit(1)\n")
     script.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
-    assert ssh.resolve_host("xr@172.16.12.118") == "172.16.12.118"
+    assert ssh.resolve_host("xr@198.51.100.118") == "198.51.100.118"
 
 
 def test_forget_host_key_without_known_hosts_is_noop(tmp_path):

@@ -1,10 +1,10 @@
 # 架构设计
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+> 与代码同步维护的 as-built 文档；批量接口与命令派发核对于 2026-12-25。
 
 ## 概述
 
-本系统使用**三服务架构**将训练好的 VLA 策略（如 Pi0）部署到物理机器人上：Policy Server、Robot Server、Scheduler。三者通过共享的传输层（`robot_bridge.transport`）通信。Takeover 模式下还有第四个进程：主臂（master）作为又一个 Robot Server 实例运行。
+本系统使用**三服务架构**将训练好的 VLA 策略（如 Pi0）部署到物理机器人或仿真环境：Policy Server、Robot Server、Scheduler。三者通过共享的传输层（`robot_bridge.transport`）通信。Takeover 模式下还有第四个进程：主臂（master）作为又一个 Robot Server 实例运行。
 
 ```
 ┌──────────────────────┐       ┌─────────────┐        ┌──────────────────────┐
@@ -47,7 +47,8 @@
 **职责**:
 - 直接加载 Pi0 模型 checkpoint（不需要 openpi 的 `serve_policy.py`）
 - 响应 `infer`：obs dict 交给 `backend.infer(obs)`，返回 actions（显式 `cmd`，未知命令报错）
-- 响应 `get_metadata`：返回 checkpoint 的训练期 metadata（见下文自动配置）
+- `infer_batch` 将有序的观测列表交给支持批量推理的后端，按相同顺序返回动作。两种推理请求共用互斥锁。
+- `get_metadata` 返回 checkpoint 的训练信息。OpenPI 还提供 `policy_dir`、`openpi_commit` 和 `policy_bridge_commit`，详见[策略服务接口](../reference/policy-server-api.md)。
 - 无状态 — 不含业务逻辑
 
 **Backend 接口**:
@@ -56,6 +57,8 @@ class PolicyBackend:
     def infer(self, obs: dict) -> dict:
         """输入: {images, state, prompt} → 输出: {actions}"""
 ```
+
+支持批量推理的后端还实现 `infer_batch(observations) -> np.ndarray`，输出为 `[批量大小, 预测步数, 动作维数]`。
 
 当前实现（`policy/server.py` `_BACKENDS`）: `openpi`（进程内加载 checkpoint）、`mock`、`move`。
 
@@ -69,7 +72,10 @@ python scripts/run_policy_server.py \
 
 ### 2. Robot Server (`robot_bridge.robot.server`)
 
-**运行环境**: sdk_robot (Python 3.12, x2robot SDK)
+X1 Pro 在 sdk_robot 环境运行。Table-1000 使用安装了 robot-bridge 的仿真环境。
+
+服务自身处理 `get_log`，其余 WebSocket 命令只派发到 controller 的 `handle_{cmd}(request)`。
+普通方法只能由进程内调用。默认 `dispatch_request` 在请求线程中处理，Table-1000 将请求转交 Kit 主线程。
 
 **职责**:
 - 响应 `get_obs`: 按时间戳查询相机图像 / 双臂末端位姿 / 夹爪；支持 `wait_condition`（如 `action_queue_remaining`）在同一次调用里先等待再观测
@@ -87,7 +93,7 @@ class RobotControllerBase:
     def is_idle(self) -> bool
 ```
 
-当前实现（`robot/server.py` `_CONTROLLERS`）: `x1`（turtle2，容器内 ROS1 直控）、`x1pro`（真实机器人）、`x1pro_master`（主臂）、`x2robot_offline`（数据集回放）、`mock`（本地测试）。
+当前实现（`robot/server.py` `_CONTROLLERS`）: `x1`（turtle2，容器内 ROS1 直控）、`x1pro`（真实机器人）、`x1pro_master`（主臂）、`x2robot_offline`（数据集回放）、`mock`（本地测试）、`table1000`（批量仿真）。
 
 **启动**:
 ```bash
@@ -138,6 +144,19 @@ python scripts/run_scheduler.py --config configs/scheduler/openpi.yaml
 # --policy-url / --robot-url / --master-url 默认取 RB_POLICY_URL / RB_ROBOT_URL /
 # RB_MASTER_URL，否则 ws://127.0.0.1:8946 / :9946 / :9948
 ```
+
+#### Table-1000 批量调度
+
+评测入口创建 `OpenPiBatchScheduler` 并调用 `run_batch()`。调度器连接两个服务，
+按 `reset_episode` 返回的行号建立 `OpenPiRow`。每行复用 `OpenPiScheduler` 的
+`build_obs_request`、`build_policy_obs`、`build_act_request` 实现。主循环用
+`get_obs_batch` 取得有效行，按推理批量上限分组调用 `infer_batch`，再通过
+`execute_batch` 下发控制帧。单环境沿用同一路径。
+
+机器人服务负责动作队列，物理推进、判分和专家执行委托给 `table_1000.policy_env`。
+开启接管监控后调度器取消推理与执行的重叠，通过 `advance` 和 `episode_result` 获取
+每行进展，决定何时发 `expert_takeover` 和 `release`。交还只重建相关行的上下文。
+具体字段和时序见[机器人服务接口](../reference/robot-server-api.md#table-1000-批量仿真)。
 
 #### Policy metadata 自动配置
 

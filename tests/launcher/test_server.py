@@ -11,12 +11,12 @@ from robot_bridge.launcher import session as session_mod
 from robot_bridge.launcher import settings as settings_mod
 from robot_bridge.launcher import ssh as ssh_mod
 
-ENV = ("export RB_ROBOT_SSH=xr@172.16.12.118\n"
-       "export RB_ROBOT_URL=ws://172.16.12.118:9946\n"
+ENV = ("export RB_ROBOT_SSH=xr@198.51.100.118\n"
+       "export RB_ROBOT_URL=ws://198.51.100.118:9946\n"
        "export RB_MASTER_URL=ws://127.0.0.1:9948\n"
-       "export RB_POLICY_URL=ws://172.16.12.22:8946\n"
+       "export RB_POLICY_URL=ws://198.51.100.22:8946\n"
        "export RB_ROBOT_PORT=9948\n"
-       "export RB_PY=/home/xr/Projects/sdk_robot/.venv/bin/python\n")
+       "export RB_PY=/opt/sdk_robot/.venv/bin/python\n")
 
 
 class FakeMonitor:
@@ -106,12 +106,12 @@ def ok(response):
 def test_targets_accept_an_ssh_alias(home, monitor):
     """被动状态查询直接使用 ssh 别名，不需要另造 socket 探活地址。"""
     settings_mod.env_file(home).write_text(
-        ENV.replace("export RB_ROBOT_SSH=xr@172.16.12.118",
-                    "export RB_ROBOT_SSH=jx-x1pro-369"), encoding="utf-8")
+        ENV.replace("export RB_ROBOT_SSH=xr@198.51.100.118",
+                    "export RB_ROBOT_SSH=x1pro-example"), encoding="utf-8")
     launcher = server_mod.Launcher(repo_root=home, home=home, monitor=monitor,
                                    policy_metadata=lambda url: {})
     targets = launcher._targets()
-    assert targets["robot"].ssh == "jx-x1pro-369"
+    assert targets["robot"].ssh == "x1pro-example"
     assert targets["master"].ssh.endswith("@127.0.0.1")
 
 
@@ -135,9 +135,9 @@ def test_status_shape(launcher):
     state = ok(launcher.handle({"cmd": "status"}))["state"]
     assert [s["name"] for s in state["services"]] == ["master", "robot", "scheduler"]
     assert state["system"] == "idle"
-    assert state["settings"]["RB_ROBOT_SSH"]["value"] == "xr@172.16.12.118"
+    assert state["settings"]["RB_ROBOT_SSH"]["value"] == "xr@198.51.100.118"
     assert state["settings"]["readonly"]["RB_ROBOT_PORT"] == "9948"
-    assert state["policy"]["url"] == "ws://172.16.12.22:8946"
+    assert state["policy"]["url"] == "ws://198.51.100.22:8946"
     assert state["control_port"] == 8088
     assert state["flow"]["steps"][0] == "检查设置"
 
@@ -254,18 +254,18 @@ def test_stop_all_refused_while_starting(launcher):
 # ----------------------------------------------------------------------
 def test_save_settings_writes_all_four_keys(launcher, home):
     ok(launcher.handle({"cmd": "save_settings", "values": {
-        "robot_ssh": "xr@172.16.12.99", "policy_url": "ws://172.16.12.22:8947"}}))
+        "robot_ssh": "xr@198.51.100.99", "policy_url": "ws://198.51.100.22:8947"}}))
     s = settings_mod.read(home)
-    assert s.value("RB_ROBOT_SSH") == "xr@172.16.12.99"
-    assert s.value("RB_ROBOT_URL") == "ws://172.16.12.99:9946"
-    assert s.value("RB_POLICY_URL") == "ws://172.16.12.22:8947"
+    assert s.value("RB_ROBOT_SSH") == "xr@198.51.100.99"
+    assert s.value("RB_ROBOT_URL") == "ws://198.51.100.99:9946"
+    assert s.value("RB_POLICY_URL") == "ws://198.51.100.22:8947"
     assert s.value("RB_MASTER_URL") == "ws://127.0.0.1:9948"
 
 
 def test_save_settings_is_allowed_while_running_and_flags_restart(launcher, monitor):
     monitor.states["robot"] = "running"
     resp = ok(launcher.handle({"cmd": "save_settings", "values": {
-        "robot_ssh": "xr@172.16.12.99", "policy_url": "ws://1.2.3.4:8946"}}))
+        "robot_ssh": "xr@198.51.100.99", "policy_url": "ws://1.2.3.4:8946"}}))
     assert resp["pending_restart"] is True
     assert launcher.handle({"cmd": "status"})["state"]["pending_restart"] is True
 
@@ -273,7 +273,7 @@ def test_save_settings_is_allowed_while_running_and_flags_restart(launcher, moni
 def test_pending_restart_clears_once_everything_is_idle(launcher, monitor):
     monitor.states["robot"] = "running"
     launcher.handle({"cmd": "save_settings", "values": {
-        "robot_ssh": "xr@172.16.12.99", "policy_url": "ws://1.2.3.4:8946"}})
+        "robot_ssh": "xr@198.51.100.99", "policy_url": "ws://1.2.3.4:8946"}})
     monitor.states["robot"] = "idle"
     launcher.poll()
     assert launcher.handle({"cmd": "status"})["state"]["pending_restart"] is False
@@ -290,10 +290,10 @@ def test_save_settings_validates(launcher):
 def test_save_settings_accepts_an_ssh_alias(launcher, home):
     """现场每台机器的 RB_ROBOT_SSH 都是别名，URL 里的 host 由 ssh -G 解析。"""
     ok(launcher.handle({"cmd": "save_settings", "values": {
-        "robot_ssh": "jx-x1pro-369", "policy_url": "ws://1.2.3.4:8946"}}))
+        "robot_ssh": "x1pro-example", "policy_url": "ws://1.2.3.4:8946"}}))
     s = settings_mod.read(home)
-    assert s.value("RB_ROBOT_SSH") == "jx-x1pro-369"
-    assert s.value("RB_ROBOT_URL") == "ws://jx-x1pro-369:9946"   # 测试里的假解析
+    assert s.value("RB_ROBOT_SSH") == "x1pro-example"
+    assert s.value("RB_ROBOT_URL") == "ws://x1pro-example:9946"   # 测试里的假解析
 
 
 def test_save_settings_refuses_when_a_key_is_hand_written(launcher, home):
@@ -316,7 +316,7 @@ def test_test_ssh_uses_the_saved_target(launcher, monkeypatch):
     monkeypatch.setattr(ssh_mod, "test_connection", fake)
 
     result = ok(launcher.handle({"cmd": "test_ssh", "name": "robot"}))["result"]
-    assert seen["target"] == "xr@172.16.12.118"
+    assert seen["target"] == "xr@198.51.100.118"
     assert result["status"] == "auth_required"
     assert launcher.handle({"cmd": "status"})["state"]["ssh"]["robot"]["status"] \
         == "auth_required"
@@ -326,8 +326,8 @@ def test_test_ssh_accepts_a_not_yet_saved_target(launcher, monkeypatch):
     monkeypatch.setattr(ssh_mod, "test_connection",
                         lambda target, home=None: ssh_mod.Probe("ok", target))
     result = ok(launcher.handle({"cmd": "test_ssh", "name": "robot",
-                                "target": "xr@10.0.0.1"}))["result"]
-    assert result["target"] == "xr@10.0.0.1"
+                                "target": "xr@192.0.2.1"}))["result"]
+    assert result["target"] == "xr@192.0.2.1"
     # 格式不对当场拒绝，不去连
     assert launcher.handle({"cmd": "test_ssh", "name": "robot",
                             "target": "bad target"})["status"] == "error"
@@ -361,7 +361,7 @@ def test_forget_host_key_then_retests(launcher, monkeypatch):
     monkeypatch.setattr(ssh_mod, "test_connection",
                         lambda target, home=None: ssh_mod.Probe("ok", ""))
     ok(launcher.handle({"cmd": "forget_host_key", "name": "robot"}))
-    assert calls == ["xr@172.16.12.118"]
+    assert calls == ["xr@198.51.100.118"]
 
 
 def test_test_policy_returns_the_model_name(launcher):

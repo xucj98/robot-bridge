@@ -10,7 +10,7 @@ and wall time intervals for every stream, then reports per-stream stats:
   - wall offset (wall - sdk), reflecting transport + processing delay
 
 Usage:
-    ssh xr@192.168.31.174
+    ssh xr@192.0.2.10
     cd ~/Projects/robot-bridge
     ~/Projects/sdk_robot/.venv/bin/python3 scripts/bench/x2robot-x1pro-sdk-stream/bench_all_streams_stress.py \
         --sdk-url x2://127.0.0.1:50051 --duration 10

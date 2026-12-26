@@ -6,7 +6,7 @@ the WebSocket transport.  Runs N iterations and reports per-iteration
 times plus summary statistics (mean / median / p95 / min / max).
 
 Usage:
-    python scripts/bench/image_transport/bench_get_obs.py --robot-url ws://192.168.31.174:9000
+    python scripts/bench/image_transport/bench_get_obs.py --robot-url ws://192.0.2.10:9000
 """
 
 import argparse

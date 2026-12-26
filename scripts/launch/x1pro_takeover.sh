@@ -13,10 +13,10 @@
 #
 # 用法:
 #   RB_OPENPI_POLICY_DIR=/path/to/checkpoint \
-#   RB_POLICY_SSH=xr@192.168.31.51 \
-#   RB_ROBOT_SSH=xr@192.168.31.174 \
-#   RB_MASTER_SSH=xr@192.168.31.118 \
-#   RB_SCHEDULER_SSH=xr@192.168.31.118 \
+#   RB_POLICY_SSH=xr@192.0.2.12 \
+#   RB_ROBOT_SSH=xr@192.0.2.10 \
+#   RB_MASTER_SSH=xr@192.0.2.13 \
+#   RB_SCHEDULER_SSH=xr@192.0.2.13 \
 #   bash scripts/launch/x1pro_takeover.sh
 #
 # 必填环境变量:

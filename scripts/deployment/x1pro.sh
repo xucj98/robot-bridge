@@ -7,8 +7,8 @@ Usage: bash scripts/deployment/x1pro.sh <ssh-host>
        bash scripts/deployment/x1pro.sh --proxy <ssh-host>
 
 Example:
-  bash scripts/deployment/x1pro.sh jx-x1pro-H1
-  ALL_PROXY=socks5h://127.0.0.1:7897 bash scripts/deployment/x1pro.sh --proxy jx-x1pro-H1
+  bash scripts/deployment/x1pro.sh x1pro.example.org
+  ALL_PROXY=socks5h://127.0.0.1:7897 bash scripts/deployment/x1pro.sh --proxy x1pro.example.org
 EOF
 }
 

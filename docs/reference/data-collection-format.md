@@ -24,7 +24,7 @@ ROS2 topic
 
 ### 录制（Recorder）
 
-`robot_bridge/robot/controllers/x1pro/controller.py` 的 `start_recording()` 在容器 `ex001-recorder-1` 内执行 `ros2 bag record`（mcap 格式），默认输出目录 `/home/xr/bagfiles/bags/<episode_name>`。`stop_recording()` 向容器内的 `ros2 bag record` 进程发 SIGINT 优雅结束，保证 `metadata.yaml` 完整写出，随后在容器内把 episode 目录打成 `<episode>.tar`（无压缩）并删除原目录，打包完成才返回，tar 路径通过响应的 `archive` 字段返回。打包失败时保留原目录、`archive=None`。
+`robot_bridge/robot/controllers/x1pro/controller.py` 的 `start_recording()` 在容器 `ex001-recorder-1` 内执行 `ros2 bag record`（mcap 格式），输出目录示例为容器内挂载点下的 `/mnt/recordings/<episode_name>`。`stop_recording()` 向容器内的 `ros2 bag record` 进程发 SIGINT 优雅结束，保证 `metadata.yaml` 完整写出，随后在容器内把 episode 目录打成 `<episode>.tar`（无压缩）并删除原目录，打包完成才返回，tar 路径通过响应的 `archive` 字段返回。打包失败时保留原目录、`archive=None`。
 
 录制的 17 个 topic（`_RECORD_TOPICS`，权威列表以 controller.py 为准）：
 

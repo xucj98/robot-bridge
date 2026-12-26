@@ -91,10 +91,10 @@ Scheduler 侧 `build_policy_obs` 自动检测: `bytes` → `decode_jpeg`, `ndarr
 
 ## 实验结果
 
-测试环境: 本地 → X1 Pro 机器人 (`xr@192.168.31.174:9946`), 50 次迭代, 5 次 warmup。
+测试环境: 本地 → X1 Pro 机器人 (`xr@x1pro.example.org:9946`), 50 次迭代, 5 次 warmup。
 
 ```
-python scripts/bench/image_transport/bench_get_obs.py --robot-url ws://192.168.31.174:9946 --iterations 50
+python scripts/bench/image_transport/bench_get_obs.py --robot-url ws://x1pro.example.org:9946 --iterations 50
 ```
 
 | 模式 | mean (ms) | median (ms) | stdev (ms) | max (ms) | vs raw native |

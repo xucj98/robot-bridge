@@ -7,19 +7,19 @@ from robot_bridge.launcher import settings as st
 # 一份贴近现场的文件：注释掉的旧机器、行尾注释、非 RB 行、末尾无换行
 SAMPLE = """\
 # 本机环境
-export RB_POLICY_SSH=jx-4090-2
-export RB_POLICY_URL=ws://172.16.12.22:8946
+export RB_POLICY_SSH=policy.example.org
+export RB_POLICY_URL=ws://198.51.100.22:8946
 
-# export RB_ROBOT_SSH=jx-x1pro-H1
-# export RB_ROBOT_URL=ws://172.16.12.41:9946
+# export RB_ROBOT_SSH=x1pro.example.org
+# export RB_ROBOT_URL=ws://198.51.100.41:9946
 
-export RB_ROBOT_SSH=xr@172.16.12.118   # 369 那套
-export RB_ROBOT_URL=ws://172.16.12.118:9946
+export RB_ROBOT_SSH=xr@198.51.100.118   # 本次部署
+export RB_ROBOT_URL=ws://198.51.100.118:9946
 export RB_MASTER_URL=ws://127.0.0.1:9948
 
 export RB_REPO=$HOME/Projects/robot-bridge
 export RB_ROBOT_PORT=9948
-export RB_PY=/home/xr/Projects/sdk_robot/.venv/bin/python
+export RB_PY=/opt/sdk_robot/.venv/bin/python
 alias rb='cd $RB_REPO'"""
 
 
@@ -36,9 +36,9 @@ def test_reads_managed_keys_and_ignores_comments(tmp_path):
     write_env(tmp_path)
     s = st.read(tmp_path)
 
-    assert s.value("RB_ROBOT_SSH") == "xr@172.16.12.118"   # 行尾注释被剥掉
-    assert s.value("RB_POLICY_URL") == "ws://172.16.12.22:8946"
-    assert s.value("RB_ROBOT_URL") == "ws://172.16.12.118:9946"
+    assert s.value("RB_ROBOT_SSH") == "xr@198.51.100.118"   # 行尾注释被剥掉
+    assert s.value("RB_POLICY_URL") == "ws://198.51.100.22:8946"
+    assert s.value("RB_ROBOT_URL") == "ws://198.51.100.118:9946"
     assert s.value("RB_MASTER_URL") == "ws://127.0.0.1:9948"
     assert all(e.editable for e in s.entries.values())
     # 注释掉的旧机器不算出现过
@@ -73,7 +73,7 @@ def test_missing_key_is_absent_but_editable(tmp_path):
 @pytest.mark.parametrize("line", [
     "export RB_ROBOT_SSH=$(cat /tmp/host)",          # 命令替换
     'export RB_ROBOT_SSH="$RB_FALLBACK"',            # 变量展开
-    "RB_ROBOT_SSH=xr@172.16.12.118",                 # 不带 export
+    "RB_ROBOT_SSH=xr@198.51.100.118",                 # 不带 export
     "[ -n \"$X\" ] && export RB_ROBOT_SSH=xr@1.2.3.4",  # 内联在别的命令里
 ])
 def test_non_plain_forms_are_not_managed(tmp_path, line):
@@ -94,10 +94,10 @@ def test_duplicate_key_is_not_managed(tmp_path):
 
 
 def test_quoted_values(tmp_path):
-    write_env(tmp_path, 'export RB_ROBOT_SSH="xr@172.16.12.118"\n'
+    write_env(tmp_path, 'export RB_ROBOT_SSH="xr@198.51.100.118"\n'
                         "export RB_POLICY_URL='ws://1.2.3.4:8946'  # 备用\n")
     s = st.read(tmp_path)
-    assert s.value("RB_ROBOT_SSH") == "xr@172.16.12.118"
+    assert s.value("RB_ROBOT_SSH") == "xr@198.51.100.118"
     assert s.value("RB_POLICY_URL") == "ws://1.2.3.4:8946"
 
 
@@ -111,9 +111,9 @@ def test_missing_file_raises_and_creates_nothing(tmp_path):
 # 校验与派生
 # ----------------------------------------------------------------------
 def test_validate_robot_ssh():
-    assert st.validate_robot_ssh(" xr@172.16.12.118 ") == "xr@172.16.12.118"
+    assert st.validate_robot_ssh(" xr@198.51.100.118 ") == "xr@198.51.100.118"
     # 现场每台机器的 RB_ROBOT_SSH 都是 ~/.ssh/config 里的别名，也要收
-    assert st.validate_robot_ssh("jx-x1pro-369") == "jx-x1pro-369"
+    assert st.validate_robot_ssh("x1pro-example") == "x1pro-example"
     for bad in ("xr@1.2.3.4 ; rm -rf /", "xr@1.2.3.4:9946", ""):
         with pytest.raises(st.SettingsError, match="格式不对"):
             st.validate_robot_ssh(bad)
@@ -121,26 +121,26 @@ def test_validate_robot_ssh():
 
 def test_robot_url_resolves_aliases_through_ssh():
     """别名不是 DNS 名，host 由 ssh -G 给出。"""
-    assert st.robot_url_from_ssh("jx-x1pro-369",
-                                 resolver=lambda t: "172.16.12.118") \
-        == "ws://172.16.12.118:9946"
+    assert st.robot_url_from_ssh("x1pro-example",
+                                 resolver=lambda t: "198.51.100.118") \
+        == "ws://198.51.100.118:9946"
     with pytest.raises(st.SettingsError, match="解析不出"):
-        st.robot_url_from_ssh("jx-x1pro-369", resolver=lambda t: "")
+        st.robot_url_from_ssh("x1pro-example", resolver=lambda t: "")
 
 
 def test_validate_policy_url():
-    assert st.validate_policy_url("ws://172.16.12.22:8946/") == "ws://172.16.12.22:8946"
-    for bad in ("172.16.12.22:8946", "http://172.16.12.22:8946", "ws://172.16.12.22"):
+    assert st.validate_policy_url("ws://198.51.100.22:8946/") == "ws://198.51.100.22:8946"
+    for bad in ("198.51.100.22:8946", "http://198.51.100.22:8946", "ws://198.51.100.22"):
         with pytest.raises(st.SettingsError):
             st.validate_policy_url(bad)
 
 
 def test_derive():
-    values = st.derive("xr@172.16.12.118", "ws://172.16.12.22:8947")
+    values = st.derive("xr@198.51.100.118", "ws://198.51.100.22:8947")
     assert values == {
-        "RB_ROBOT_SSH": "xr@172.16.12.118",
-        "RB_POLICY_URL": "ws://172.16.12.22:8947",
-        "RB_ROBOT_URL": "ws://172.16.12.118:9946",
+        "RB_ROBOT_SSH": "xr@198.51.100.118",
+        "RB_POLICY_URL": "ws://198.51.100.22:8947",
+        "RB_ROBOT_URL": "ws://198.51.100.118:9946",
         "RB_MASTER_URL": "ws://127.0.0.1:9948",
     }
 
@@ -152,7 +152,7 @@ def test_write_touches_only_managed_lines(tmp_path):
     path = write_env(tmp_path)
     before = path.read_text(encoding="utf-8").splitlines()
 
-    st.write(st.derive("xr@172.16.12.99", "ws://172.16.12.22:8947"), tmp_path)
+    st.write(st.derive("xr@198.51.100.99", "ws://198.51.100.22:8947"), tmp_path)
 
     after = path.read_text(encoding="utf-8").splitlines()
     assert len(after) == len(before)
@@ -160,20 +160,20 @@ def test_write_touches_only_managed_lines(tmp_path):
     # 只有 RB_POLICY_URL(第 3 行)、RB_ROBOT_SSH(8)、RB_ROBOT_URL(9) 变了
     # （RB_MASTER_URL 的值没变），行号 1-based → 索引 -1
     assert changed == {2, 7, 8}
-    assert after[7] == "export RB_ROBOT_SSH=xr@172.16.12.99"
-    assert after[8] == "export RB_ROBOT_URL=ws://172.16.12.99:9946"
+    assert after[7] == "export RB_ROBOT_SSH=xr@198.51.100.99"
+    assert after[8] == "export RB_ROBOT_URL=ws://198.51.100.99:9946"
     # 注释、空行、alias、含 $ 的行原样保留
-    assert "# export RB_ROBOT_SSH=jx-x1pro-H1" in after
+    assert "# export RB_ROBOT_SSH=x1pro.example.org" in after
     assert "alias rb='cd $RB_REPO'" in after
     assert "export RB_REPO=$HOME/Projects/robot-bridge" in after
 
 
 def test_write_appends_missing_keys_under_marker(tmp_path):
     path = write_env(tmp_path, "export RB_PY=/usr/bin/python3\n")
-    st.write(st.derive("xr@172.16.12.99", "ws://1.2.3.4:8946"), tmp_path)
+    st.write(st.derive("xr@198.51.100.99", "ws://1.2.3.4:8946"), tmp_path)
     text = path.read_text(encoding="utf-8")
     assert st.MARKER in text
-    assert "export RB_ROBOT_SSH=xr@172.16.12.99" in text
+    assert "export RB_ROBOT_SSH=xr@198.51.100.99" in text
     assert text.startswith("export RB_PY=/usr/bin/python3\n")
 
 

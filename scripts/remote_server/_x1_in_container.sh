@@ -8,11 +8,11 @@
 #   1. source turtle2 工作区（连带 /opt/ros/noetic → rospy / cv_bridge /
 #      arm_control.msg 进 PYTHONPATH）
 #   2. 把 robot-bridge 仓库加进 PYTHONPATH（仓库在容器内经
-#      /home/arm/diversity 挂载可见，未 pip install）
+#      挂载可见，未 pip install）
 #   3. 用 model2robot venv 的 python 启动 run_robot_server.py
 #
 # Env vars:
-#   RB_X1_REPO   — 仓库在容器内的路径（默认 /home/arm/diversity/robot-bridge）
+#   RB_X1_REPO   — 仓库在容器内的路径（例如 /mnt/code/robot-bridge）
 #   RB_ROBOT_PORT — TCP 监听端口（由 run_robot_server.py 读取，默认 9000）
 
 # 注意：ROS 的 setup.bash 读未定义变量，source 完之前不能开 set -u。

@@ -1,6 +1,6 @@
 # Policy Server 接口文档
 
-> 与代码同步维护的 as-built 文档；最后核对：2026-07-19。
+> 与代码同步维护的 as-built 文档；批量接口与命令派发核对于 2026-12-25。
 
 ## 概述
 
@@ -12,8 +12,7 @@ Policy Server 运行在 GPU 机器上，加载 VLA 策略模型，提供推理�
 
 ## 通用接口
 
-三个命令：`infer`（推理）、`get_metadata`、`get_log`。所有请求都带 `"cmd"`
-字段，未知/缺失的 cmd 返回错误。
+服务支持 `infer`、`infer_batch`、`get_metadata` 和 `get_log`。请求必须带 `cmd`，未知命令和缺失命令都会返回错误。
 
 ### `infer` — 推理
 
@@ -49,6 +48,21 @@ actions 形状等）取决于后端实例，见下方各 backend 定义。
 }
 ```
 
+### `infer_batch` — 批量推理
+
+OpenPI 后端将 `observations` 列表交给 `Policy.infer_batch`。每个元素使用单条
+`infer` 的观测字段，省略 `cmd`。同一批使用同一模型的输入规格，各条可以有不同指令。
+
+```python
+request = {"cmd": "infer_batch", "observations": [obs_a, obs_b]}
+response = {"status": "ok", "actions": actions}
+```
+
+`actions` 是形状为 `[B, H, A]` 的浮点数组。第 i 项对应输入列表第 i 项，B 为观测数，
+H 为 `action_horizon`，A 为数据空间的 `action_dim`。调度器保存每项对应的机器人行号。
+服务使用同一把锁串行调用单条和批量推理。后端未实现批量推理时，返回
+`{"status": "error", "message": "Backend does not support batched inference"}`。
+
 ### `get_log` — 查询最近日志
 
 **请求**：`{"cmd": "get_log", "lines": 200}`
@@ -64,7 +78,11 @@ scheduler 的 control UI 通过此命令远程查看各 server 日志。
 
 **响应**：`{"status": "ok", "metadata": {...}}`
 
-metadata 内容取决于 backend；openpi backend 从 checkpoint 的 `metadata/` 目录读取，
+OpenPI 的 metadata 包含 `policy_dir`（服务端加载的 checkpoint 路径）、`openpi_commit`
+和 `policy_bridge_commit`（策略服务所用的两个 Git 版本）。无法从安装来源获取的版本为
+`None`。这些字段用于追溯，调度器不会据此拦截请求。
+
+其余 metadata 内容取决于 backend。OpenPI 从 checkpoint 的 `metadata/` 目录读取训练信息，
 字段缺失时省略（scheduler 侧按 CLI `--overrides` > metadata > config yaml 解析，
 没有兜底默认值，见 [architecture.md](../design/architecture.md)）：
 

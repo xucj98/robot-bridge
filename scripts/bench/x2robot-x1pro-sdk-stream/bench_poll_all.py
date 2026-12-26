@@ -9,7 +9,7 @@ Reports per-source: achieved FPS, wall interval stats, latency (call time).
 
 Usage:
     ~/Projects/sdk_robot/.venv/bin/python3 scripts/bench/x2robot-x1pro-sdk-stream/bench_poll_all.py \
-        --sdk-url x2://192.168.31.174:50051 --hz 60 --duration 10
+        --sdk-url x2://192.0.2.10:50051 --hz 60 --duration 10
 """
 
 import argparse

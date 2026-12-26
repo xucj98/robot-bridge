@@ -14,14 +14,14 @@ Left arm traces a circle: center=(0.1, 0.0, 0.2), radius=0.1, period=5s.
 
 Usage:
     # 1. Start robot server on the robot (ssh):
-    ssh xr@192.168.31.174 "cd ~/Projects/robot-bridge && \
+    ssh xr@192.0.2.10 "cd ~/Projects/robot-bridge && \
         ~/Projects/sdk_robot/.venv/bin/python3 scripts/run_robot_server.py \
         --config configs/robot_controllers/x1pro.yaml \
         --port 9946 --overrides params.sdk_url=x2://127.0.0.1:50051"
 
     # 2. Run this script locally:
     python scripts/tests/x1pro/x1pro_server_sync.py \
-        --robot-url ws://192.168.31.174:9946 \
+        --robot-url ws://192.0.2.10:9946 \
         --iterations 10 \
         --output-dir logs/x1pro_module_test
 """

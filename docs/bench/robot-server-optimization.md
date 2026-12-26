@@ -232,10 +232,10 @@ jpeg, 224x224         40.60   37.78   15.53   24.18  191.48   56.78  129.49
 ```bash
 # bench
 .venv/bin/python scripts/bench/image_transport/bench_get_obs.py \
-    --robot-url ws://192.168.31.174:9946 --iterations 500
+    --robot-url ws://x1pro.example.org:9946 --iterations 500
 
 # CPU 监控 (注意: 用 ps 找 Python 进程, 不要用 pgrep -f 会匹配到 bash 包装进程)
-ssh xr@192.168.31.174 'pidstat -p $(pgrep -x python3) -t 1 120'
+ssh xr@x1pro.example.org 'pidstat -p $(pgrep -x python3) -t 1 120'
 
 # 单元测试
 .venv/bin/pytest tests/ -v

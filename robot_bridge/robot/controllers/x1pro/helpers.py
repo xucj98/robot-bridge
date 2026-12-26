@@ -71,3 +71,34 @@ def quat_to_euler_xyz(quat) -> list:
     if norm < 1e-6:
         return [0.0, 0.0, 0.0]
     return R.from_quat(q / norm).as_euler("xyz").tolist()
+
+
+def pack_arms(left_pose, left_gripper, right_pose, right_gripper):
+    """Pack one or many pairs of xyz, Euler xyz and native gripper readings."""
+    return np.concatenate((
+        left_pose, np.expand_dims(left_gripper, -1),
+        right_pose, np.expand_dims(right_gripper, -1),
+    ), axis=-1).astype(np.float32)
+
+
+def split_arms(action):
+    return action[..., :7], action[..., 7:14]
+
+
+def state_from_transforms(pose, gripper):
+    """Convert a batch of zero-relative link transforms to SDK states."""
+    rotations = pose[:, :, :3, :3].reshape(-1, 3, 3)
+    good = np.isfinite(rotations).all(axis=(1, 2))
+    angles = np.full((len(rotations), 3), np.nan)
+    if good.any():
+        angles[good] = R.from_matrix(rotations[good]).as_euler("xyz")
+    arms = np.concatenate((pose[:, :, :3, 3], angles.reshape(-1, 2, 3)), axis=-1)
+    return pack_arms(arms[:, 0], gripper[:, 0], arms[:, 1], gripper[:, 1])
+
+
+def transforms_from_action(action):
+    arms = np.stack(split_arms(action), axis=1)
+    pose = np.broadcast_to(np.eye(4), (*arms.shape[:2], 4, 4)).copy()
+    pose[:, :, :3, 3] = arms[:, :, :3]
+    pose[:, :, :3, :3] = R.from_euler("xyz", arms[:, :, 3:6].reshape(-1, 3)).as_matrix().reshape(-1, 2, 3, 3)
+    return pose, arms[:, :, 6]

@@ -15,7 +15,7 @@
 #   UDP ports are derived: slave_udp = robot_url port + 1, master_udp = master_url port + 1
 #
 # Env vars (locally, for SSH):
-#   RB_SCHEDULER_SSH  — SSH target (required, e.g. xr@192.168.31.118)
+#   RB_SCHEDULER_SSH  — SSH target (required, e.g. xr@192.0.2.13)
 #   RB_SSH_OPTS       — extra ssh options, space separated (the launcher
 #                       passes -i/IdentitiesOnly so its own key is used)
 #   RB_TMUX_DETACHED  — see _tmux_run.sh (launcher uses it; unset = as before)
@@ -25,7 +25,7 @@
 
 set -uo pipefail
 
-: "${RB_SCHEDULER_SSH:?RB_SCHEDULER_SSH is required (e.g. xr@192.168.31.118)}"
+: "${RB_SCHEDULER_SSH:?RB_SCHEDULER_SSH is required (e.g. xr@192.0.2.13)}"
 
 CONFIG=${1:-configs/scheduler/openpi_takeover.yaml}
 

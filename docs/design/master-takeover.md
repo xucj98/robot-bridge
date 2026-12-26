@@ -14,7 +14,7 @@
 
 ## 概述
 
-X1 Pro 系统由从臂（slave, `x1pro`, 192.168.31.174）和主臂（master, `x1pro-m`, 192.168.31.118）组成。自主运行时，scheduler 调用 policy server 驱动从臂。接管时，人操作主臂，主臂状态实时转发到从臂执行。
+X1 Pro 系统由从臂（slave, `x1pro`, x1pro.example.org）和主臂（master, `x1pro-m`, policy.example.org）组成。自主运行时，scheduler 调用 policy server 驱动从臂。接管时，人操作主臂，主臂状态实时转发到从臂执行。
 
 核心设计目标：
 
@@ -56,8 +56,8 @@ X1 Pro 系统由从臂（slave, `x1pro`, 192.168.31.174）和主臂（master, `x
 
 | 服务 | 机器 | 端口 | 协议 | 说明 |
 |------|------|------|------|------|
-| Slave Server | x1pro (192.168.31.174) | 9946 TCP + 9947 UDP | WebSocket + UDP | 从臂控制 + 录制 |
-| Master Server | x1pro-m (192.168.31.118) | 9948 TCP + 9949 UDP | WebSocket + UDP | 主臂状态读取 + 对齐 + 模式切换 |
+| Slave Server | x1pro (x1pro.example.org) | 9946 TCP + 9947 UDP | WebSocket + UDP | 从臂控制 + 录制 |
+| Master Server | x1pro-m (policy.example.org) | 9948 TCP + 9949 UDP | WebSocket + UDP | 主臂状态读取 + 对齐 + 模式切换 |
 | Policy Server | GPU 机器 | 8000 | WebSocket | 策略推理（已有） |
 | Scheduler | 任意 | - | - | 居中调度（已有） |
 

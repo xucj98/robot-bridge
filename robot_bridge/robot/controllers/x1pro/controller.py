@@ -53,6 +53,7 @@ from .source_publisher import (
 )
 from .helpers import (
     decode_jpeg_bytes,
+    pack_arms,
 )
 from .stream_worker import (
     STREAM_GRIPPER_L,
@@ -354,10 +355,7 @@ class X1ProController(RobotControllerBase):
                 _, gripper_l = self._gripper_l.lookup_nearest(t)
                 _, gripper_r = self._gripper_r.lookup_nearest(t)
 
-                slave_state = np.concatenate([
-                    pose_l, [gripper_l],
-                    pose_r, [gripper_r],
-                ]).astype(np.float32)
+                slave_state = pack_arms(pose_l, gripper_l, pose_r, gripper_r)
                 slave_states.append(slave_state)
 
             result["slave_state"] = np.stack(slave_states)
@@ -380,10 +378,7 @@ class X1ProController(RobotControllerBase):
                     _, pose_r = self._pose_r.lookup_nearest(latest_ts)
                     _, gripper_l = self._gripper_l.lookup_nearest(latest_ts)
                     _, gripper_r = self._gripper_r.lookup_nearest(latest_ts)
-                    master_states.append(np.concatenate([
-                        pose_l, [gripper_l],
-                        pose_r, [gripper_r],
-                    ]).astype(np.float32))
+                    master_states.append(pack_arms(pose_l, gripper_l, pose_r, gripper_r))
 
             result["master_state"] = np.stack(master_states)
 
@@ -568,7 +563,7 @@ class X1ProController(RobotControllerBase):
             episode_name: Optional name for the episode directory.
                 If None, auto-generates ``episode_YYYYMMDD_HHMMSS``.
             record_dir: Optional base directory (inside the container).
-                Defaults to ``/home/xr/bagfiles/bags``.
+                Use an absolute mount path, e.g. ``/mnt/recordings``.
 
         Returns:
             The episode directory path.
@@ -709,10 +704,7 @@ class X1ProController(RobotControllerBase):
         _, gripper_l = self._gripper_l.lookup_nearest(now)
         _, gripper_r = self._gripper_r.lookup_nearest(now)
 
-        current = np.concatenate([
-            pose_l, [gripper_l],
-            pose_r, [gripper_r],
-        ]).astype(np.float32)
+        current = pack_arms(pose_l, gripper_l, pose_r, gripper_r)
 
         open_gripper = 4.5
         closed_gripper = 0.0

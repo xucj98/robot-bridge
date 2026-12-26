@@ -83,7 +83,7 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y python3.12-venv curl
 
 mkdir -p ~/Projects
 cd ~/Projects
-git clone --depth 1 git@github.com:xucj98/robot-bridge.git
+git clone --depth 1 "$BRIDGE_REPO_URL" robot-bridge
 git clone --depth 1 git@github.com:X-Square-Robot/sdk_robot.git
 
 cd ~/Projects/sdk_robot

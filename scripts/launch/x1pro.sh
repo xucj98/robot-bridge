@@ -14,8 +14,8 @@
 # 用法:
 #
 #   RB_POLICY_SSH=user@policy.host \
-#   RB_ROBOT_SSH=xr@192.168.31.174 \
-#   RB_SCHEDULER_SSH=xr@192.168.31.51 \
+#   RB_ROBOT_SSH=xr@192.0.2.10 \
+#   RB_SCHEDULER_SSH=xr@192.0.2.12 \
 #   bash scripts/launch/x1pro.sh
 #
 # 注意: 各机器上的 RB_* 端口/URL/SDK 等配置应在 .profile 中设置。

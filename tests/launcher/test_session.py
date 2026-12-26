@@ -16,7 +16,7 @@ from robot_bridge.launcher import session as sess
 from robot_bridge.launcher import ssh as ssh_mod
 from tests.launcher.conftest import REPO_ROOT
 
-TARGET = "xr@172.16.12.118"
+TARGET = "xr@198.51.100.118"
 
 
 # ----------------------------------------------------------------------
@@ -195,7 +195,7 @@ def world(monkeypatch):
 
 
 LOCAL = sess.Endpoint(ssh="xr@127.0.0.1")
-ROBOT_EP = sess.Endpoint(ssh="jx-x1pro-369")
+ROBOT_EP = sess.Endpoint(ssh="x1pro-example")
 
 
 @pytest.fixture

@@ -20,8 +20,8 @@ Usage: bash scripts/deployment/launcher.sh [选项] <master-ssh>
   --port <n>        启动器端口（默认 8200；只有指定时才写进环境变量文件）
 
 Example:
-  bash scripts/deployment/launcher.sh jx-x1pro-m-369
-  bash scripts/deployment/launcher.sh --check jx-x1pro-m-369
+  bash scripts/deployment/launcher.sh master.example.org
+  bash scripts/deployment/launcher.sh --check master.example.org
 EOF
 }
 

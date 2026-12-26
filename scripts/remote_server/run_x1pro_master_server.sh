@@ -13,7 +13,7 @@
 #   RB_X1PRO_MASTER_SDK_URL  — SDK URL (injected into params.sdk_url)
 #
 # Env vars (locally, for SSH):
-#   RB_MASTER_SSH  — SSH target (required, e.g. xr@192.168.31.118)
+#   RB_MASTER_SSH  — SSH target (required, e.g. xr@192.0.2.13)
 #   RB_SSH_OPTS    — extra ssh options, space separated (the launcher
 #                    passes -i/IdentitiesOnly so its own key is used)
 #   RB_TMUX_DETACHED — see _tmux_run.sh (launcher uses it; unset = as before)
@@ -23,7 +23,7 @@
 
 set -uo pipefail
 
-: "${RB_MASTER_SSH:?RB_MASTER_SSH is required (e.g. xr@192.168.31.118)}"
+: "${RB_MASTER_SSH:?RB_MASTER_SSH is required (e.g. xr@192.0.2.13)}"
 
 # Only ask for a tty when we have one: the launcher is a daemon, and the
 # tmux session brings its own pty.

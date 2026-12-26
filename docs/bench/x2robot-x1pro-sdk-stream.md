@@ -235,7 +235,7 @@ wait 会被 pose/gripper producer 的 `notify()` 唤醒, 也会每 1ms 超时唤
 
 单连接, 7 个线程, 同时运行 pose_l, pose_r, gripper_l, gripper_r, image_face, image_left, image_right。
 
-**本机运行 (连接 x2://192.168.31.174:50051):**
+**本机运行 (连接 x2://x1pro.example.org:50051):**
 
 | Stream | FPS | wall_intvl p95 | wall_offset p95 |
 |--------|----:|---------------:|----------------:|
