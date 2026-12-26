@@ -1,7 +1,6 @@
-"""Synchronous waves of independent OpenPI rows over two server connections."""
+"""Schedule independent rows, including replacements, over the robot and policy services."""
 
-from collections import defaultdict
-from time import perf_counter
+from fractions import Fraction
 
 import numpy as np
 
@@ -17,145 +16,113 @@ def _call(client, cmd, **fields):
 
 
 class OpenPiBatchScheduler(SchedulerBase):
-    """Issue synchronized chunks. The scheduler alone decides when to hand off."""
-
-    def __init__(self, policy_url, robot_url, *, batch_size, prompt=None, move_steps=15, control_hz=100.,
-                 takeover_rows=(), takeover_at_s=0., takeover_step=1, takeover_timeout_s=None):
-        super().__init__(policy_url, robot_url, rpc_timeout=600.)
+    def __init__(
+        self, policy_url, robot_url, *, control_hz, batch_size, move_steps, latency_steps, after_sim_seconds=None
+    ):
+        super().__init__(policy_url, robot_url, rpc_timeout=600.0)
         self.batch_size = batch_size
         self.move_steps = move_steps
+        self.latency = latency_steps
+        self.after_sim_seconds = after_sim_seconds
         self.control_hz = control_hz
-        self.prompt = prompt
-        self.force = set(takeover_rows)
-        self.at_s = takeover_at_s
-        self.step = takeover_step
-        self.timeouts = takeover_timeout_s
-        self.monitor = bool(self.force or self.timeouts)
-        self.timing = defaultdict(float)
+        if not 0 <= latency_steps < move_steps:
+            raise ValueError("latency_steps must be less than move_steps")
 
     def _robot(self, cmd, **fields):
-        start = perf_counter()
-        response = _call(self._robot_client, cmd, **fields)
-        self.timing["robot_rpc_s"] += perf_counter() - start
-        return response
+        return _call(self._robot_client, cmd, **fields)
 
     def _row(self, entry):
-        # Monitored episodes yield every expert interval, including during
-        # execution of a chunk. No pending overlap may bypass those decisions.
-        return OpenPiRow(self._policy_meta, move_steps=self.move_steps, control_hz=self.control_hz,
-                         latency_step=0 if self.monitor else 4,
-                         prompt=entry["instruction"] if self.prompt is None else self.prompt,
-                         image_format={"encoding": "jpeg", "quality": 90})
+        return OpenPiRow(
+            self._policy_meta,
+            move_steps=self.move_steps,
+            # The robot clock resamples knots across chunk boundaries.
+            control_hz=float(self._policy_meta["policy_hz"]),
+            latency_step=self.latency,
+            prompt=entry["instruction"],
+            image_format={"encoding": "jpeg", "quality": 90},
+        )
 
-    def _handoff(self, entries, contexts, state, forced, events):
-        start, release = defaultdict(list), []
-        for entry, result in zip(entries, state["results"], strict=True):
-            row = entry["row"]
-            expert = result["expert"]
+    def _handoff(self, state, entries, contexts):
+        start, release = [], []
+        for result in state["progress"]:
+            row, expert = result["row"], result["expert"]
             if expert:
-                if expert["status"] != "running" and (state["ready"] or result["status"] != "running"):
-                    if not events[row] or events[row][-1] != expert:
-                        events[row].append(expert)
-                    if result["status"] == "running":
-                        release.append(row)
-                        contexts[row] = self._row(entry)
-                continue
-            if not state["boundary"] or result["status"] != "running":
-                continue
-            now = state["time_s"]
-            step = result["step"]
-            if row in forced and now + 1e-9 >= self.at_s:
-                forced.remove(row)
-                start[self.step].append(row)
-            elif step and self.timeouts:
-                limit = self.timeouts[0 if len(self.timeouts) == 1 else step - 1]
-                if now - result["since_s"] + 1e-9 >= limit:
-                    start[step].append(row)
-        for step, rows in start.items():
-            self._robot("expert_takeover", rows=rows, step=step)
+                if expert["status"] in ("success", "failed"):
+                    release.append(row)
+                    contexts[row] = self._row(entries[row])
+            elif result["step"] and result["time_s"] - result["since_s"] + 1e-9 >= self.after_sim_seconds:
+                start.append(row)
+        if start:
+            self._robot("expert_takeover", rows=start)
         if release:
             self._robot("release", rows=release)
-        return [entry["row"] for entry, result in zip(entries, state["results"], strict=True)
-                if result["status"] == "running" and (not result["expert"] or entry["row"] in release)
-                and all(entry["row"] not in rows for rows in start.values())]
+        return [r for r in state["ready"] if r not in start] + release
 
-    def _infer(self, observations):
-        actions = []
-        for start in range(0, len(observations), self.batch_size):
-            batch = observations[start:start + self.batch_size]
-            before = perf_counter()
-            response = _call(self._policy_client, "infer_batch", observations=batch)
-            self.timing["policy_rpc_s"] += perf_counter() - before
-            actions.extend(response["actions"])
-        return actions
+    def _predict(self, inputs, size):
+        for start in range(0, len(inputs), size):
+            batch = inputs[start : start + size]
+            # Use a fixed compiled shape for the short final batch and asynchronous replacements.
+            padded = batch + [batch[-1]] * (size - len(batch))
+            response = _call(self._policy_client, "infer_batch", observations=padded)
+            yield from response["actions"][: len(batch)]
 
-    def _wave(self, entries, capture):
-        rows = [e["row"] for e in entries]
-        contexts = {e["row"]: self._row(e) for e in entries}
-        seeds = {e["row"]: e["seed"] for e in entries}
-        events = {r: [] for r in rows}
-        calls = dict.fromkeys(rows, 0)
-        forced = self.force.copy()
-        state = self._robot("episode_result", rows=rows)
-        active = rows
-        progress = [(perf_counter(), 0.)]
-        while active:
-            if self.monitor:
-                active = self._handoff(entries, contexts, state, forced, events)
-                if not any(r["status"] == "running" for r in state["results"]):
-                    break
-                if not active or not state["ready"]:
-                    state = self._robot("advance", rows=rows)
-                    active = rows
-                    continue
-            requests = [contexts[r].build_obs_request() for r in active]
-            sample = self._robot("get_obs_batch", rows=active, requests=requests)
-            selected, observations = sample["rows"], sample["observations"]
-            if not selected:
-                break
-            inputs = [contexts[r].build_policy_obs(obs) for r, obs in zip(selected, observations, strict=True)]
-            predictions = self._infer(inputs)
-            accepted, actions, failed = [], [], []
-            for r, obs, pred in zip(selected, observations, predictions, strict=True):
-                calls[r] += 1
-                if capture:
-                    capture(seeds[r], obs["images"])
-                # Invalid rotations can fail during interpolation, before the RPC.
-                if not np.isfinite(pred).all():
-                    failed.append(r)
-                    continue
-                action = contexts[r].build_act_request({"actions": pred}, obs)
-                accepted.append(r)
-                actions.append(action["actions"]["arms"])
-            progress.append((perf_counter(), sample["time_s"]))
-            response = self._robot("execute_batch", rows=accepted, arms=np.stack(actions) if actions else [],
-                                   failed_rows=failed)
-            active = response["active"]
-            if self.monitor:
-                state = self._robot("advance", rows=rows)
-        state = self._robot("episode_result", rows=rows)
-        progress.append((perf_counter(), state["time_s"]))
-        episodes = []
-        for entry, result in zip(entries, state["results"], strict=True):
-            r = entry["row"]
-            episodes.append({**entry, **result, "inferences": calls[r],
-                             "takeover_count": len(events[r]), "takeovers": events[r]})
-        return episodes, progress
-
-    def run_batch(self, *, capture=None):
-        episodes, progress = [], []
-        started = perf_counter()
+    def run_batch(self, *, capture=None, record=None):
+        """Optionally pass the JPEGs already sent for inference, keyed by episode, to capture."""
         try:
+            meta = self._policy_meta
+            hz = float(meta["policy_hz"])
+            chunk = self.move_steps * Fraction(str(self.control_hz)) / Fraction(str(hz))
             self._robot("configure", control_hz=self.control_hz)
-            while True:
-                wave = self._robot("reset_episode")
-                if not wave["entries"]:
-                    break
-                results, times = self._wave(wave["entries"], capture)
-                episodes.extend(results)
-                progress.append(times)
-            timing = {**self.timing, **wave["timing"], "wall_s": perf_counter() - started, "progress": progress}
-            return {"episodes": episodes, "timing": timing, "policy_metadata": self._policy_meta}
+            state = self._robot(
+                "reset_episode",
+                sample_period=meta["state_step"] / hz,
+                # Initial and replacement rows both request their second chunk after
+                # move_steps - latency steps. Starting at phase zero aligns those requests.
+                start_period=chunk.numerator,
+                policy_hz=hz,
+                latency=self.latency,
+                monitor=self.after_sim_seconds is not None,
+            )
+            # One scheduler sees only its own robot rows, even when several share a policy server.
+            size = min(self.batch_size, len(state["entries"]))
+            entries, contexts = {}, {}
+            while not state["done"]:
+                for entry in state["entries"]:
+                    row = entry["row"]
+                    entries[row], contexts[row] = entry, self._row(entry)
+                ready = (
+                    self._handoff(state, entries, contexts) if self.after_sim_seconds is not None else state["ready"]
+                )
+                accepted, actions, failed = [], [], []
+                if ready:
+                    requests = [contexts[r].build_obs_request() for r in ready]
+                    obs = self._robot("get_obs_batch", rows=ready, requests=requests)["observations"]
+                    inputs = [contexts[r].build_policy_obs(o) for r, o in zip(ready, obs, strict=True)]
+                    predictions = list(self._predict(inputs, size))
+                    if record is not None:
+                        record(
+                            ready,
+                            "policy",
+                            {
+                                "state": np.stack([x["state"] for x in inputs]),
+                                "actions": np.stack(predictions),
+                                "prompt": np.asarray([x["prompt"].encode() for x in inputs]),
+                            },
+                            meta,
+                        )
+                    for r, pred, o in zip(ready, predictions, obs, strict=True):
+                        if capture is not None:
+                            capture(entries[r]["key"], o["images"], hz / self.move_steps)
+                        if not np.isfinite(pred).all():
+                            failed.append(r)
+                            continue
+                        command = contexts[r].build_act_request({"actions": pred}, o)
+                        accepted.append(r)
+                        actions.append(command["actions"]["arms"])
+                state = self._robot(
+                    "execute_batch", rows=accepted, arms=np.stack(actions) if actions else [], failed_rows=failed
+                )
+            return meta
         finally:
             self._robot_client.close()
             self._policy_client.close()

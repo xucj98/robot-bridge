@@ -1,9 +1,10 @@
-"""Unit tests for linear_trajectory (alignment / homing moves)."""
+"""Trajectory generation and resampling."""
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation as R
 
-from robot_bridge.utils.trajectory import linear_trajectory
+from robot_bridge.utils.trajectory import linear_trajectory, sample_actions
 
 
 def state(pos_l=(0, 0, 0), pos_r=(0, 0, 0)):
@@ -54,3 +55,14 @@ def test_zero_move_still_two_points():
 def test_bad_shape_rejected():
     with pytest.raises(ValueError):
         linear_trajectory(np.zeros(7), np.zeros(14), speed=0.1, hz=100.0)
+
+
+def test_sample_actions_follows_short_arc_across_euler_wraps():
+    actions = np.zeros((4, 14))
+    actions[:, 3] = np.deg2rad([-179, 179, 177, -179])
+    actions[:, 12] = -actions[:, 3]
+    samples = sample_actions(actions, np.arange(0, 3.5, 0.5))
+    for offset in (3, 10):
+        rotations = R.from_euler("xyz", samples[:, offset : offset + 3])
+        steps = (rotations[:-1].inv() * rotations[1:]).magnitude()
+        np.testing.assert_allclose(np.rad2deg(steps), [1, 1, 1, 1, 2, 2], atol=2e-5)

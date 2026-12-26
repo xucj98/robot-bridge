@@ -1,11 +1,8 @@
-"""Table-1000 RPC adapter. All simulator operations run on the Kit thread."""
-
-from time import perf_counter
+"""Adapt a live evaluation environment to robot RPCs on the Kit thread."""
 
 import numpy as np
 
 from robot_bridge.robot.controllers.base import RobotControllerBase
-from robot_bridge.robot.controllers.x1pro.buffers import TimestampedBuffer
 from robot_bridge.robot.controllers.x1pro.helpers import state_from_transforms, transforms_from_action
 from robot_bridge.utils.image import process_images
 
@@ -13,20 +10,28 @@ from .clock import CommandClock
 from .owner import OwnerThread
 
 
+def command_fields(master, follow):
+    fields = {}
+    for prefix, values in (("master", master), ("follow", follow)):
+        for side, i in (("left", 0), ("right", 7)):
+            fields[f"{prefix}_{side}_position"] = values[:, i : i + 3]
+            fields[f"{prefix}_{side}_rotation"] = values[:, i + 3 : i + 6]
+            fields[f"{prefix}_{side}_gripper"] = values[:, i + 6]
+    return fields
+
+
 class Table1000Controller(RobotControllerBase):
-    @staticmethod
-    def _open(params):
-        from table_1000 import policy_env
-
-        return policy_env.open(**params), policy_env.PHYSICS_DT, policy_env.SUBSTEPS
-
     def __init__(self, config):
         super().__init__(config)
         self.owner = OwnerThread()
-        params = dict(config)
-        params.pop("control_hz", None)
-        self.env, self.physics_dt, self.substeps = self._open(params)
-        self.image_s = 0.
+        self.env = config["env"]
+        self.physics_dt = config["physics_dt"]
+        self.on_result = config["on_result"]
+        self.record = config["record"]
+        self.clocks = {}
+        self.calls = {}
+        self.experts = set()
+        self.events = {}
 
     def serve(self, serve, stop):
         self.owner.serve(serve, stop)
@@ -40,118 +45,123 @@ class Table1000Controller(RobotControllerBase):
     def execute(self, actions, blocking=False):
         raise NotImplementedError("Use execute_batch even for a single row")
 
+    def _start(self, entries):
+        if not entries:
+            return
+        measured = state_from_transforms(self.env.pose, self.env.gripper)
+        for entry in entries:
+            row = entry["row"]
+            self.calls[row] = 0
+            self.events[row] = []
+            self._clock(row, measured[row], entry["history"])
+
+    def _clock(self, row, measured, history):
+        self.clocks[row] = CommandClock(
+            self.physics_dt, self.control_hz, measured, history, self.sample_period, self.policy_hz, self.latency
+        )
+
+    def _state(self, entries, done, tick):
+        ready = [r for r, clock in self.clocks.items() if r not in self.experts and clock.ready]
+        return {
+            "entries": [{k: v for k, v in e.items() if k != "history"} for e in entries],
+            "ready": ready,
+            "done": done,
+            # Inference can wake the scheduler mid-control. Only report
+            # takeover candidates when the current interval has ended.
+            "progress": self.env.result(list(self.clocks)) if self.monitor and tick % self.control_ticks == 0 else [],
+        }
+
     def handle_reset_episode(self, request):
-        entries = self.env.reset()
-        if entries:
-            self.rows = [entry["row"] for entry in entries]
-            self.active = {r for r, result in zip(self.rows, self.env.result(self.rows))
-                           if result["status"] == "running"}
-            self.experts = set()
-            self.boundary = np.zeros(len(entries))
-            state = state_from_transforms(self.env.pose, self.env.gripper)
-            self.slave = TimestampedBuffer(1000)
-            self.slave.append(0., state)
-            self.clock = CommandClock(self.physics_dt, self.control_hz, state, 1000)
-            self.previous = state
-        return {"entries": entries, "timing": {**self.env.timing, "image_s": self.image_s}}
-
-    def _step(self, target):
-        if target is not self.previous:
-            rows = sorted(self.active - self.experts)
-            if rows:
-                self.env.command(rows, *transforms_from_action(target[rows]))
-            self.previous = target
-        state = self.env.step()
-        self.slave.append(self.clock.time, state_from_transforms(state["pose"], state["gripper"]))
-        self.active.difference_update(state["finished"])
-        return bool(self.active)
-
-    def handle_advance(self, request):
-        """In monitored episodes give the scheduler control at every expert boundary."""
-        if self.clock.pending:
-            self.clock.advance(0, self._step_to_boundary)
-        elif self.active and self.active <= self.experts:
-            for _ in range(self.substeps - self.clock.tick % self.substeps):
-                self.clock.tick += 1
-                if not self._step(self.clock.target):
-                    break
-        return self.handle_episode_result(request)
-
-    def _step_to_boundary(self, target):
-        return self._step(target) and self.clock.tick % self.substeps != 0
+        self.sample_period = request["sample_period"]
+        self.policy_hz = request["policy_hz"]
+        self.latency = request["latency"]
+        self.monitor = request["monitor"]
+        self.control_ticks = round(1 / (self.physics_dt * self.control_hz))
+        period = request["start_period"] * self.control_ticks
+        entries = self.env.reset(start_period_ticks=period, start_phase_ticks=0)
+        self._start(entries)
+        return self._state(entries, not entries, 0)
 
     def handle_get_obs_batch(self, request):
-        requests = dict(zip(request["rows"], request["requests"], strict=True))
-        first = request["requests"][0]
-        if "wait_condition" in first:
-            self.clock.advance(first["wait_condition"]["action_queue_remaining"], self._step)
-            self.clock.inference_pending = True
-        rows = [r for r in requests if r in self.active and r not in self.experts]
-        now = self.clock.time
-        if not rows:
-            return {"rows": [], "observations": [], "time_s": now}
+        rows = request["rows"]
         sample = self.env.observe(rows)
-        started = perf_counter()
-        images = process_images({k: list(v) for k, v in sample["images"].items()}, first.get("image_format"))
-        self.image_s += perf_counter() - started
-        commands = self.clock.commands
-        cache = {}
-
-        def history(buffer, base, offsets, row):
-            times = tuple(max(self.boundary[row], base + dt) for dt in offsets)
-            key = buffer, times
-            if key not in cache:
-                cache[key] = np.stack([buffer.lookup_nearest(t)[1] for t in times], axis=1)
-            return cache[key][row]
-
+        images = process_images(
+            {k: list(v) for k, v in sample["images"].items()}, request["requests"][0]["image_format"]
+        )
         observations = []
-        for pos, row in enumerate(rows):
-            req = requests[row]
-            obs = {"slave_state": history(self.slave, now, req["slave_state_ts"], row),
-                   "images": {k: v[pos:pos+1] for k, v in images.items()}}
-            if "master_state_ts" in req:
-                base = min(now, commands.latest_ts())
-                obs["master_state"] = history(commands, base, req["master_state_ts"], row)
+        for pos, (row, req) in enumerate(zip(rows, request["requests"], strict=True)):
+            obs = self.clocks[row].observation(req)
+            obs["images"] = {k: v[pos : pos + 1] for k, v in images.items()}
             observations.append(obs)
-        return {"rows": rows, "observations": observations, "time_s": now}
+        return {"observations": observations}
+
+    def _tick(self):
+        rows, targets, samples = [], [], []
+        for row, clock in self.clocks.items():
+            if row in self.experts:
+                continue
+            action = clock.advance()
+            if action is not None:
+                rows.append(row)
+                targets.append(action)
+            if clock.time + 1e-9 >= clock.next_sample:
+                samples.append(row)
+        if rows:
+            master = np.stack(targets)
+            self.env.command(rows, *transforms_from_action(master))
+            if self.record is not None:
+                follow = state_from_transforms(self.env.pose[rows], self.env.gripper[rows])
+                self.record(rows, "commands", command_fields(master, follow))
+        state = self.env.step()
+        if samples:
+            measured = state_from_transforms(state["pose"][samples], state["gripper"][samples])
+            for row, value in zip(samples, measured, strict=True):
+                self.clocks[row].record(value)
+        if state["finished"]:
+            for ep in self.env.result(state["finished"]):
+                row = ep["row"]
+                self.clocks.pop(row)
+                self.experts.discard(row)
+                events = self.events.pop(row)
+                if ep["expert"]:
+                    events.append(ep["expert"])
+                self.on_result(dict(ep, inferences=self.calls.pop(row), takeovers=events))
+        self._start(state["started"])
+        return state
 
     def handle_execute_batch(self, request):
-        rows, arms = request["rows"], np.asarray(request["arms"], dtype=np.float32)
-        failed = list(request.get("failed_rows", []))
-        if rows:
-            valid = np.isfinite(arms).all(axis=(1, 2))
-            if not valid.all():
-                failed.extend(np.asarray(rows)[~valid].tolist())
-                rows, arms = np.asarray(rows)[valid].tolist(), arms[valid]
+        failed = list(request["failed_rows"])
+        for row, actions in zip(request["rows"], request["arms"], strict=True):
+            self.calls[row] += 1
+            if np.isfinite(actions).all():
+                self.clocks[row].enqueue(actions)
+            else:
+                failed.append(row)
+        for row in request["failed_rows"]:
+            self.calls[row] += 1
         if failed:
-            self.env.fail(failed, "Policy produced non-finite actions")
-            self.active.difference_update(failed)
-        if not rows:
-            self.clock.clear()
-            return {"active": sorted(self.active), "time_s": self.clock.time}
-        batch = np.broadcast_to(self.clock.target, (arms.shape[1], *self.clock.target.shape)).copy()
-        batch[:, rows] = arms.transpose(1, 0, 2)
-        anchor = self.clock.finish_inference(self._step) if self.clock.inference_pending else None
-        if self.active:
-            self.clock.enqueue(batch, anchor=anchor)
-        return {"active": sorted(self.active), "time_s": self.clock.time}
-
-    def handle_episode_result(self, request):
-        return {"results": self.env.result(request["rows"]), "time_s": self.clock.time,
-                "boundary": self.clock.tick % self.substeps == 0, "ready": not self.clock.pending}
+            self.env.fail(failed, "non-finite actions")
+        while True:
+            state = self._tick()
+            if (
+                state["done"]
+                or state["started"]
+                or (self.monitor and state["tick"] % self.control_ticks == 0)
+                or any(c.ready for r, c in self.clocks.items() if r not in self.experts)
+            ):
+                return self._state(state["started"], state["done"], state["tick"])
 
     def handle_expert_takeover(self, request):
         rows = request["rows"]
-        self.env.expert_takeover(rows, request["step"])
+        self.env.expert_takeover(rows)
         self.experts.update(rows)
-        if self.active <= self.experts:
-            self.clock.clear()
 
     def handle_release(self, request):
         rows = request["rows"]
+        for result in self.env.result(rows):
+            self.events[result["row"]].append(result["expert"])
         self.env.release(rows)
-        self.boundary[rows] = self.clock.time
         self.experts.difference_update(rows)
-
-    def shutdown(self):
-        self.env.close()
+        measured = state_from_transforms(self.env.pose[rows], self.env.gripper[rows])
+        for row, value in zip(rows, measured, strict=True):
+            self._clock(row, value, None)
