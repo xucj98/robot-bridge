@@ -27,7 +27,7 @@ Config example::
 """
 
 import logging
-from typing import Any, Dict
+from typing import Any
 
 from robot_bridge.policy.backends.base import PolicyBackend
 from robot_bridge.schema import check_dict, generate_dict
@@ -43,14 +43,21 @@ class MockPolicyBackend(PolicyBackend):
         act: schema dict defining output format.
     """
 
-    def __init__(self, config: Dict[str, Any]):
+    def __init__(self, config: dict[str, Any]):
         self._obs_schema = config.get("obs", {})
         self._act_schema = config.get("act", {})
+        self._metadata = config.get("metadata", {})
         logger.info(
             "MockPolicyBackend initialised (obs_keys=%s, act_keys=%s)",
             list(self._obs_schema.keys()), list(self._act_schema.keys()),
         )
 
-    def infer(self, obs: Dict[str, Any]) -> Dict[str, Any]:
+    def infer(self, obs: dict[str, Any]) -> dict[str, Any]:
         check_dict(obs, self._obs_schema, "obs")
         return generate_dict(self._act_schema)
+
+    def get_metadata(self):
+        return self._metadata
+
+    def infer_batch(self, observations):
+        return [self.infer(obs)["actions"] for obs in observations]

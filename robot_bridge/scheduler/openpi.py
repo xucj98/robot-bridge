@@ -57,10 +57,10 @@ import threading
 from typing import Any, Dict
 
 import numpy as np
-from scipy.spatial.transform import Rotation as R
 
 from robot_bridge.scheduler.base import PolicyParameters, SchedulerBase
 from robot_bridge.utils.keyboard import KeyboardListener
+from robot_bridge.utils.trajectory import sample_actions
 
 logger = logging.getLogger(__name__)
 
@@ -81,26 +81,7 @@ def interpolate_actions(actions: np.ndarray, factor: int) -> np.ndarray:
 
     n = len(actions)
     target_n = (n - 1) * factor + 1
-    orig_idx = np.linspace(0, n - 1, n)
-    target_idx = np.linspace(0, n - 1, target_n)
-
-    result = np.zeros((target_n, 14), dtype=np.float32)
-
-    for offset in [0, 7]:
-        for i in [0, 1, 2, 6]:
-            col = offset + i
-            result[:, col] = np.interp(target_idx, orig_idx, actions[:, col])
-
-        quats = R.from_euler("xyz", actions[:, offset + 3 : offset + 6]).as_quat()
-        interp_quats = np.zeros((target_n, 4))
-        for i in range(4):
-            interp_quats[:, i] = np.interp(target_idx, orig_idx, quats[:, i])
-        norms = np.linalg.norm(interp_quats, axis=1, keepdims=True)
-        norms[norms == 0] = 1
-        interp_quats /= norms
-        result[:, offset + 3 : offset + 6] = R.from_quat(interp_quats).as_euler("xyz")
-
-    return result
+    return sample_actions(actions, np.linspace(0, n - 1, target_n))
 
 
 class OpenPiRow(PolicyParameters):
